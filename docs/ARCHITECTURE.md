@@ -1,0 +1,323 @@
+# Architecture
+
+Agent Memory is a single-process, SQLite-backed memory system for coding agents. This document describes the data model, storage layout, retrieval scoring, consolidation gates, and the secret-redaction pipeline. For per-agent setup see [ADAPTERS.md](ADAPTERS.md); for usage see the [README](../README.md).
+
+## Design principles
+
+- **Markdown is the source of truth; SQLite is a derived, rebuildable index.** Every memory is a human-readable `.md` file with YAML frontmatter. `memory.db` can always be rebuilt from `memories/` with `memory sync --rebuild`.
+- **Write is harder than read.** Conservative promotion, aggressive decay. The system fails by forgetting, never by flooding.
+- **Multi-session safe without a daemon.** SQLite WAL mode plus atomic Markdown writes (`tempfile` + `os.replace`) let several terminals share a scope safely.
+- **Zero-LLM distillation below L1.** L1 → L2 merging, retrieval, and L3 promotion are 100% deterministic. An LLM is used only for L0 → L1 extraction, and only optionally (Section 5).
+- **Human-gated promotion.** Nothing modifies `core.md` or overwrites a `verified` memory without `memory review`.
+
+## Interfaces
+
+Agent Memory exposes two programmatic surfaces over the same `MemoryEngine`: a CLI and an MCP stdio server. Both resolve the same two scopes, write the same canonical Markdown, and update the same SQLite index.
+
+### CLI (`memory`)
+
+The `memory` console script (`agent_memory.cli:main`) has exactly 16 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
+
+| Subcommand | Purpose | Key flags |
+|---|---|---|
+| `search <query>` | Hybrid retrieval across project and global scopes | `--type`, `--scope`, `--limit` |
+| `recall <entity>` | Active memories for an entity + 1-hop related entities | `--limit` |
+| `add <content>` | Explicitly store a memory | `--type`, `--scope`, `--confidence`, `--entity`, `--agent`, `--session-id` |
+| `forget <id>` | Delete a memory from Markdown and the index | — |
+| `dispute <id> <reason>` | Challenge a memory and move it to staging | — |
+| `consolidate` | L1 extraction / atom ingestion | `--session-id`, `--agent`, `--scope`, `--atoms-json`, `--telemetry-json`, `--open-loops-json`, `--open-loop`, `--schema-only` |
+| `telemetry` | Record recall outcomes | `--session-id`, `--scope`, `--used`, `--ignored`, `--harmful`, `--telemetry-json` |
+| `review [action] [id]` | List, approve, or reject staging items | `--action`, `--id`, `--core`, `--scope` |
+| `sync` | Reconcile Markdown files with the SQLite index | `--rebuild` |
+| `explain <id>` | Provenance and supersession chain | — |
+| `session-start` | Stratified session-start bundle | `--file`, `--task`, `--budget` |
+| `gc` | Decay archival and transcript rotation | `--days` |
+| `import-docs` | Cold-start import of repo docs | `--repo` |
+| `eval` | Retrieval benchmark suite | `--fixtures` |
+| `adapter-config <agent>` | MCP and hook config for an agent | — |
+| `hook <event>` | Handle an adapter lifecycle hook event | `--payload-json` |
+
+The provenance flags `--agent` and `--session-id` (on `add` and `consolidate`) are written into each record's `source` block and read back by `memory explain`.
+
+`consolidate` resolves its open loops and telemetry by precedence: the explicit `--open-loops-json` / `--telemetry-json` flags win outright, then the repeated `--open-loop` values, then the `open_loops` / `telemetry` keys of a full Tier-1 payload passed via `--atoms-json`. With none of them supplied, the deterministic fallback extractor runs on the transcript.
+
+### MCP stdio server
+
+Two console scripts — `agent-memory` and `agent-memory-mcp` — both resolve to `agent_memory.mcp_server:main` and start the same stdio server. Either name may be used in an agent's MCP config; `memory adapter-config` emits `agent-memory-mcp`.
+
+The server exposes 7 tools: `memory_search`, `memory_recall`, `memory_add`, `memory_forget`, `memory_dispute`, `memory_consolidate`, `memory_review`.
+
+Parameters that carry provenance and payloads:
+
+- `memory_add(content, type?, scope?, confidence?, entities?, session_id?, agent?)` — `session_id` and `agent` (both default `mcp`) are the MCP counterparts of `memory add --session-id` / `--agent`; they land in the record's `source` block.
+- `memory_consolidate(session_id?, atoms?, atoms_json?, telemetry?, open_loops?, agent?, scope?)` — `agent` (default `mcp`) is recorded in each ingested atom's provenance. `atoms` accepts a full Tier-1 payload object (`atoms` / `open_loops` / `telemetry` keys); `atoms_json` takes the same payload as a JSON string. MCP clients that JSON-encode complex arguments are pre-parsed by the SDK before validation, so `atoms_json` may arrive already decoded — the JSON string and the decoded object are both accepted.
+
+### Hook events
+
+`memory hook <event>` handles four lifecycle events: `session-start`, `pre-prompt`, `post-response`, `stop`. `stop` is the session-end hook (there is no `session-end` event); it saves the final working state and marks the session `pending_consolidation` for the next consolidation call. Copy-ready wrapper scripts live in `examples/hooks/`, one per event.
+
+## Data model
+
+### `MemoryRecord` (the core record)
+
+Every memory is a `MemoryRecord` serialized as Markdown with YAML frontmatter plus a body:
+
+```yaml
+---
+id: mem_01J8Z...
+type: semantic                  # semantic | episodic | procedural
+level: L1                       # L1 (atom) | L2 (scenario) | L3 (core)
+status: verified                # provisional | verified | staged | archived
+scope: project                  # global | project
+entities: [repo:api, topic:auth, path:src/auth/jwt.py]
+source:
+  agent: claude-code
+  session_id: ses_8f3a
+  turn: 42
+  confidence: user-stated       # user-stated | agent-inferred | verified
+created_at: 2026-10-20T14:22:00Z
+last_recalled_at: 2026-10-20T16:10:00Z
+recall_count: 3
+ignored_count: 0
+supersedes: null
+superseded_by: null
+ttl_policy: permanent           # session | 30d | 90d | permanent
+version: 1
+trigger: {tool: docker, error_class: port-conflict}   # procedural skills only
+success_rate: 1.0               # procedural skills only
+---
+# Summary line (embedded for vector search & FTS title weight)
+
+Detailed body or scenario context...
+```
+
+Field semantics:
+
+| Field | Meaning |
+|---|---|
+| `type` | `semantic` (stable facts), `episodic` (what happened), `procedural` (verified workflows / skills) |
+| `level` | Distillation tier: `L1` atom, `L2` merged scenario, `L3` core |
+| `status` | `provisional` (auto-indexed, decays), `verified` (trusted), `staged` (pending human review), `archived` (cold) |
+| `entities` | `kind:value` tags (`path:…`, `repo:…`, `topic:…`, `error:…`, `symbol:…`, `tool:…`) feeding FTS and the entity graph |
+| `source` | Provenance: which agent, session, turn, and extraction confidence produced the record |
+| `recall_count` / `ignored_count` | Closed-loop telemetry counters (Section 5.5) |
+| `supersedes` / `superseded_by` | Version chain for contradiction handling (Section 5.3) |
+| `trigger` / `success_rate` / `version` | Skill metadata (Section 6) |
+
+Supporting records: `CandidateAtom` (schema-validated L1 extraction atom), `TelemetryItem` (`used | ignored | harmful` recall feedback), `SearchResult` (ranked hit with RRF score and matched channels), and `SessionWorkingState` (crash-recoverable working memory mirrored to `working/<session_id>.json`).
+
+### Memory tiers (L0 → L3)
+
+| Tier | Content | Write path | Retention |
+|---|---|---|---|
+| **L0** | Raw transcripts | Appended to `transcripts/<session>.jsonl` after redaction | Rotated after 90 days |
+| **L1** | Extracted atoms, open loops | Session-end extraction; indexed immediately as `provisional` | Decays; archived after 90 days unrecalled |
+| **L2** | Merged scenarios, skills | Deterministic lazy merge (Section 5.2); skills via `create_skill` | Permanent, recall-reinforced |
+| **L3** | Core memory | `memories/core.md` ≤ 20 lines; human-gated promotion | Permanent |
+
+## Storage layout
+
+Two physically isolated scopes, each pairing canonical Markdown with one SQLite index:
+
+```
+~/.agent-memory/                  # global scope
+<repo>/.agent-memory/             # project scope (git worktree-aware via --git-common-dir)
+├── .gitignore                    # ignores memory.db*, working/, transcripts/
+├── memory.db                     # SQLite (WAL) index
+├── config.yaml                   # per-scope configuration
+├── memories/                     # canonical source of truth
+│   ├── core.md                   # L3 core memory (≤ 20 non-comment lines)
+│   ├── semantic/<id>.md
+│   ├── episodic/YYYY/MM/<id>.md
+│   ├── skills/<slug>/SKILL.md    # + optional executable check.sh
+│   ├── staging/                  # pending human review
+│   └── archive/                  # superseded / decayed records
+├── working/<session_id>.json     # SessionWorkingState
+└── transcripts/<session_id>.jsonl
+```
+
+### SQLite schema (`memory.db`)
+
+- `memories` — all `MemoryRecord` metadata + `summary`, `body`, `rel_path`, `updated_at` (primary key `id`).
+- `memories_fts` — `VIRTUAL TABLE USING fts5(id UNINDEXED, summary, body, entities, rel_path)`.
+- `file_index(rel_path PRIMARY KEY, mtime_ns, sha256, memory_id)` — incremental sync reconciliation.
+- `entity_graph(entity_a, entity_b, weight, PRIMARY KEY (entity_a, entity_b))` — co-occurrence counts.
+- `recall_events(id, session_id, memory_id, label, reason, created_at)` — recall telemetry log.
+- `vector_embeddings(memory_id PRIMARY KEY, dim, vector_json)` — plus a `vec0` virtual table when `sqlite-vec` is importable (clean fallback otherwise).
+
+Connections run `PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;`. Writes are `INSERT … ON CONFLICT(id) DO UPDATE` (idempotent upserts).
+
+### Incremental sync
+
+Before retrieval, `ScopeStore.sync()` walks `memories/{semantic,episodic,skills,staging,archive}` (recursively, excluding `core.md`), compares `(rel_path, mtime_ns, sha256)` against `file_index`, re-indexes added/modified files via `MemoryRecord.from_markdown`, and removes DB rows for deleted files. Returns `{"added", "updated", "removed"}`. `sync --rebuild` clears and rebuilds everything from disk. Canonical record placement (`target_rel_path`):
+
+- `status == "staged"` → `memories/staging/<id>.md`
+- `status == "archived"` or `superseded_by` → `memories/archive/<id>.md`
+- `type == "procedural"` → `memories/skills/<slug>/SKILL.md` (slug from `trigger["name"]` or the record id)
+- `type == "episodic"` → `memories/episodic/YYYY/MM/<id>.md`
+- otherwise → `memories/semantic/<id>.md`
+
+## Retrieval pipeline
+
+```
+query → [1] sync check → [2] understand → [3] candidates → [4] RRF fusion → [5] rerank → [6] budget & format
+```
+
+1. **Sync check** (< 5 ms): stat `memories/` against `file_index` so manual edits are reflected.
+2. **Understand** (no LLM): extract entities (`path:…`, `repo:…`, `error:…`, `topic:…`, quoted phrases, error codes), normalized non-stopword tokens, and classify intent (`procedural` | `episodic` | `semantic` | `general`) by keyword rules. Expand entities 1 hop via `entity_graph`.
+3. **Candidates** (top-30 per channel per store, across project + global):
+   - **FTS5 BM25** over summary/body/entities/rel_path (always on).
+   - **Entity recall** for each expanded entity (`recall_by_entity`).
+   - **Vector KNN** over summary embeddings when a provider is available (fastembed `BAAI/bge-small-en-v1.5`; deterministic trigram/token hashing fallback, dim 384, fully offline).
+4. **RRF fusion.** Each channel contributes $\text{boost} / (k + \text{rank} + 1)$ with $k = 60$ (`retrieval.rrf_k`), summed per record:
+
+   $$\text{rrf}(m) = \sum_{c \in \{\text{fts}, \text{entity}, \text{vector}\}} \sum_{r : m \text{ at rank } r \text{ in } c} \frac{\text{boost}}{k + r + 1}$$
+
+   Scope boost: project memories get $\text{boost} = 1.15$, global memories $\text{boost} = 1.00$. Hard filters drop `archived`, `staged`, and superseded records.
+5. **Deterministic rerank:**
+
+   $$\text{score} = \text{rrf} \times \text{type\_prior} \times \text{status\_weight} \times e^{-\text{age\_days}/365} \times \bigl(1 + 0.25 \ln(1 + \text{recall\_count})\bigr) \times 0.85^{\text{ignored\_count}}$$
+
+   - `type_prior`: intent map — matching type `1.25`, others `0.90–1.00` (all `1.00` for `general`); an explicit `--type` filter gives `1.30` for matches and `0.85` for non-matches.
+   - `status_weight`: `verified` 1.10, `provisional` 1.00, `staged` 0.60, `archived` 0.40.
+   - Recency decay: exponential with a 365-day time constant from `created_at`.
+   - Ties break by `created_at` (newer first), then `id`.
+6. **Budget & format.** Hard token budgets (1500 proactive injection / 800 auto-recall; ~4 chars/token estimate). Each memory serializes as:
+
+   ```
+   [memory:semantic | status:verified | project:api | recalled 3× | 2026-09-14]
+   User prefers pnpm over npm; use `pnpm dlx` not `npx`.
+   (provenance: session 8f3a turn 12 id:mem_01J8Z...)
+   ```
+
+**Session-start injection** is stratified, not pure top-K: `core.md` (≤ 20 lines), ≤ 3 open loops from the latest working state, ≤ 4 project facts matched to recently touched files, ≤ 2 global preferences, ≤ 2 task-matched skills. A novelty check suppresses non-core memories injected in the previous 2 sessions that were labeled `ignored`.
+
+## Consolidation & lifecycle
+
+### 5.1 L0 → L1 extraction (3 tiers, no dedicated memory LLM required)
+
+1. **Tier 1 — Agent-driven over MCP (default):** `memory_consolidate` (or `memory consolidate --schema-only`) returns the extraction instructions + JSON schema (`atoms` ≤ 10 with `type`/`summary`/`body`/`confidence`/`entities`, `open_loops`, `telemetry` with `used | ignored | harmful`). The host agent distills its own warm context window and submits structured atoms back. Zero extra API keys or subprocesses.
+2. **Tier 2 — Headless agent CLI fallback (`Stop` hook):** invokes the user's already-authenticated agent CLI headlessly (e.g. `claude -p --model haiku`, `droid exec`) or leaves the transcript queued for the next session's agent. Zero API keys.
+3. **Tier 3 — Optional lite API / Ollama endpoint** (`config.yaml` → `extractor.api_base_url`): for silent background watcher mode or bulk cold-start imports.
+
+A deterministic heuristic extractor (user preference statements, resolved errors, decisions, open TODOs) always runs as the final fallback, so consolidation works fully offline.
+
+### 5.2 L1 → L2 deterministic lazy merge (zero LLM)
+
+For each atom, the store looks for an active same-type duplicate:
+
+- **cosine similarity ≥ 0.88** (`retrieval.l2_merge_cosine_threshold`) over content embeddings, or
+- **entity + token Jaccard ≥ 0.75** (`retrieval.l2_merge_jaccard_threshold`),
+
+and the atom is not a contradiction. On merge: the target becomes `level="L2"`, `recall_count += 1`, `version += 1`, entities union, the atom summary is appended to the body, and a `merged_session_id` provenance entry is recorded. If `recall_count` reaches `l3_promotion_recall_threshold` (3), an L3 promotion candidate is staged (Section 5.4).
+
+### 5.3 Contradiction handling
+
+If `atom.contradicts_id` is set, or an opposite preference is detected on an identical entity/topic (one side negated with `never`/`don't`/`avoid`/`stop`, the other not):
+
+- Target is **`provisional`** → the new record is written with `supersedes = target.id` and the target is archived (`superseded_by = new.id`, file moved to `memories/archive/`). Clean versioning.
+- Target is **`verified`** → the new record is written to `memories/staging/` (`status="staged"`) so `memory review` decides. A `harmful` recall event is logged either way.
+
+### 5.4 L3 promotion gate (`staging/` review)
+
+A memory qualifies for promotion when it reaches `recall_count ≥ 3`, when it is `user-stated` and foundational (contains `always`/`never`/`convention`/`prefer`/`standard`), when a procedural skill is captured, or when a new fact contradicts a `verified` memory. Qualifying items land in `memories/staging/`:
+
+- `memory review list` — show pending items.
+- `memory review approve <id> [--core]` — promote to `verified` (file moves out of `staging/`); `--core` also appends a concise bullet to `core.md` (capped at ≤ 20 non-comment lines).
+- `memory review reject <id>` — delete the record and its file.
+
+Nothing modifies `core.md` or overwrites a `verified` memory without this human gate.
+
+### 5.5 Recall telemetry (closed loop)
+
+Every injected or searched memory ID is logged per session. At session end, `used | ignored | harmful` labels update each record:
+
+- `used` → `recall_count++`, `last_recalled_at = now`, L3 staging candidate once `recall_count ≥ 3`.
+- `ignored` → `ignored_count++` (retrieval weight decays via the `0.85^ignored_count` factor).
+- `harmful` (or `memory dispute`) → immediate demotion to `staging/` for review.
+
+### 5.6 Status gates on write
+
+- `type == "procedural"` → `staged` (skills await review; `create_skill` writes verified skills directly to `memories/skills/`).
+- `confidence == "user-stated"` → `verified`; foundational semantic facts also append a `core.md` bullet (≤ 20 lines).
+- Otherwise (`agent-inferred`, episodic, semantic) → `provisional`, indexed immediately.
+
+### 5.7 Garbage collection (`memory gc`)
+
+Archives unrecalled L1 episodic/provisional memories older than `episodic_archive_days` (90), merges near-duplicate active records, and rotates transcripts older than the cutoff. Returns `{"archived", "merged", "transcripts_rotated", "removed"}`.
+
+## Skills
+
+A skill is a versioned procedure with explicit trigger conditions — not a prompt snippet:
+
+```
+memories/skills/fix-docker-port-conflict/
+├── SKILL.md     # frontmatter: name, version, trigger, confidence, success_rate
+└── check.sh     # optional executable validation script
+```
+
+```yaml
+---
+name: fix-docker-port-conflict
+version: 1
+trigger: {tool: docker, error_class: port-conflict, os: linux}
+confidence: verified        # verified | agent-inferred
+success_rate: 1.0           # updated from telemetry
+---
+# steps…
+```
+
+- **Matching** (`match_skills`): structured trigger fingerprint first (`tool`, `error_class`, `os`, `path_glob` confirmed by the current context), then keyword fallback over summary/body. Project skills live in the project scope; global skills in `~/.agent-memory/memories/skills/`.
+- **Telemetry** (`record_skill_outcome`): each application updates `success_rate` with an exponential moving average (α = 0.3) and bumps `recall_count`.
+- **Capture** (`create_skill`): verified or user-stated skills land in `memories/skills/<slug>/SKILL.md`; agent-inferred skills land in `memories/staging/skills/<slug>/SKILL.md` for review.
+
+## Security & secret redaction
+
+All storage is strictly local. In agent-driven MCP mode the memory server makes zero external network calls; optional headless CLI/API consolidation uses only the agent's existing credentials and can be disabled at any time.
+
+**Redaction pipeline** (`redact_secrets`, regex-only, idempotent) runs before *any* content is persisted — transcript capture (L0) and memory writes (`upsert_record`) alike. Matched values are replaced with the literal `[REDACTED]`, keeping surrounding context (key name, quotes) readable:
+
+1. **PEM private-key blocks** (`-----BEGIN … PRIVATE KEY----- … -----END … PRIVATE KEY-----`).
+2. **Bearer tokens** (`Bearer <token>`; only the token value is nulled).
+3. **Provider keys**, most-specific prefix first so generic patterns cannot consume longer prefixes: Anthropic `sk-ant-…`, GitHub fine-grained `github_pat_…`, GitHub legacy `ghp_…`, GitHub OAuth `gho_…`, Slack `xox[baprs]-…`, AWS `AKIA[0-9A-Z]{16}`, then generic OpenAI `sk-…`.
+4. **High-entropy assignments for secret-named keys**: `(api_key|secret|password|token|client_secret)\s*[:=]\s*['"]?[A-Za-z0-9_\-/+=]{16,}['"]?`.
+
+`contains_secret(text)` reports whether `redact_secrets` would change a string. Because redaction is a pure regex pass, it is cheap enough to run inline on every transcript line and memory write.
+
+**Physical scope isolation:** project A (`<repo-A>/.agent-memory/memory.db`) and project B (`<repo-B>/.agent-memory/memory.db`) are separate databases. Queries open only the current repo's DB and the global `~/.agent-memory/memory.db`, so cross-project leakage is impossible by construction. In project scopes, git is the audit log: `memories/` and `config.yaml` are committable while `memory.db*`, `working/`, and `transcripts/` are gitignored.
+
+## Configuration
+
+Per-scope `config.yaml` (global `~/.agent-memory/config.yaml`, project `<repo>/.agent-memory/config.yaml`; project values override global):
+
+```yaml
+embedding:
+  enabled: true
+  provider: fastembed           # fastembed | none
+  model_name: BAAI/bge-small-en-v1.5
+  dimension: 384
+extractor:
+  mode: auto                    # mcp | cli | api | auto
+  cli_command: null             # e.g. "claude -p --model haiku"
+  api_base_url: null            # e.g. "http://localhost:11434/v1"
+  api_key_env: OPENAI_API_KEY
+  api_model: gpt-4o-mini
+retrieval:
+  proactive_budget_tokens: 1500
+  auto_recall_budget_tokens: 800
+  rrf_k: 60
+  l2_merge_cosine_threshold: 0.88
+  l2_merge_jaccard_threshold: 0.75
+  l3_promotion_recall_threshold: 3
+  episodic_archive_days: 90
+```
+
+Environment overrides, highest precedence first:
+
+| Variable | Effect |
+|---|---|
+| `AGENT_MEMORY_CWD` | Working directory used to resolve the project scope (repo-root discovery). Read by the MCP server, which is launched by the agent and therefore cannot take a `--cwd` flag — the CLI's `--cwd` flag is its direct equivalent. Unset → the process working directory. |
+| `AGENT_MEMORY_PROJECT_DIR` | Overrides the project scope directory directly (normally `<repo>/.agent-memory`). The adapter config sets this. |
+| `AGENT_MEMORY_GLOBAL_DIR` | Overrides the global scope directory (normally `~/.agent-memory`). |
+
+Scope resolution order: explicit `project_dir` / `global_dir` arguments → `AGENT_MEMORY_PROJECT_DIR` / `AGENT_MEMORY_GLOBAL_DIR` → (project scope only) repo-root discovery from `AGENT_MEMORY_CWD` or the process working directory → `~/.agent-memory`.

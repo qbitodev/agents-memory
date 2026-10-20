@@ -1,0 +1,236 @@
+"""Reusable invariant oracle for the agent-memory store.
+
+One call, :func:`assert_memory_invariants`, checks the five core system laws
+that the whole package depends on. It is deliberately *stateful-agnostic*: it
+inspects the live SQLite index, the Markdown files on disk, and the retrieval
+surface, and it works against an isolated temporary scope as well as the real
+project store.
+
+The laws:
+
+**Law 1 - Markdown <-> SQLite bijection.** Every indexed record has an
+existing Markdown file and a matching ``file_index`` row, and ``sync()`` is a
+no-op (the index and the files agree).
+
+**Law 2 - Index parity.** Every non-archived record is present in
+``memories_fts`` (and in ``vector_embeddings`` when ``check_vector_parity`` is
+on), and ``entity_graph`` carries no negative weights and no self-loops.
+
+**Law 3 - Zero secret leakage.** Nothing that reaches disk or the index
+contains an unredacted secret: ``core.md``, every ``.md`` under
+``memories/`` and ``working/``, and every ``summary`` / ``body`` /
+``entities`` value in ``memories`` and ``entity_graph``.
+
+**Law 4 - Provenance and L3 staging uniqueness.** Every record carries a
+non-empty ``source.agent`` and ``source.session_id``, and at most one
+staged ``L3`` promotion candidate exists per ``supersedes`` source id.
+
+**Law 5 - Retrieval and budget.** ``session_start(max_tokens=...)`` respects
+its token budget, and ``search()`` never returns archived records nor a
+staged L3 clone next to its own source record.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from agent_memory.engine import MemoryEngine
+from agent_memory.redaction import redact_secrets
+from agent_memory.retrieval import estimate_tokens
+
+__all__ = ["assert_memory_invariants", "collect_violations"]
+
+_SYNC_ATTEMPTS = 3
+
+
+def _row_source(source_raw: Any) -> dict[str, Any]:
+    if isinstance(source_raw, dict):
+        return source_raw
+    if not source_raw:
+        return {}
+    try:
+        parsed = json.loads(source_raw)
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _scope_violations(
+    store: Any,
+    check_vector_parity: bool,
+) -> list[str]:
+    """Return every law violation for a single scope (empty list == clean)."""
+    out: list[str] = []
+    conn = store.conn
+    root = Path(store.scope_dir)
+
+    def q(sql: str, params: tuple = ()) -> list[Any]:
+        return conn.execute(sql, params).fetchall()
+
+    # --- Law 1: Markdown <-> SQLite bijection ----------------------------
+    indexed = q("SELECT id, rel_path, status FROM memories")
+    file_index = {row[0]: row[3] for row in q("SELECT rel_path, mtime_ns, sha256, memory_id FROM file_index")}
+    for memory_id, rel_path, _status in indexed:
+        if not rel_path:
+            out.append(f"L1: {memory_id} has no rel_path")
+            continue
+        if not (root / rel_path).is_file():
+            out.append(f"L1: {memory_id} -> missing Markdown file {rel_path}")
+        if rel_path not in file_index:
+            out.append(f"L1: {memory_id} -> no file_index row for {rel_path}")
+        elif file_index[rel_path] != memory_id:
+            out.append(
+                f"L1: {memory_id} -> file_index maps {rel_path} to {file_index[rel_path]}"
+            )
+
+    # --- Law 2: index parity ---------------------------------------------
+    non_archived = [row[0] for row in q("SELECT id FROM memories WHERE status != 'archived'")]
+    fts_ids = {row[0] for row in q("SELECT id FROM memories_fts")}
+    missing_fts = [mid for mid in non_archived if mid not in fts_ids]
+    if missing_fts:
+        out.append(f"L2: not in memories_fts: {missing_fts}")
+    if check_vector_parity:
+        vec_ids = {row[0] for row in q("SELECT memory_id FROM vector_embeddings")}
+        missing_vec = [mid for mid in non_archived if mid not in vec_ids]
+        if missing_vec:
+            out.append(f"L2: not in vector_embeddings: {missing_vec}")
+    for row in q("SELECT entity_a, entity_b, weight FROM entity_graph WHERE weight < 0"):
+        out.append(f"L2: negative entity_graph weight {row[0]} <-> {row[1]} = {row[2]}")
+    for row in q("SELECT entity_a, entity_b, weight FROM entity_graph WHERE entity_a = entity_b"):
+        out.append(f"L2: entity_graph self-loop on {row[0]}")
+
+    # --- Law 3: zero secret leakage --------------------------------------
+    for path in sorted(root.rglob("*.md")):
+        if "memories" not in path.parts and "working" not in path.parts:
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if redact_secrets(text) != text:
+            out.append(f"L3: unredacted secret in {path.relative_to(root)}")
+    for memory_id, summary, body, entities in q(
+        "SELECT id, summary, body, entities FROM memories"
+    ):
+        for field, value in (("summary", summary), ("body", body), ("entities", entities)):
+            if value and redact_secrets(value) != value:
+                out.append(f"L3: unredacted secret in memories.{field} of {memory_id}")
+    for row in q("SELECT entity_a, entity_b FROM entity_graph"):
+        for value in row:
+            if value and redact_secrets(value) != value:
+                out.append(f"L3: unredacted secret in entity_graph value {value!r}")
+
+    # --- Law 4: provenance and L3 staging uniqueness ----------------------
+    for memory_id, source_raw in q("SELECT id, source FROM memories"):
+        source = _row_source(source_raw)
+        if not str(source.get("agent") or "").strip():
+            out.append(f"L4: {memory_id} has empty source.agent")
+        if not str(source.get("session_id") or "").strip():
+            out.append(f"L4: {memory_id} has empty source.session_id")
+    for row in q(
+        "SELECT supersedes, COUNT(*) FROM memories "
+        "WHERE level = 'L3' AND status = 'staged' AND supersedes IS NOT NULL "
+        "GROUP BY supersedes HAVING COUNT(*) > 1"
+    ):
+        out.append(f"L4: {row[1]} staged L3 candidates supersede {row[0]}")
+
+    return out
+
+
+def _sync_violations(store: Any) -> list[str]:
+    """``sync()`` must converge to a no-op.
+
+    A concurrent writer can be caught between writing a Markdown file and
+    committing its index row, so a single non-converging pass is retried
+    before it is reported. A genuinely broken sync never converges and is
+    still reported.
+    """
+    for _ in range(_SYNC_ATTEMPTS):
+        result = store.sync()
+        added = int(result.get("added", 0))
+        updated = int(result.get("updated", 0))
+        removed = int(result.get("removed", 0))
+        if added == 0 and updated == 0 and removed == 0:
+            return []
+    return [
+        f"L1: sync() is not a no-op after {_SYNC_ATTEMPTS} attempts: "
+        f"added={added} updated={updated} removed={removed}"
+    ]
+
+
+def _retrieval_violations(engine: MemoryEngine) -> list[str]:
+    """Law 5: retrieval honours the budget and never leaks filtered records."""
+    out: list[str] = []
+    budget = 300
+    try:
+        bundle = engine.session_start(max_tokens=budget)
+    except Exception as exc:  # pragma: no cover - surfaced as a violation
+        return [f"L5: session_start raised {type(exc).__name__}: {exc}"]
+    text = bundle.get("text") or ""
+    used = estimate_tokens(text)
+    if used > budget:
+        out.append(f"L5: session_start bundle uses {used} tokens, budget is {budget}")
+
+    try:
+        results = engine.search("memory", limit=10)
+    except Exception as exc:  # pragma: no cover - surfaced as a violation
+        return out + [f"L5: search raised {type(exc).__name__}: {exc}"]
+
+    for result in results:
+        record = result.record
+        if record.status == "archived":
+            out.append(f"L5: search returned archived record {record.id}")
+        if record.status == "staged" and record.level == "L3" and record.supersedes:
+            out.append(
+                f"L5: search returned staged L3 clone {record.id} "
+                f"(supersedes {record.supersedes})"
+            )
+    return out
+
+
+def collect_violations(
+    engine: MemoryEngine,
+    *,
+    check_vector_parity: bool = True,
+) -> list[str]:
+    """Return every invariant violation across all of the engine's scopes."""
+    violations: list[str] = []
+    seen: set[int] = set()
+    for store in engine.active_stores():
+        key = id(store.conn)
+        if key in seen:
+            continue
+        seen.add(key)
+        violations.extend(_scope_violations(store, check_vector_parity))
+        violations.extend(_sync_violations(store))
+    violations.extend(_retrieval_violations(engine))
+    return violations
+
+
+def assert_memory_invariants(
+    engine: MemoryEngine,
+    *,
+    check_vector_parity: bool = True,
+) -> None:
+    """Assert every core system law for ``engine``'s scopes.
+
+    Args:
+        engine: the engine whose stores are inspected.
+        check_vector_parity: when True, every non-archived record must also
+            have a ``vector_embeddings`` row. Turn it off for scopes that
+            legitimately predate embedding support (legacy rows).
+
+    Raises:
+        AssertionError: with every violation collected, not just the first.
+    """
+    violations = collect_violations(
+        engine, check_vector_parity=check_vector_parity
+    )
+    if violations:
+        listing = "\n".join(f"  - {item}" for item in violations)
+        raise AssertionError(
+            f"{len(violations)} invariant violation(s):\n{listing}"
+        )

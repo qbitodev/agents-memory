@@ -1,0 +1,419 @@
+# Agent Memory
+
+Local-first, cross-session, cross-agent memory system for coding agents (`claude`, `droid`, `omp`, `amp`, `opencode`), built on canonical Markdown files and a rebuildable per-scope SQLite index (FTS5 + entity co-occurrence graph + local embeddings).
+
+- **Markdown is the source of truth; SQLite is a derived, rebuildable index.** Every memory is a human-readable `.md` file you can `cat`, `grep`, and review with `git diff`.
+- **No daemon, no Docker, no dedicated memory LLM.** One local process per agent session; consolidation rides on the agent you already run.
+- **Human-gated promotion.** Nothing overwrites `core.md` or a `verified` memory without `memory review`.
+
+## Quickstart
+
+```bash
+# 1. Install (from a source checkout)
+pip install -e .            # provides the `memory` CLI and the `agent-memory` / `agent-memory-mcp` MCP servers
+pip install -e ".[vectors]" # optional: sqlite-vec + fastembed for vector search
+
+# 2. Store your first memory (creates <repo>/.agent-memory/ on first write)
+memory add "Always use pnpm instead of npx" --type semantic --scope project
+
+# 3. Search across project + global scopes
+memory search "package manager preference"
+
+# 4. Generate the session-start bundle for a fresh agent session
+memory session-start --task "Add rate limiting to the auth API"
+
+# 5. Wire your agent in (MCP server + SessionStart/Stop hooks)
+memory adapter-config claude-code   # or: droid | amp | opencode
+```
+
+Global vs. project scope: project memories live in `<repo>/.agent-memory/` (committable via git), global memories in `~/.agent-memory/`. The same commands work against both; `--scope` selects the target for writes, and reads always cover both.
+
+Cold start for an existing repo:
+
+```bash
+memory import-docs            # index README/CONTRIBUTING/AGENTS/ADR files
+memory sync --rebuild         # force a full index rebuild from Markdown
+memory eval                   # run the retrieval benchmark suite
+```
+
+## Architecture Overview
+
+### Four-tier memory hierarchy (L0 → L3)
+
+| Level | Content | Location | Retention |
+|---|---|---|---|
+| **L0** | Raw session transcripts (JSONL) | `transcripts/` | Rotated after 90 days |
+| **L1** | Session-extracted atoms (episodic observations, provisional facts) | `memories/episodic/YYYY/MM/`, `memories/semantic/` | Indexed immediately as `provisional` |
+| **L2** | Deduplicated scenarios and verified procedural skills | `memories/semantic/`, `memories/skills/<slug>/SKILL.md` | Lazy-merged, recall-reinforced |
+| **L3** | Constitutional core memory | `memories/core.md` (≤ 20 lines per scope) | Permanent, human-gated |
+
+### Dual-scope storage: Markdown + SQLite index
+
+Each scope (`~/.agent-memory/` and `<repo>/.agent-memory/`) pairs canonical Markdown with a single `memory.db`:
+
+```
+.agent-memory/
+├── memory.db                  # SQLite (WAL): memories, FTS5, file_index, entity_graph, vectors
+├── config.yaml                # per-scope configuration
+├── memories/                  # canonical source of truth (committable)
+│   ├── core.md                # L3 core memory (≤ 20 lines)
+│   ├── semantic/<id>.md       # semantic facts & L2 scenarios
+│   ├── episodic/YYYY/MM/<id>.md
+│   ├── skills/<slug>/SKILL.md # procedural skills (+ optional check.sh)
+│   ├── staging/               # pending human review
+│   └── archive/               # superseded / decayed records
+├── working/<session>.json     # crash-recoverable session state
+└── transcripts/<session>.jsonl
+```
+
+The SQLite index runs `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;` and reconciles `(rel_path, mtime_ns, sha256)` against `file_index` before reads, so manual edits, `rm`, and `git pull` are reflected automatically. Markdown writes are atomic (`tempfile` + `os.replace`).
+
+### Hybrid retrieval
+
+`query → sync check → understand → candidates → RRF fusion → deterministic rerank → budget`
+
+- **FTS5 BM25** over summary/body/entities/rel_path (always on).
+- **1-hop entity graph expansion** over the co-occurrence graph (`entity_graph`).
+- **Local vector search** (fastembed `BAAI/bge-small-en-v1.5`, ~33 MB, zero API keys; degrades to a deterministic hashing embedder offline).
+- **Reciprocal Rank Fusion** (`k = 60`) across channels, with a `1.15x` boost for project-scope over global-scope memories.
+- **Deterministic rerank:** `rrf × type_prior × status_weight × recency_decay × (1 + 0.25·ln(1 + recall_count)) × 0.85^ignored_count`.
+- Hard filters: `archived` / `staged` and superseded records never surface.
+
+### 3-tier consolidation (no dedicated memory LLM required)
+
+1. **Tier 1 — Agent-driven (default, zero extra LLM):** `memory_consolidate` returns the extraction prompt + JSON schema; the host agent distills its own warm context into ≤ 10 atoms, open loops, and `used | ignored | harmful` telemetry, and submits them back.
+2. **Tier 2 — Headless agent CLI fallback (`Stop` hook, zero API keys):** invoke the user's already-authenticated agent CLI headlessly (e.g. `claude -p --model haiku`, `droid exec`), or leave the transcript queued for the next session.
+3. **Tier 3 — Optional lite API / Ollama endpoint:** for silent background watcher mode or bulk cold-start imports.
+
+Plus a deterministic heuristic extractor that always works offline. **L1 → L2 merging, retrieval, and L3 promotion are 100% deterministic (zero LLM calls):** cosine similarity ≥ 0.88 or entity+token Jaccard ≥ 0.75 lazily merges an atom into an existing record; contradictions against `provisional` records supersede cleanly, and against `verified` records land in `staging/` for `memory review`.
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full data model, scoring formulas, and lifecycle gates, and [docs/ADAPTERS.md](docs/ADAPTERS.md) for per-agent setup.
+
+## CLI Reference
+
+Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
+
+The CLI has exactly 16 subcommands:
+
+| # | Subcommand | Purpose |
+|---|---|---|
+| 1 | `memory search <query>` | Hybrid retrieval across project and global memories |
+| 2 | `memory recall <entity>` | All active memories for an entity + 1-hop related entities |
+| 3 | `memory add <content>` | Explicitly store a memory (`--agent`, `--session-id` recorded in provenance) |
+| 4 | `memory forget <id>` | Delete a memory from Markdown and the SQLite index |
+| 5 | `memory dispute <id> <reason>` | Challenge a memory and move it to staging for review |
+| 6 | `memory consolidate` | Run L1 extraction / ingest atoms (`--agent`, `--open-loop`, `--open-loops-json`) |
+| 7 | `memory telemetry` | Record recall outcomes (`--used`, `--ignored`, `--harmful`) |
+| 8 | `memory review [action] [id]` | List, approve, or reject pending staging items |
+| 9 | `memory sync` | Reconcile Markdown files with the SQLite index |
+| 10 | `memory explain <id>` | Show provenance and the supersession chain |
+| 11 | `memory session-start` | Generate the stratified session-start bundle |
+| 12 | `memory gc` | Run decay archival and transcript rotation |
+| 13 | `memory import-docs` | Cold-start import of repo README/CONTRIBUTING/AGENTS/ADR docs |
+| 14 | `memory eval` | Run the retrieval benchmark suite |
+| 15 | `memory adapter-config <agent>` | Generate MCP and hook config for an agent |
+| 16 | `memory hook <event>` | Handle an adapter lifecycle hook event |
+
+### `memory search <query>`
+
+Hybrid retrieval across project and global memories.
+
+```bash
+memory search "how do we run database migrations?"
+memory search "auth" --type semantic --scope project --limit 5
+memory --json search "auth" --limit 5   # --json is a global flag: place it before the subcommand
+```
+
+Options: `--type {semantic,episodic,procedural}`, `--scope {project,global,all}` (default `all`), `--limit N` (default 8).
+
+### `memory recall <entity>`
+
+All active memories for an entity, plus 1-hop related entities from the co-occurrence graph.
+
+```bash
+memory recall "path:src/auth/jwt.py"
+memory recall "topic:auth" --limit 10
+```
+
+Options: `--limit N` (default 20).
+
+### `memory add <content>`
+
+Explicitly store a memory. `user-stated` confidence indexes as `verified`; `agent-inferred` indexes as `provisional`; procedural content becomes a staged skill.
+
+```bash
+memory add "Always run pnpm dlx instead of npx" --type semantic --scope project
+memory add "Fixed EADDRINUSE by freeing port 8080" --type episodic --entity path:src/server.py
+memory add "Always use .venv/bin/pytest" --agent droid --session-id ses_8f3a
+```
+
+Options: `--type {semantic,episodic,procedural}` (default `semantic`), `--scope {project,global}` (default `project`), `--confidence {user-stated,agent-inferred,verified}` (default `user-stated`), `--entity <entity>` (repeatable), `--agent <agent>` (default `cli`), `--session-id <session>` (default `manual`). `--agent` and `--session-id` are recorded in the memory's provenance.
+
+### `memory forget <id>`
+
+Delete a memory by ID from both the Markdown store and the SQLite index.
+
+```bash
+memory forget mem_01J8Z...
+```
+
+### `memory dispute <id> <reason>`
+
+Challenge an inaccurate or harmful memory — demotes it immediately to `staging/` for review.
+
+```bash
+memory dispute mem_01J8Z... "Migrated from pnpm to bun"
+```
+
+### `memory consolidate`
+
+Run L1 extraction on a session transcript. Dual-mode: prints the extraction prompt/schema, or ingests supplied atoms + telemetry; runs the headless fallback extractor when no atoms are given.
+
+```bash
+memory consolidate --schema-only
+memory consolidate --session-id ses_8f3a --atoms-json '[{"type":"semantic","summary":"...","confidence":"agent-inferred"}]'
+memory consolidate --session-id ses_8f3a --telemetry-json '[{"memory_id":"mem_...","label":"used"}]'
+memory consolidate --session-id ses_8f3a --agent droid --open-loop "Add rate limiting to auth API" --atoms-json '[{"type":"semantic","summary":"...","confidence":"agent-inferred"}]'
+```
+
+Options: `--session-id S` (default `default`), `--agent A` (default `cli`, recorded in each atom's provenance), `--scope {project,global}`, `--atoms-json JSON` (a list of atoms, or a full Tier-1 payload object with `atoms` / `open_loops` / `telemetry` keys), `--telemetry-json JSON`, `--open-loops-json JSON` (list of strings), `--open-loop <loop>` (repeatable), `--schema-only`.
+
+Open loops and telemetry are resolved in this order: `--open-loops-json` / `--telemetry-json` win outright (a repeated `--open-loop` alongside `--open-loops-json` is ignored); otherwise the repeated `--open-loop` values are used; otherwise the `open_loops` / `telemetry` keys of a full Tier-1 payload passed via `--atoms-json` are used. When none of them is given, the deterministic fallback extractor runs on the transcript.
+
+### `memory telemetry`
+
+Record recall-outcome telemetry (`used` / `ignored` / `harmful`) for memories — increments their recall counters and `last_recalled_at`, and promotes records that cross the L3 recall threshold.
+
+```bash
+memory telemetry --session-id ses_8f3a --used mem_01J8Z... --used mem_01K2M...
+memory telemetry --session-id ses_8f3a --ignored mem_01J8Z...
+```
+
+Options: `--session-id S` (default `default`), `--scope {project,global}` (default `project`), `--used <id>` / `--ignored <id>` / `--harmful <id>` (repeatable), `--telemetry-json JSON` (list of `{memory_id, outcome, reason}`).
+
+### `memory review [action] [id]`
+
+List, approve, or reject pending items in `staging/` (L3 promotions, new skills, disputes, contradictions).
+
+```bash
+memory review list
+memory review approve mem_01J8Z... --core   # also append a bullet to core.md
+memory review reject mem_01J8Z...
+```
+
+Arguments: `action` (`list` | `approve` | `reject`, default `list`), optional `id`. Options: `--core`, `--scope {project,global}`.
+
+### `memory sync`
+
+Reconcile `memories/` Markdown files with the SQLite index.
+
+```bash
+memory sync
+memory sync --rebuild
+```
+
+Options: `--rebuild` (force full index rebuild).
+
+### `memory explain <id>`
+
+Show full provenance for a memory: source session/turn, recall telemetry, and the supersession chain.
+
+```bash
+memory explain mem_01J8Z...
+```
+
+### `memory session-start`
+
+Generate the stratified session-start bundle (core.md + open loops + task-matched facts + skills).
+
+```bash
+memory session-start --file src/auth/jwt.py --task "Fix token refresh skew"
+memory session-start --budget 1500
+```
+
+Options: `--file <path>` (repeatable), `--task <hint>`, `--budget N` (proactive token budget, default 1500).
+
+### `memory gc`
+
+Run decay archival (unrecalled L1 episodic/provisional memories older than the cutoff) and transcript rotation.
+
+```bash
+memory gc
+memory gc --days 90
+```
+
+Options: `--days N` (default 90).
+
+### `memory import-docs`
+
+Cold-start importer for `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `CLAUDE.md`, and `docs/adr/*.md`.
+
+```bash
+memory import-docs
+memory import-docs --repo /path/to/repo
+```
+
+Options: `--repo <path>`.
+
+### `memory eval`
+
+Run the retrieval benchmark suite. Reports `recall_at_5_semantic`, `recall_at_5_episodic`, `recall_at_5_procedural`, `precision_at_5`, `p95_latency_ms`, and a `passed` verdict.
+
+```bash
+memory eval
+memory eval --fixtures path/to/fixtures.json
+```
+
+Options: `--fixtures <path>` (JSON/YAML fixture file; a built-in default suite ships otherwise).
+
+### `memory adapter-config <agent>`
+
+Print the exact MCP server entry and `SessionStart`/`Stop` hook config snippets for an agent.
+
+```bash
+memory adapter-config claude-code
+memory adapter-config droid
+memory adapter-config amp
+memory adapter-config opencode
+```
+
+Agents: `claude-code`, `droid`, `amp`, `opencode`. See [docs/ADAPTERS.md](docs/ADAPTERS.md).
+
+### `memory hook <event>`
+
+Handle an adapter lifecycle hook event (used by agent hook configs).
+
+```bash
+memory hook session-start --payload-json '{"session_id":"ses_1"}'
+memory hook pre-prompt --payload-json '{"session_id":"ses_1","prompt":"docker port conflict"}'
+memory hook post-response --payload-json '{"session_id":"ses_1","plan":"ship it"}'
+memory hook stop --payload-json '{"session_id":"ses_1"}'
+```
+
+Events: `session-start`, `pre-prompt`, `post-response`, `stop`. Options: `--payload-json JSON` (default `{}`).
+
+There are exactly four hook events. There is no `session-end` event — the session-end hook is `stop`, which saves the final working state and marks the session `pending_consolidation` for the next `memory consolidate` or `memory_consolidate` call.
+
+Ready-to-copy wrapper scripts live in [`examples/hooks/`](examples/hooks), one per event: `session_start.sh`, `pre_prompt.sh`, `post_response.sh`, and `stop.sh` (the session-end hook). Each reads its JSON payload from stdin (or from `$1`) and execs the matching `memory hook` command; `stop.sh` additionally shows the full session-end flow (recall telemetry, then consolidation with `--agent` and `--open-loop`).
+
+## MCP Server
+
+Two equivalent console scripts start the same stdio MCP server — `agent-memory` and `agent-memory-mcp`. Both are installed by `pip install -e .` and both resolve to `agent_memory.mcp_server:main`, so either name works in an agent's MCP config:
+
+```bash
+agent-memory            # stdio MCP server (identical to agent-memory-mcp)
+agent-memory-mcp
+```
+
+`AGENT_MEMORY_CWD` tells the server which working directory to resolve the project scope from. It is the environment-variable equivalent of the CLI's `--cwd` flag, and it exists because an MCP server is launched by the agent rather than typed by you:
+
+```bash
+AGENT_MEMORY_CWD=/path/to/repo agent-memory-mcp
+```
+
+| Environment variable | Effect |
+|---|---|
+| `AGENT_MEMORY_CWD` | Working directory used to resolve the project scope (repo-root discovery). Unset → the server's own working directory. |
+| `AGENT_MEMORY_PROJECT_DIR` | Overrides the project scope directory directly (normally `<repo>/.agent-memory`). Set by `memory adapter-config`. |
+| `AGENT_MEMORY_GLOBAL_DIR` | Overrides the global scope directory (normally `~/.agent-memory`). |
+
+The server exposes 7 tools:
+
+### `memory_search(query, type?, scope?, limit?)`
+
+Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). Returns formatted injection blocks.
+
+```json
+{"query": "how do we run database migrations?", "type": "procedural", "scope": "all", "limit": 8}
+```
+
+### `memory_recall(entity, limit?)`
+
+Retrieve all active memories and 1-hop related entities for an entity (e.g. `path:src/auth.py`, `topic:auth`).
+
+```json
+{"entity": "path:src/auth/jwt.py", "limit": 20}
+```
+
+### `memory_add(content, type?, scope?, confidence?, entities?, session_id?, agent?)`
+
+Explicitly store a memory record (`user-stated` indexes as `verified`; `agent-inferred` indexes as `provisional` or stages skills). Returns the new record's id, status, scope, and path. `session_id` and `agent` (both default `mcp`) are recorded in the record's provenance — they are the MCP counterparts of the CLI's `memory add --session-id` and `--agent` flags, and `memory explain <id>` reads them back.
+
+```json
+{"content": "Always use pnpm instead of npx", "type": "semantic", "scope": "project",
+ "confidence": "user-stated", "entities": ["topic:tooling"], "session_id": "ses_8f3a", "agent": "droid"}
+```
+
+### `memory_forget(id)`
+
+Delete a memory record by ID from both the Markdown store and the SQLite index.
+
+```json
+{"id": "mem_01J8Z..."}
+```
+
+### `memory_dispute(id, reason)`
+
+Challenge an inaccurate or harmful memory — demotes it immediately to `staging/` for human review.
+
+```json
+{"id": "mem_01J8Z...", "reason": "Migrated from pnpm to bun"}
+```
+
+### `memory_consolidate(session_id?, atoms?, atoms_json?, telemetry?, open_loops?, agent?, scope?)`
+
+Dual-mode L1 session consolidation. Call with no `atoms` to receive the extraction prompt + JSON schema (Tier 1, agent-driven); pass extracted `atoms` + `telemetry` (+ `open_loops`) to ingest them. `atoms` also accepts a full Tier-1 payload object with `atoms` / `open_loops` / `telemetry` keys, and `atoms_json` takes the same payload as a JSON string.
+
+`atoms_json` is accepted in either form: the MCP SDK pre-parses JSON-encoded arguments before validation, so a payload sent as a JSON string may reach the tool already decoded. Both the JSON string and the decoded object are accepted, and the two are equivalent.
+
+`agent` (default `mcp`) is recorded in each ingested atom's provenance, alongside `session_id` (default `default`) and the `scope` it is written to (default `project`).
+
+```json
+{"session_id": "ses_8f3a"}
+```
+
+```json
+{"session_id": "ses_8f3a", "scope": "project", "agent": "droid",
+ "atoms": [{"type": "semantic", "summary": "...", "confidence": "agent-inferred", "entities": ["topic:auth"]}],
+ "telemetry": [{"memory_id": "mem_...", "label": "used"}],
+ "open_loops": ["Add rate limiting to auth API"]}
+```
+
+```json
+{"session_id": "ses_8f3a", "agent": "droid",
+ "atoms_json": "{\"atoms\": [{\"type\": \"semantic\", \"summary\": \"...\", \"confidence\": \"agent-inferred\"}], \"open_loops\": [\"Add rate limiting to auth API\"]}"}
+```
+
+### `memory_review(action?, id?, promote_to_core?)`
+
+List, approve, or reject pending candidate memories in `staging/`.
+
+```json
+{"action": "list"}
+{"action": "approve", "id": "mem_01J8Z...", "promote_to_core": true}
+{"action": "reject", "id": "mem_01J8Z..."}
+```
+
+## Agent Adapters
+
+| Agent | Integration |
+|---|---|
+| Claude Code | MCP server (`stdio`) + `SessionStart` / `Stop` hooks |
+| Factory Droid | MCP server + hooks (`memory hook ...`) |
+| Amp | MCP tools + hooks |
+| OpenCode | MCP server + hooks |
+| Anything else (omp/Pi, Kimi, Cursor, Codex, …) | MCP stdio server, or the `TranscriptWatcher` universal fallback |
+
+Generate the exact config snippets with `memory adapter-config <agent>` — see [docs/ADAPTERS.md](docs/ADAPTERS.md) for copy-paste setup per agent.
+
+## Evaluation
+
+```bash
+memory eval
+```
+
+Targets: Recall@5 (semantic) ≥ 0.85, Recall@5 (episodic) ≥ 0.70, Precision@5 ≥ 0.70, warm `memory_search` p95 < 150 ms.
+
+## Privacy & Security
+
+All storage is strictly local; the memory server itself makes zero external network calls. Secrets (API keys, bearer tokens, PEM blocks, high-entropy `api_key = ...` assignments) are redacted to `[REDACTED]` before anything touches disk — in transcripts and in memory content alike. Project scopes are physically isolated SQLite databases, so cross-project leakage is impossible by construction. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#security--secret-redaction) for the full redaction pipeline.

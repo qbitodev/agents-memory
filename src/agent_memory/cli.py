@@ -1,0 +1,368 @@
+"""Command-line interface (`memory`) for Agent Memory."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+from typing import Any
+
+from agent_memory.engine import MemoryEngine
+from agent_memory.adapters import generate_agent_config, handle_hook_event
+from agent_memory.eval_harness import run_eval
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="memory",
+        description="Local-first SQLite + Markdown memory system for coding agents",
+    )
+    parser.add_argument("--cwd", type=str, default=None, help="Working directory override")
+    parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
+
+    sub_common = argparse.ArgumentParser(add_help=False)
+    sub_common.add_argument("--cwd", type=str, default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    sub_common.add_argument("--json", action="store_true", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    # search
+    p_search = sub.add_parser("search", parents=[sub_common], help="Hybrid retrieval across project and global memories")
+    p_search.add_argument("query", type=str, help="Search query")
+    p_search.add_argument("--type", choices=["semantic", "episodic", "procedural"], default=None)
+    p_search.add_argument("--scope", choices=["project", "global", "all"], default="all")
+    p_search.add_argument("--limit", type=int, default=8)
+
+    # recall
+    p_recall = sub.add_parser("recall", parents=[sub_common], help="Recall all memories for an entity")
+    p_recall.add_argument("entity", type=str, help="Entity identifier (e.g. path:src/auth.py)")
+    p_recall.add_argument("--limit", type=int, default=20)
+
+    # add
+    p_add = sub.add_parser("add", parents=[sub_common], help="Explicitly add a memory")
+    p_add.add_argument("content", type=str, help="Memory summary and optional body")
+    p_add.add_argument("--type", choices=["semantic", "episodic", "procedural"], default="semantic")
+    p_add.add_argument("--scope", choices=["project", "global"], default="project")
+    p_add.add_argument(
+        "--confidence",
+        choices=["user-stated", "agent-inferred", "verified"],
+        default="user-stated",
+    )
+    p_add.add_argument("--entity", action="append", dest="entities", default=None)
+    p_add.add_argument("--agent", type=str, default="cli", help="Agent identifier recorded in provenance")
+    p_add.add_argument("--session-id", type=str, default="manual", help="Session identifier recorded in provenance")
+
+    # forget
+    p_forget = sub.add_parser("forget", parents=[sub_common], help="Delete a memory by ID")
+    p_forget.add_argument("id", nargs="?", default=None, help="Memory ID")
+    p_forget.add_argument("--id", dest="flag_id", default=None, help="Memory ID")
+
+    # dispute
+    p_dispute = sub.add_parser("dispute", parents=[sub_common], help="Challenge a memory and move it to staging")
+    p_dispute.add_argument("id", nargs="?", default=None, help="Memory ID")
+    p_dispute.add_argument("reason", nargs="?", default=None, help="Reason for disputing")
+    p_dispute.add_argument("--id", dest="flag_id", default=None, help="Memory ID")
+    p_dispute.add_argument("--reason", dest="flag_reason", default=None, help="Reason for disputing")
+
+    # consolidate
+    p_cons = sub.add_parser("consolidate", parents=[sub_common], help="Run L1 extraction on a session transcript")
+    p_cons.add_argument("--session-id", type=str, default="default")
+    p_cons.add_argument("--agent", type=str, default="cli", help="Agent identifier recording the consolidation")
+    p_cons.add_argument("--scope", choices=["project", "global"], default="project")
+    p_cons.add_argument("--atoms-json", type=str, default=None, help="JSON string of extracted atoms or full Tier-1 payload")
+    p_cons.add_argument("--telemetry-json", type=str, default=None, help="JSON string of telemetry items")
+    p_cons.add_argument("--open-loops-json", type=str, default=None, help="JSON list of open loop strings")
+    p_cons.add_argument("--open-loop", action="append", dest="open_loops", default=None, help="Open loop item (repeatable)")
+    p_cons.add_argument("--schema-only", action="store_true", help="Print extraction prompt and schema")
+
+    # telemetry
+    p_tel = sub.add_parser("telemetry", parents=[sub_common], help="Record recall outcome telemetry (used, ignored, harmful)")
+    p_tel.add_argument("--session-id", type=str, default="default")
+    p_tel.add_argument("--scope", choices=["project", "global"], default="project")
+    p_tel.add_argument("--used", action="append", default=None, help="Memory ID that was helpful (repeatable)")
+    p_tel.add_argument("--ignored", action="append", default=None, help="Memory ID that was ignored (repeatable)")
+    p_tel.add_argument("--harmful", action="append", default=None, help="Memory ID that was misleading/harmful (repeatable)")
+    p_tel.add_argument("--telemetry-json", type=str, default=None, help="JSON list of {memory_id, outcome, reason}")
+
+    # review
+    p_rev = sub.add_parser("review", parents=[sub_common], help="List, approve, or reject pending staging items")
+    p_rev.add_argument("action", nargs="?", choices=["list", "approve", "reject"], default=None)
+    p_rev.add_argument("id", nargs="?", default=None, help="Memory ID to approve or reject")
+    p_rev.add_argument("--action", dest="flag_action", choices=["list", "approve", "reject"], default=None)
+    p_rev.add_argument("--id", dest="flag_id", default=None, help="Memory ID to approve or reject")
+    p_rev.add_argument("--core", "--promote-to-core", dest="core", action="store_true", help="Also promote summary bullet into core.md")
+    p_rev.add_argument("--scope", choices=["project", "global"], default=None)
+
+    # sync
+    p_sync = sub.add_parser("sync", parents=[sub_common], help="Reconcile markdown files with SQLite index")
+    p_sync.add_argument("--rebuild", action="store_true", help="Force full index rebuild")
+
+    # explain
+    p_exp = sub.add_parser("explain", parents=[sub_common], help="Show provenance and supersession chain for a memory")
+    p_exp.add_argument("id", nargs="?", default=None, help="Memory ID")
+    p_exp.add_argument("--id", dest="flag_id", default=None, help="Memory ID")
+
+    # session-start
+    p_ss = sub.add_parser("session-start", parents=[sub_common], help="Generate stratified session-start memory bundle")
+    p_ss.add_argument("--file", action="append", dest="files", default=None)
+    p_ss.add_argument("--task", type=str, default=None)
+    p_ss.add_argument("--budget", type=int, default=None)
+
+    # gc
+    p_gc = sub.add_parser("gc", parents=[sub_common], help="Run decay archival and transcript rotation")
+    p_gc.add_argument("--days", type=int, default=None)
+
+    # import-docs
+    p_imp = sub.add_parser("import-docs", parents=[sub_common], help="Cold-start import repo README/CONTRIBUTING/AGENTS/ADR docs")
+    p_imp.add_argument("--repo", type=str, default=None)
+
+    # eval
+    p_eval = sub.add_parser("eval", parents=[sub_common], help="Run evaluation benchmark suite")
+    p_eval.add_argument("--fixtures", type=str, default=None)
+
+    # adapter-config
+    p_ada = sub.add_parser("adapter-config", parents=[sub_common], help="Generate MCP and hook config for an agent")
+    # Keep in sync with generate_agent_config() in adapters.py, which owns the
+    # per-agent config-file formats; agents without a dedicated adapter are
+    # wired manually via the documented hook/MCP commands instead.
+    p_ada.add_argument(
+        "agent",
+        choices=["claude-code", "droid", "amp", "opencode"],
+    )
+
+    # hook
+    p_hook = sub.add_parser("hook", parents=[sub_common], help="Handle adapter lifecycle hook event")
+    p_hook.add_argument("event", choices=["session-start", "pre-prompt", "post-response", "stop"])
+    p_hook.add_argument("--payload-json", type=str, default="{}")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    eng = MemoryEngine(cwd=args.cwd)
+
+    if args.command == "search":
+        results = eng.search(
+            query=args.query,
+            type_filter=args.type,
+            scope=args.scope,
+            limit=args.limit,
+        )
+        if args.json:
+            print(
+                json.dumps(
+                    [
+                        {
+                            "id": r.record.id,
+                            "type": r.record.type,
+                            "status": r.record.status,
+                            "scope": r.record.scope,
+                            "summary": r.record.summary,
+                            "score": round(r.score, 6),
+                            "matched_channels": r.matched_channels,
+                        }
+                        for r in results
+                    ],
+                    indent=2,
+                )
+            )
+        else:
+            print(
+                eng.search_formatted(
+                    query=args.query,
+                    type_filter=args.type,
+                    scope=args.scope,
+                    limit=args.limit,
+                )
+            )
+        return 0
+
+    if args.command == "recall":
+        res = eng.recall(entity=args.entity, limit=args.limit)
+        if args.json:
+            print(
+                json.dumps(
+                    {
+                        "entity": res["entity"],
+                        "related_entities": res["related_entities"],
+                        "records": [r.to_frontmatter_dict() | {"summary": r.summary, "body": r.body} for r in res["records"]],
+                    },
+                    indent=2,
+                )
+            )
+        else:
+            print(res["formatted"] or f"No memories for {args.entity}")
+        return 0
+
+    if args.command == "add":
+        rec = eng.add(
+            content=args.content,
+            type=args.type,
+            scope=args.scope,
+            confidence=args.confidence,
+            entities=args.entities,
+            agent=args.agent,
+            session_id=args.session_id,
+        )
+        print(
+            json.dumps(
+                {"id": rec.id, "status": rec.status, "scope": rec.scope, "rel_path": rec.rel_path},
+                indent=2,
+            )
+        )
+        return 0
+
+    if args.command == "forget":
+        target_id = args.id or args.flag_id
+        if not target_id:
+            print(json.dumps({"deleted": False, "error": "missing_id"}, indent=2))
+            return 1
+        ok = eng.forget(target_id)
+        print(json.dumps({"id": target_id, "deleted": ok}, indent=2))
+        return 0 if ok else 1
+
+    if args.command == "dispute":
+        target_id = args.id or args.flag_id
+        reason = args.reason or args.flag_reason or "disputed via CLI"
+        if not target_id:
+            print(json.dumps({"disputed": False, "error": "missing_id"}, indent=2))
+            return 1
+        rec = eng.dispute(target_id, reason=reason)
+        if rec is None:
+            print(json.dumps({"id": target_id, "disputed": False, "error": "not_found"}, indent=2))
+            return 1
+        print(json.dumps({"id": rec.id, "disputed": True, "status": rec.status}, indent=2))
+        return 0
+
+    if args.command == "consolidate":
+        raw_atoms = json.loads(args.atoms_json) if args.atoms_json else None
+        telemetry = json.loads(args.telemetry_json) if args.telemetry_json else None
+        open_loops: list[str] | None = None
+        if args.open_loops_json:
+            open_loops = json.loads(args.open_loops_json)
+        elif args.open_loops:
+            open_loops = list(args.open_loops)
+        atoms: list[dict[str, Any]] | None = None
+        if isinstance(raw_atoms, dict):
+            atoms = raw_atoms.get("atoms", [])
+            if open_loops is None and "open_loops" in raw_atoms:
+                open_loops = raw_atoms.get("open_loops")
+            if telemetry is None and "telemetry" in raw_atoms:
+                telemetry = raw_atoms.get("telemetry")
+        elif isinstance(raw_atoms, list):
+            atoms = raw_atoms
+        res = eng.consolidate(
+            session_id=args.session_id,
+            atoms=atoms,
+            telemetry=telemetry,
+            open_loops=open_loops,
+            scope=args.scope,
+            agent=args.agent,
+            run_fallback_extractor=(
+                atoms is None and telemetry is None and open_loops is None and not args.schema_only
+            ),
+        )
+        print(json.dumps(res, indent=2, default=str))
+        return 0
+
+    if args.command == "telemetry":
+        items: list[dict[str, Any]] = []
+        if args.telemetry_json:
+            items.extend(json.loads(args.telemetry_json))
+        for mid in args.used or []:
+            items.append({"memory_id": mid, "label": "used", "outcome": "used"})
+        for mid in args.ignored or []:
+            items.append({"memory_id": mid, "label": "ignored", "outcome": "ignored"})
+        for mid in args.harmful or []:
+            items.append({"memory_id": mid, "label": "harmful", "outcome": "harmful"})
+        res = eng.consolidate(
+            session_id=args.session_id,
+            atoms=[],
+            telemetry=items,
+            scope=args.scope,
+            run_fallback_extractor=False,
+        )
+        print(json.dumps(res, indent=2, default=str))
+        return 0
+
+    if args.command == "review":
+        action = args.action or args.flag_action or "list"
+        target_id = args.id or args.flag_id
+        res = eng.review(
+            action=action,
+            memory_id=target_id,
+            promote_to_core=args.core,
+            scope=args.scope,
+        )
+        print(json.dumps(res, indent=2, default=str))
+        return 0
+
+    if args.command == "sync":
+        res = eng.sync(rebuild=args.rebuild)
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.command == "explain":
+        target_id = args.id or args.flag_id
+        if not target_id:
+            print(json.dumps({"error": "missing_id"}, indent=2))
+            return 1
+        info = eng.explain(target_id)
+        if info is None:
+            print(json.dumps({"id": target_id, "error": "not_found"}, indent=2))
+            return 1
+        print(json.dumps(info, indent=2, default=str))
+        return 0
+
+    if args.command == "session-start":
+        bundle = eng.session_start(
+            touched_files=args.files,
+            task_hint=args.task,
+            max_tokens=args.budget,
+        )
+        if args.json:
+            print(json.dumps(bundle, indent=2, default=str))
+        else:
+            print(bundle["text"])
+        return 0
+
+    if args.command == "gc":
+        res = eng.gc(archive_days=args.days)
+        print(json.dumps(res, indent=2, default=str))
+        return 0
+
+    if args.command == "import-docs":
+        repo = Path(args.repo).resolve() if args.repo else None
+        recs = eng.import_project_docs(repo_root=repo)
+        print(json.dumps({"imported": len(recs), "ids": [r.id for r in recs]}, indent=2))
+        return 0
+
+    if args.command == "eval":
+        res = run_eval(fixtures_path=args.fixtures)
+        print(json.dumps(res, indent=2, default=str))
+        return 0
+
+    if args.command == "adapter-config":
+        cfg = generate_agent_config(args.agent, project_root=eng.cwd)
+        print(json.dumps(cfg, indent=2))
+        return 0
+
+    if args.command == "hook":
+        payload = json.loads(args.payload_json) if args.payload_json else {}
+        res = handle_hook_event(
+            args.event,
+            payload=payload,
+            project_store=eng.project_store,
+            global_store=eng.global_store,
+        )
+        print(json.dumps(res, indent=2, default=str))
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

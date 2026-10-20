@@ -1,0 +1,169 @@
+"""MCP Server (stdio) exposing the 7 Agent Memory tools."""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any, Literal
+
+try:
+    from mcp.server.mcpserver import MCPServer as _MCPServerClass
+except ImportError:
+    from mcp.server.fastmcp import FastMCP as _MCPServerClass
+
+from agent_memory.engine import MemoryEngine
+
+mcp = _MCPServerClass("agent-memory")
+
+
+def _engine() -> MemoryEngine:
+    cwd = os.environ.get("AGENT_MEMORY_CWD") or None
+    return MemoryEngine(cwd=cwd)
+
+
+def format_search_output(eng: MemoryEngine, results: list[Any]) -> str:
+    blocks = [
+        r.record.format_for_injection(eng.config.project_name)
+        for r in results
+    ]
+    return "\n\n".join(blocks)
+
+
+@mcp.tool()
+def memory_search(
+    query: str,
+    type: str | None = None,
+    scope: Literal["project", "global", "all"] | None = None,
+    limit: int = 8,
+) -> str:
+    """Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph)."""
+    eng = _engine()
+    results = eng.search(query=query, type_filter=type, scope=scope, limit=limit)
+    if not results:
+        return "No matching memories found."
+    return format_search_output(eng, results)
+
+
+@mcp.tool()
+def memory_recall(entity: str, limit: int = 20) -> str:
+    """Retrieve all active memories and 1-hop related entities for an entity (e.g. path:src/auth.py, topic:auth)."""
+    eng = _engine()
+    res = eng.recall(entity=entity, limit=limit)
+    if not res["records"]:
+        return f"No active memories found for entity '{entity}'."
+    rel = ", ".join(res["related_entities"]) if res["related_entities"] else "none"
+    return f"Related entities: {rel}\n\n{res['formatted']}"
+
+
+@mcp.tool()
+def memory_add(
+    content: str,
+    type: Literal["semantic", "episodic", "procedural"] = "semantic",
+    scope: Literal["project", "global"] = "project",
+    confidence: Literal["user-stated", "agent-inferred", "verified"] = "user-stated",
+    entities: list[str] | None = None,
+    session_id: str = "mcp",
+    agent: str = "mcp",
+) -> str:
+    """Explicitly store a memory record (user-stated indexes as verified; agent-inferred indexes as provisional or stages skills)."""
+    eng = _engine()
+    rec = eng.add(
+        content=content,
+        type=type,
+        scope=scope,
+        confidence=confidence,
+        entities=entities,
+        session_id=session_id,
+        agent=agent,
+    )
+    return json.dumps(
+        {
+            "id": rec.id,
+            "type": rec.type,
+            "status": rec.status,
+            "scope": rec.scope,
+            "rel_path": rec.rel_path,
+        },
+        indent=2,
+    )
+
+
+@mcp.tool()
+def memory_forget(id: str) -> str:
+    """Delete a memory record by ID from both the markdown store and SQLite index."""
+    eng = _engine()
+    deleted = eng.forget(id)
+    return json.dumps({"id": id, "deleted": deleted})
+
+
+@mcp.tool()
+def memory_dispute(id: str, reason: str) -> str:
+    """Challenge an inaccurate or harmful memory -> demotes it immediately to staging for human review."""
+    eng = _engine()
+    rec = eng.dispute(id, reason=reason, session_id="mcp")
+    if rec is None:
+        return json.dumps({"id": id, "disputed": False, "error": "not_found"})
+    return json.dumps(
+        {
+            "id": rec.id,
+            "disputed": True,
+            "status": rec.status,
+            "rel_path": rec.rel_path,
+            "reason": reason,
+        },
+        indent=2,
+    )
+
+
+@mcp.tool()
+def memory_consolidate(
+    session_id: str = "default",
+    atoms: list[dict[str, Any]] | dict[str, Any] | None = None,
+    atoms_json: str | dict[str, Any] | list[Any] | None = None,
+    telemetry: list[dict[str, Any]] | None = None,
+    open_loops: list[str] | None = None,
+    agent: str = "mcp",
+    scope: Literal["project", "global"] = "project",
+) -> str:
+    """Dual-mode L1 session consolidation. Call with no atoms to receive the extraction schema/prompt, or pass extracted atoms + telemetry to ingest them."""
+    eng = _engine()
+    parsed_atoms: Any = atoms
+    if parsed_atoms is None and atoms_json:
+        # MCP clients send JSON-encoded payloads as strings; the SDK pre-parses
+        # those into objects before validation, so accept either form.
+        parsed_atoms = json.loads(atoms_json) if isinstance(atoms_json, str) else atoms_json
+    if isinstance(parsed_atoms, dict):
+        if open_loops is None and "open_loops" in parsed_atoms:
+            open_loops = parsed_atoms.get("open_loops")
+        if telemetry is None and "telemetry" in parsed_atoms:
+            telemetry = parsed_atoms.get("telemetry")
+        parsed_atoms = parsed_atoms.get("atoms", [])
+    result = eng.consolidate(
+        session_id=session_id,
+        atoms=parsed_atoms,
+        telemetry=telemetry,
+        open_loops=open_loops,
+        scope=scope,
+        agent=agent,
+    )
+    return json.dumps(result, indent=2, default=str)
+
+
+@mcp.tool()
+def memory_review(
+    action: Literal["list", "approve", "reject"] = "list",
+    id: str | None = None,
+    promote_to_core: bool = False,
+) -> str:
+    """List, approve, or reject pending candidate memories in staging/."""
+    eng = _engine()
+    result = eng.review(action=action, memory_id=id, promote_to_core=promote_to_core)
+    return json.dumps(result, indent=2, default=str)
+
+
+def main() -> None:
+    mcp.run(transport="stdio")
+
+
+if __name__ == "__main__":
+    main()

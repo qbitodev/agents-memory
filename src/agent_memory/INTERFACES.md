@@ -1,0 +1,182 @@
+# Agent Memory — Module Contracts & File Ownership
+
+Every agent working in `<repo>` MUST respect strict file ownership so parallel workers never overwrite each other's files.
+
+Shared foundation (already implemented, DO NOT modify unless fixing a bug):
+- `src/agent_memory/__init__.py`
+- `src/agent_memory/models.py` (`MemoryRecord`, `MemorySource`, `CandidateAtom`, `TelemetryItem`, `SearchResult`, `SessionWorkingState`, `generate_memory_id`, `utc_now_iso`)
+- `src/agent_memory/config.py` (`MemoryConfig`, `ExtractorConfig`, `EmbeddingConfig`, `RetrievalConfig`, `load_config`, `ensure_scope_layout`, `resolve_project_root`)
+
+---
+
+## Worker 1: `store-claude`
+**Owned files (ONLY create/edit these files):**
+- `src/agent_memory/redaction.py`
+- `src/agent_memory/store.py`
+- `tests/test_store_and_models.py`
+
+### Contract for `src/agent_memory/redaction.py`
+- `redact_secrets(text: str) -> str`:
+  - Redacts common secret patterns before storage, replacing the secret value with `[REDACTED]`:
+    - OpenAI / Anthropic / GitHub / Slack / AWS keys (`sk-...`, `sk-ant-...`, `ghp_...`, `gho_...`, `github_pat_...`, `xox[baprs]-...`, `AKIA[0-9A-Z]{16}`)
+    - Bearer tokens (`Bearer <token>`)
+    - Private key PEM blocks (`-----BEGIN ... PRIVATE KEY----- ... -----END ... PRIVATE KEY-----`)
+    - High-entropy assignments for secret-named keys (`(api_key|secret|password|token|client_secret)\s*[:=]\s*['"]?[A-Za-z0-9_\-/+=]{16,}['"]?`)
+- `contains_secret(text: str) -> bool`: returns `True` if `redact_secrets(text) != text`.
+
+### Contract for `src/agent_memory/store.py`
+- `tokenize_entities_and_terms(text: str) -> tuple[list[str], list[str]]`:
+  - Extracts structured entities (`path:...`, `symbol:...`, `error:...`, `tool:...`) and normalized search tokens from text.
+- `class ScopeStore`:
+  - `__init__(self, scope_dir: Path | str, scope: MemoryScope = "project", is_project: bool = True)`
+    - Calls `ensure_scope_layout(self.scope_dir, is_project=(scope == "project"))`.
+    - Opens `self.db_path = self.scope_dir / "memory.db"` with SQLite WAL (`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;`).
+    - Initializes schema:
+      - `memories` table storing all `MemoryRecord` metadata + `summary`, `body`, `rel_path`, `updated_at`.
+      - `memories_fts` (`VIRTUAL TABLE USING fts5(id UNINDEXED, summary, body, entities, rel_path)`).
+      - `file_index(rel_path TEXT PRIMARY KEY, mtime_ns INTEGER, sha256 TEXT, memory_id TEXT)`.
+      - `entity_graph(entity_a TEXT, entity_b TEXT, weight INTEGER, PRIMARY KEY (entity_a, entity_b))`.
+      - `recall_events(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, memory_id TEXT, label TEXT, reason TEXT, created_at TEXT)`.
+      - `vector_embeddings(memory_id TEXT PRIMARY KEY, dim INTEGER, vector_json TEXT)` (plus optional `sqlite-vec` virtual table if `sqlite_vec` is importable, falling back cleanly to `vector_embeddings`).
+  - `target_rel_path(self, record: MemoryRecord) -> str`:
+    - Computes canonical relative path under `memories/`:
+      - `status == "staged"` -> `memories/staging/{record.id}.md`
+      - `status == "archived"` or `record.superseded_by` -> `memories/archive/{record.id}.md`
+      - `type == "procedural"` -> `memories/skills/{slug}/SKILL.md`
+      - `type == "episodic"` -> `memories/episodic/{YYYY}/{MM}/{record.id}.md`
+      - `type == "semantic"` -> `memories/semantic/{record.id}.md`
+  - `upsert_record(self, record: MemoryRecord, embedding: list[float] | None = None) -> MemoryRecord`:
+    - Redacts secrets in `record.summary` and `record.body` via `redact_secrets`.
+    - Writes Markdown atomically (`tempfile` + `os.replace`) to `self.scope_dir / rel_path` (if `record.rel_path` changed, removes the old file).
+    - Updates `memories`, `memories_fts`, `file_index`, `entity_graph` (co-occurring entities on the record), and `vector_embeddings`.
+  - `get_record(self, memory_id: str) -> MemoryRecord | None`
+  - `list_records(self, status: str | None = None, type: str | None = None, include_archived: bool = False) -> list[MemoryRecord]`
+  - `delete_record(self, memory_id: str) -> bool`: deletes markdown file and all DB rows.
+  - `archive_record(self, memory_id: str, superseded_by: str | None = None) -> MemoryRecord | None`: moves markdown file to `memories/archive/{id}.md`, sets `status="archived"` (and `superseded_by` if given), updates DB.
+  - `sync(self, rebuild: bool = False) -> dict[str, int]`:
+    - Scans `memories/{semantic,episodic,skills,staging,archive}` for `.md` files (excluding `core.md`).
+    - Compares `(rel_path, mtime_ns, sha256)` against `file_index`.
+    - Re-indexes added/modified files, removes DB entries for deleted files, returns `{"added": ..., "updated": ..., "removed": ...}`.
+  - `search_fts(self, query: str, type_filter: str | None = None, limit: int = 30) -> list[tuple[MemoryRecord, float]]`:
+    - Runs FTS5 BM25 query (sanitizing FTS5 special characters safely) with `status NOT IN ('archived', 'staged') AND superseded_by IS NULL`.
+  - `get_related_entities(self, entities: list[str], limit: int = 10) -> list[str]`: 1-hop expansion from `entity_graph`.
+  - `recall_by_entity(self, entity: str, limit: int = 20) -> list[MemoryRecord]`
+  - `upsert_embedding(self, memory_id: str, vector: list[float]) -> None`
+  - `search_vectors(self, query_vector: list[float], type_filter: str | None = None, limit: int = 30) -> list[tuple[MemoryRecord, float]]`
+  - `read_core_md(self) -> str` and `write_core_md(self, content: str) -> None` (enforcing <=20 non-comment lines helper or preserving header).
+  - `save_working_state(self, state: SessionWorkingState) -> Path` and `load_working_state(self, session_id: str = "latest") -> SessionWorkingState | None`
+  - `log_recall_event(self, session_id: str, memory_id: str, label: str, reason: str | None = None) -> None`
+  - `get_recent_ignored_ids(self, last_n_sessions: int = 2) -> set[str]`
+
+---
+
+## Worker 2: `retrieval-omp`
+**Owned files (ONLY create/edit these files):**
+- `src/agent_memory/embeddings.py`
+- `src/agent_memory/retrieval.py`
+- `src/agent_memory/eval_harness.py`
+- `tests/test_retrieval_and_eval.py`
+
+### Contract for `src/agent_memory/embeddings.py`
+- `cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float`
+- `jaccard_similarity(text_a: str, entities_a: list[str], text_b: str, entities_b: list[str]) -> float`
+- `class EmbeddingProvider`:
+  - `embed_texts(self, texts: list[str]) -> list[list[float]]`
+  - `embed_query(self, query: str) -> list[float] | None`
+- `get_embedding_provider(config: EmbeddingConfig | None = None) -> EmbeddingProvider`:
+  - Uses `fastembed` (`TextEmbedding`) if installed and `config.enabled` is True; otherwise falls back cleanly to a deterministic local trigram/token feature-hashing embedding (`HashEmbeddingProvider`, dim=384) or disabled provider so vector search and tests work offline without network downloads.
+
+### Contract for `src/agent_memory/retrieval.py`
+- `understand_query(query: str) -> dict[str, Any]`:
+  - Extracts entities (`path:...`, `repo:...`, `error:...`, `topic:...`), search tokens, and classifies intent (`"procedural"`, `"episodic"`, `"semantic"`, or `"general"`).
+- `hybrid_search(query: str, stores: list[ScopeStore], config: RetrievalConfig | None = None, embedding_provider: EmbeddingProvider | None = None, type_filter: str | None = None, limit: int = 10) -> list[SearchResult]`:
+  - Calls `store.sync()` on each store.
+  - Runs `understand_query(query)` and expands 1-hop entities via `store.get_related_entities(...)`.
+  - Fetches candidates via `store.search_fts(...)`, `store.recall_by_entity(...)`, and `store.search_vectors(...)` (if `embedding_provider` returns a vector).
+  - Applies Reciprocal Rank Fusion (`k = config.rrf_k`), boosting `project` scope over `global` scope (e.g. `1.15x`).
+  - Applies deterministic reranking: `rrf_score * type_prior * status_weight * recency_decay * (1.0 + 0.25 * math.log1p(record.recall_count)) * (0.85 ** record.ignored_count)`.
+  - Filters out `status in ("archived", "staged")` and `superseded_by is not None`.
+- `format_results_within_budget(results: list[SearchResult], max_tokens: int = 800, project_name: str | None = None) -> str`
+- `build_session_start_bundle(project_store: ScopeStore | None, global_store: ScopeStore | None, touched_files: list[str] | None = None, task_hint: str | None = None, max_tokens: int = 1500) -> dict[str, Any]`:
+  - Stratified session-start bundle (Section 8):
+    - `core_md` (from project + global `read_core_md()`)
+    - Up to 3 `open_loops` (from latest working state or recent episodic records)
+    - Up to 4 project facts matched to `touched_files`
+    - Up to 2 global preferences
+    - Suppresses memories in `get_recent_ignored_ids(last_n_sessions=2)` (novelty check).
+    - Returns `{"text": formatted_bundle, "injected_ids": [...], "sections": {...}}`.
+
+### Contract for `src/agent_memory/eval_harness.py`
+- `run_eval(fixtures_path: Path | str | None = None) -> dict[str, Any]`:
+  - Runs retrieval benchmark over a built-in default fixture suite (at least 10 realistic coding-agent turns across semantic, episodic, and procedural queries) or a user-supplied JSON/YAML fixture file.
+  - Computes and returns `recall_at_5_semantic`, `recall_at_5_episodic`, `precision_at_5`, `p95_latency_ms`, and `passed: bool`.
+
+---
+
+## Worker 3: `lifecycle-kimi`
+**Owned files (ONLY create/edit these files):**
+- `src/agent_memory/consolidate.py`
+- `tests/test_consolidate_and_lifecycle.py`
+
+### Contract for `src/agent_memory/consolidate.py`
+- `append_transcript(scope_dir: Path, session_id: str, turn: int, role: str, content: str, tool_calls: list[dict[str, Any]] | None = None) -> Path`:
+  - Redacts secrets via `redact_secrets`, appends JSONL line to `scope_dir / "transcripts" / f"{session_id}.jsonl"`.
+- `read_transcript(scope_dir: Path, session_id: str) -> list[dict[str, Any]]`
+- `get_extraction_prompt_and_schema(transcript_turns: list[dict[str, Any]], injected_ids: list[str] | None = None) -> dict[str, Any]`:
+  - Tier 1 (Agent-driven MCP): returns instructions, JSON schema for `atoms` (`<=10`), `open_loops`, and `telemetry` (`used | ignored | harmful`) for the active agent to extract.
+- `extract_atoms_fallback(transcript_turns: list[dict[str, Any]], config: ExtractorConfig | None = None) -> dict[str, Any]`:
+  - Implements Tier 2 (headless CLI subprocess if `config.cli_command` is set), Tier 3 (`urllib.request` POST to `config.api_base_url` if set), and deterministic heuristic extraction fallback (extracting user preference statements, resolved errors, decisions, and open TODOs from transcript turns when no external CLI/API is configured).
+- `ingest_extracted_atoms(store: ScopeStore, session_id: str, atoms: list[CandidateAtom | dict[str, Any]], open_loops: list[str] | None = None, telemetry: list[TelemetryItem | dict[str, Any]] | None = None, config: RetrievalConfig | None = None, embedding_provider: Any = None) -> dict[str, Any]`:
+  - Applies L0 -> L1 -> L2 -> L3 gate rules:
+    1. **L1 -> L2 deterministic lazy merge**: checks existing active records in `store`. If cosine similarity >= `0.88` or `jaccard_similarity >= 0.75` (same type and non-contradicting), merges the new observation into the existing record (`level="L2"`, increments `recall_count`, merges `entities` and `extra_provenance`). If `recall_count >= 3`, also creates/stages an L3 promotion candidate in `memories/staging/`.
+    2. **Contradiction handling**: if `atom.contradicts_id` is set (or opposite preference detected on identical entity/topic):
+       - If target record has `status == "provisional"`, creates new record with `supersedes=target.id` and calls `store.archive_record(target.id, superseded_by=new_record.id)`.
+       - If target record has `status == "verified"`, writes candidate to `memories/staging/` (`status="staged"`) so human `memory review` decides.
+    3. **Normal L1 indexing**:
+       - `type == "procedural"` -> written with `status="staged"` (`memories/staging/`).
+       - `confidence == "user-stated"` -> written with `status="verified"` (and staged for `core.md` if foundational).
+       - Otherwise (`agent-inferred`, `episodic` or `semantic`) -> written with `status="provisional"` and indexed immediately.
+    4. **Open loops**: saves `open_loops` to working state / episodic summary.
+    5. **Telemetry (`apply_telemetry`)**: processes `telemetry` list (`used` -> `recall_count++`, `last_recalled_at=utc_now_iso()`, stages for L3 if `recall_count >= 3`; `ignored` -> `ignored_count++`; `harmful` -> demotes record to `status="staged"` for review).
+- `dispute_memory(store: ScopeStore, memory_id: str, reason: str, session_id: str = "manual") -> MemoryRecord | None`:
+  - Logs `harmful` recall event, changes `status` to `"staged"`, moves file to `memories/staging/`, records dispute reason.
+- `review_staging(store: ScopeStore, action: Literal["list", "approve", "reject"] = "list", memory_id: str | None = None, promote_to_core: bool = False) -> dict[str, Any]`:
+  - Lists staged items (`status="staged"`), approves (`status="verified"`, moves from `staging/` to active folder, optionally appends concise bullet to `core.md` respecting <=20 lines), or rejects (`store.delete_record(memory_id)`).
+- `run_gc(store: ScopeStore, archive_days: int = 90) -> dict[str, int]`:
+  - Archives unrecalled episodic/provisional memories older than `archive_days`, merges near-duplicates, rotates transcripts older than `archive_days`.
+- `import_docs(store: ScopeStore, repo_root: Path) -> list[MemoryRecord]`:
+  - Cold-start importer for `README.md`, `CONTRIBUTING.md`, `AGENTS.md`, `CLAUDE.md`, and `docs/adr/*.md`.
+
+---
+
+## Worker 4: `surface-droid`
+**Owned files (ONLY create/edit these files):**
+- `src/agent_memory/skills.py`
+- `src/agent_memory/adapters.py`
+- `tests/test_skills_and_adapters.py`
+
+### Contract for `src/agent_memory/skills.py`
+- `create_skill(store: ScopeStore, name: str, steps_markdown: str, trigger: dict[str, Any], confidence: ConfidenceType = "agent-inferred", check_script: str | None = None, verified: bool = False) -> MemoryRecord`:
+  - Writes `<scope_dir>/memories/skills/<slug>/SKILL.md` (or in `memories/staging/` if `not verified` and `confidence == "agent-inferred"`) with frontmatter (`name`, `version`, `trigger`, `confidence`, `success_rate: 1.0`) and optional executable `check.sh`.
+- `match_skills(query: str, stores: list[ScopeStore], context: dict[str, Any] | None = None, limit: int = 2) -> list[MemoryRecord]`:
+  - Matches procedural skills by structured trigger fingerprint first (`tool`, `error_class`, `os`, `path_glob`), then keyword fallback over skill summary/body.
+- `record_skill_outcome(store: ScopeStore, skill_id_or_name: str, succeeded: bool) -> MemoryRecord | None`:
+  - Updates `success_rate` (exponential moving average or count ratio) and `recall_count`.
+
+### Contract for `src/agent_memory/adapters.py`
+- Thin adapter helpers (<=200 lines total):
+  - `generate_agent_config(agent: Literal["claude-code", "droid", "amp", "opencode"], project_root: Path | None = None) -> dict[str, Any]`:
+    - Returns the exact MCP server entry and `SessionStart` / `Stop` hook config snippets for the given coding agent.
+  - `handle_hook_event(event: Literal["session-start", "pre-prompt", "post-response", "stop"], payload: dict[str, Any], project_store: ScopeStore | None, global_store: ScopeStore | None) -> dict[str, Any]`:
+    - Unified hook entrypoint used by CLI/adapters.
+  - `TranscriptWatcher`:
+    - Polls a directory of `.jsonl` transcript files, tracks byte offsets in a state file, and ingests new turns / triggers consolidation for completed sessions (universal fallback for agents without hooks).
+
+---
+
+## Lead Agent (`lead`)
+**Owned files:**
+- `src/agent_memory/engine.py` (High-level `MemoryEngine` unifying `project_store` + `global_store` + all MCP/CLI operations + `explain(memory_id)`)
+- `src/agent_memory/mcp_server.py` (FastMCP / MCP stdio server exposing `memory_search`, `memory_recall`, `memory_add`, `memory_forget`, `memory_dispute`, `memory_consolidate`, `memory_review`)
+- `src/agent_memory/cli.py` (CLI `memory` with subcommands: `search`, `recall`, `add`, `forget`, `dispute`, `consolidate`, `review`, `sync`, `explain`, `gc`, `eval`, `init`, `import-docs`, `hook`)
+- `tests/test_engine_cli_mcp.py` (End-to-end integration tests)

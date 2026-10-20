@@ -1,0 +1,1553 @@
+"""Transcript-driven memory consolidation and lifecycle management (Tier 1/2/3 extraction, L0-L3 gating)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import urllib.error
+import urllib.request
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Literal
+
+from agent_memory.config import ExtractorConfig, RetrievalConfig
+from agent_memory.models import (
+    CandidateAtom,
+    MemoryRecord,
+    MemorySource,
+    SessionWorkingState,
+    TelemetryItem,
+    generate_memory_id,
+    utc_now_iso,
+)
+
+MergeThresholds = tuple[float, float]
+
+
+def _redact(text: str) -> str:
+    """Redact secrets, tolerating redaction.py being unavailable at import time."""
+    try:
+        from agent_memory.redaction import redact_secrets
+    except Exception:
+        return text
+    return redact_secrets(text)
+
+
+def _embeddings_module() -> Any:
+    """Late import of the embeddings helpers (sibling module, concurrency-safe)."""
+    from agent_memory import embeddings as embeddings_module
+
+    return embeddings_module
+
+
+def _iso_to_datetime(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+
+
+def _turn_text(turn: dict[str, Any]) -> str:
+    """Flatten a transcript turn into comparable text."""
+    role = str(turn.get("role", ""))
+    content = turn.get("content")
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict):
+                if isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+                elif isinstance(item.get("content"), str):
+                    parts.append(item["content"])
+                elif item.get("type") == "text" and isinstance(item.get("text"), str):
+                    parts.append(item["text"])
+            elif isinstance(item, str):
+                parts.append(item)
+        content = "\n".join(parts)
+    elif not isinstance(content, str):
+        content = json.dumps(content, ensure_ascii=False, sort_keys=True)
+    text = f"{role}: {content}"
+    for call in turn.get("tool_calls") or []:
+        if isinstance(call, dict):
+            text += "\n" + json.dumps(call, ensure_ascii=False, sort_keys=True)
+    return text
+
+
+# ---------------------------------------------------------------------------
+# Transcript capture (Tier 0)
+# ---------------------------------------------------------------------------
+
+
+def append_transcript(
+    scope_dir: Path,
+    session_id: str,
+    turn: int,
+    role: str,
+    content: str,
+    tool_calls: list[dict[str, Any]] | None = None,
+) -> Path:
+    """Append a redacted JSONL turn to ``transcripts/<session_id>.jsonl``."""
+    scope_dir = Path(scope_dir)
+    transcripts_dir = scope_dir / "transcripts"
+    transcripts_dir.mkdir(parents=True, exist_ok=True)
+    path = transcripts_dir / f"{session_id}.jsonl"
+    entry: dict[str, Any] = {
+        "session_id": session_id,
+        "turn": int(turn),
+        "role": role,
+        "content": _redact(content),
+        "created_at": utc_now_iso(),
+    }
+    if tool_calls:
+        entry["tool_calls"] = [
+            _redact(json.dumps(call, ensure_ascii=False)) if not isinstance(call, dict) else call
+            for call in tool_calls
+        ]
+    with open(path, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    return path
+
+
+def read_transcript(scope_dir: Path, session_id: str) -> list[dict[str, Any]]:
+    """Read all turns of a session transcript (missing file -> empty list)."""
+    path = Path(scope_dir) / "transcripts" / f"{session_id}.jsonl"
+    if not path.is_file():
+        return []
+    turns: list[dict[str, Any]] = []
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                parsed = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(parsed, dict):
+                turns.append(parsed)
+    turns.sort(key=lambda t: (t.get("turn") is None, t.get("turn")))
+    return turns
+
+
+# ---------------------------------------------------------------------------
+# Tier 1: agent-driven MCP extraction prompt + schema
+# ---------------------------------------------------------------------------
+
+
+_EXTRACTION_SCHEMA: dict[str, Any] = {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "agent-memory-extraction",
+    "type": "object",
+    "required": ["atoms", "open_loops", "telemetry"],
+    "additionalProperties": False,
+    "properties": {
+        "atoms": {
+            "type": "array",
+            "maxItems": 10,
+            "description": "Durable memory atoms extracted from the session so far (<=10).",
+            "items": {
+                "type": "object",
+                "required": ["type", "summary"],
+                "additionalProperties": False,
+                "properties": {
+                    "type": {"type": "string", "enum": ["semantic", "episodic", "procedural"]},
+                    "summary": {"type": "string", "maxLength": 220},
+                    "body": {"type": "string"},
+                    "confidence": {
+                        "type": "string",
+                        "enum": ["user-stated", "agent-inferred", "verified"],
+                    },
+                    "entities": {"type": "array", "items": {"type": "string"}},
+                    "scope": {"type": "string", "enum": ["global", "project"]},
+                    "trigger": {"type": "object"},
+                    "contradicts_id": {"type": ["string", "null"]},
+                },
+            },
+        },
+        "open_loops": {
+            "type": "array",
+            "description": "Unfinished tasks / open questions worth carrying into the next session.",
+            "items": {"type": "string"},
+        },
+        "telemetry": {
+            "type": "array",
+            "description": "Recall feedback for memories injected into this session.",
+            "items": {
+                "type": "object",
+                "required": ["memory_id", "label"],
+                "properties": {
+                    "memory_id": {"type": "string"},
+                    "label": {"type": "string", "enum": ["used", "ignored", "harmful"]},
+                    "reason": {"type": ["string", "null"]},
+                },
+            },
+        },
+    },
+}
+
+
+def get_extraction_prompt_and_schema(
+    transcript_turns: list[dict[str, Any]],
+    injected_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """Build the Tier 1 (MCP) extraction prompt + JSON schema for the active agent."""
+    rendered_turns = "\n".join(
+        f"### turn {index}\n{_turn_text(turn).strip()}"
+        for index, turn in enumerate(transcript_turns or [], start=1)
+    )
+    if not rendered_turns.strip():
+        rendered_turns = "(no transcript turns captured yet)"
+
+    instructions = (
+        "You are the memory-extraction agent for an agent-memory system.\n"
+        "Review the session transcript below and extract DURABLE knowledge that will help future\n"
+        "sessions on this repository. Prefer signal over volume: most turns yield 0-3 atoms.\n"
+        "\n"
+        "Rules:\n"
+        "1. Return ONLY a single JSON object matching the provided schema. No prose, no fences.\n"
+        "2. Extract at most 10 atoms (`atoms`). Skip ephemeral state (current todo lists,\n"
+        "   in-flight diffs, console output) that will not be true next week.\n"
+        "3. Atom types: `semantic` (facts/conventions/preferences), `episodic`\n"
+        "   (what happened in this session, error/resolution pairs), `procedural`\n"
+        "   (repeating how-to that could become a skill; include a `trigger` fingerprint).\n"
+        "4. Set `confidence: \"user-stated\"` only when the human said it directly; use\n"
+        "   `\"agent-inferred\"` otherwise. Never invent `verified`.\n"
+        "5. Use structured entities (`repo:<name>`, `path:<path>`, `symbol:<name>`,\n"
+        "   `error:<message>`, `tool:<name>`, `topic:<name>`).\n"
+        "6. If an atom contradicts a memory that was injected this session, set `contradicts_id`\n"
+        "   to that memory's id.\n"
+        "7. `open_loops`: unfinished work or open questions worth surfacing at the next\n"
+        "   session start (<=5).\n"
+        "8. `telemetry`: for each injected memory you actually used, ignored, or found harmful,\n"
+        "   emit {memory_id, label, reason}. Omit memories you did not see.\n"
+    )
+    if injected_ids:
+        instructions += (
+            f"\nMemories injected into this session (ids): {', '.join(injected_ids)}\n"
+            "Reference these ids in `telemetry` and `contradicts_id`.\n"
+        )
+
+    return {
+        "instructions": instructions,
+        "schema": _EXTRACTION_SCHEMA,
+        "transcript": rendered_turns,
+        "injected_ids": list(injected_ids or []),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Tier 2/3 + deterministic fallback extraction
+# ---------------------------------------------------------------------------
+
+
+def _coerce_atoms(parsed: Any) -> list[CandidateAtom]:
+    if isinstance(parsed, list):
+        items = parsed
+    elif isinstance(parsed, dict):
+        items = parsed.get("atoms")
+    else:
+        items = None
+    if not isinstance(items, list):
+        return []
+    atoms: list[CandidateAtom] = []
+    for item in items[:10]:
+        if not isinstance(item, dict):
+            continue
+        summary = str(item.get("summary", "")).strip()
+        if not summary:
+            continue
+        atom_type = item.get("type", "semantic")
+        if atom_type not in ("semantic", "episodic", "procedural"):
+            atom_type = "semantic"
+        confidence = item.get("confidence", "agent-inferred")
+        if confidence not in ("user-stated", "agent-inferred", "verified"):
+            confidence = "agent-inferred"
+        scope = item.get("scope", "project")
+        if scope not in ("global", "project"):
+            scope = "project"
+        trigger = item.get("trigger")
+        if trigger is not None and not isinstance(trigger, dict):
+            trigger = None
+        atoms.append(
+            CandidateAtom(
+                type=atom_type,
+                summary=summary,
+                body=str(item.get("body", "") or "").strip(),
+                confidence=confidence,
+                entities=[str(e) for e in (item.get("entities") or [])],
+                scope=scope,
+                trigger=trigger,
+                contradicts_id=item.get("contradicts_id"),
+            )
+        )
+    return atoms
+
+
+def _extract_cli(command: str, prompt: str) -> dict[str, Any] | None:
+    try:
+        completed = subprocess.run(
+            command,
+            shell=True,
+            input=prompt,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    return _safe_json(completed.stdout)
+
+
+
+def _extract_api(config: ExtractorConfig, prompt: str) -> dict[str, Any] | None:
+    base = config.api_base_url
+    if not base:
+        return None
+    api_key = os.environ.get(config.api_key_env, "") if config.api_key_env else ""
+    payload = json.dumps(
+        {
+            "model": config.api_model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "You are a memory extraction assistant. Reply with JSON only.",
+                },
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": 0.0,
+            "response_format": {"type": "json_object"},
+        }
+    ).encode("utf-8")
+    request = urllib.request.Request(
+        base.rstrip("/") + "/chat/completions",
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            **({"Authorization": f"Bearer {api_key}"} if api_key else {}),
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=120) as response:
+            raw = response.read().decode("utf-8", errors="replace")
+    except (urllib.error.URLError, OSError, TimeoutError):
+        return None
+    outer = _safe_json(raw)
+    if outer is None:
+        return None
+    if isinstance(outer, dict):
+        choices = outer.get("choices")
+        if isinstance(choices, list) and choices:
+            first = choices[0]
+            if isinstance(first, dict):
+                message = first.get("message")
+                if isinstance(message, dict):
+                    content = message.get("content")
+                    if isinstance(content, str):
+                        return _safe_json(content)
+    return outer
+
+
+def _safe_json(text: str) -> dict[str, Any] | None:
+    candidate = text.strip()
+    if not candidate:
+        return None
+    try:
+        loaded = json.loads(candidate)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", candidate, flags=re.DOTALL)
+        if not match:
+            return None
+        try:
+            loaded = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            return None
+    return loaded if isinstance(loaded, dict) else None
+
+
+_PREFERENCE_RE = re.compile(
+    r"(?:i\s+(?:prefer|always|never|usually|like|hate|want|use)\b|"
+    r"we\s+(?:prefer|always|never|usually|use)\b|"
+    r"(?:please\s+)?(?:always|never)\s+(?:use|run|avoid|prefer)\b)",
+    flags=re.IGNORECASE,
+)
+_NEGATED_PREFERENCE_RE = re.compile(
+    r"\b(?:don'?t|do not|never)\s+(?:prefer|use|like|want)\b", flags=re.IGNORECASE
+)
+_TODO_RE = re.compile(
+    r"\b(TODO|FIXME|XXX|HACK)\b[:\s(]", flags=re.IGNORECASE
+)
+_ERROR_RE = re.compile(
+    r"(?:(?:^|\n)\s*(?:error|traceback|exception|failure)[:\s].{0,200})"
+    r"|(?:error:[^\n]{0,200})",
+    flags=re.IGNORECASE,
+)
+_DECISION_RE = re.compile(
+    r"\b(?:decided|decision|we\s+(?:should|will|agreed)|let'?s\s+go\s+with|"
+    r"going\s+with|ruling\s+out|settled\s+on)\b",
+    flags=re.IGNORECASE,
+)
+_CODE_ENTITY_RE = re.compile(r"(?:^|[\s(\"'`])(repo:[A-Za-z0-9_.\-/]+|path:[A-Za-z0-9_./\-]+|symbol:[A-Za-z0-9_.\-]+|error:[A-Za-z0-9_.\- ]{1,80}|tool:[A-Za-z0-9_.\-]+|topic:[A-Za-z0-9_.\- ]{1,60})", flags=re.IGNORECASE)
+_COMMAND_ENTITY_RE = re.compile(r"`([a-z][a-z0-9_\-]{1,30}(?:\s+[a-z0-9_\-]{1,20})?)`")
+
+def _entities_from_text(text: str) -> list[str]:
+    found = [m.strip().lower() for m in _CODE_ENTITY_RE.findall(text)]
+    for match in _COMMAND_ENTITY_RE.finditer(text):
+        found.append(f"cmd:{match.group(1).split()[0]}")
+    return list(dict.fromkeys(found))
+
+
+def _split_sentences(text: str) -> list[str]:
+    parts = re.split(r"(?<=[.!?])\s+|\n+", text.strip())
+    return [part.strip() for part in parts if part.strip()]
+
+
+def _heuristic_atoms(transcript_turns: list[dict[str, Any]]) -> dict[str, Any]:
+    """Deterministic fallback: user preferences, resolved errors, decisions, open TODOs."""
+    atoms: list[CandidateAtom] = []
+    open_loops: list[str] = []
+
+    for turn in transcript_turns or []:
+        if not isinstance(turn, dict):
+            continue
+        role = str(turn.get("role", ""))
+        text = _turn_text(turn)
+        if not text.strip():
+            continue
+
+        if role.lower() in ("user", "human"):
+            for sentence in _split_sentences(text):
+                if _PREFERENCE_RE.search(sentence) and not _NEGATED_PREFERENCE_RE.match(sentence):
+                    summary = re.sub(r"\s+", " ", sentence).strip()[:200]
+                    if not any(a.summary.lower() == summary.lower() for a in atoms):
+                        atoms.append(
+                            CandidateAtom(
+                                type="semantic",
+                                summary=summary,
+                                body="Extracted from user statement in transcript.",
+                                confidence="user-stated",
+                                entities=_entities_from_text(summary),
+                            )
+                        )
+
+        for match in _TODO_RE.finditer(text):
+            start = max(0, match.start() - 80)
+            snippet = re.sub(r"\s+", " ", text[start : match.end() + 140]).strip()
+            if snippet and snippet not in open_loops:
+                open_loops.append(snippet[:250])
+        if role.lower() == "assistant":
+            stripped = text.strip()
+            if (
+                stripped.endswith("?")
+                and "question" not in stripped.lower()
+                and len(stripped) < 200
+            ):
+                proposal = re.sub(r"\s+", " ", stripped).strip()
+                if proposal not in open_loops:
+                    open_loops.append(proposal)
+
+        lowered = text.lower()
+        if "error" in lowered or "traceback" in lowered or "failed" in lowered:
+            for error_match in _ERROR_RE.finditer(text):
+                error_text = re.sub(r"\s+", " ", error_match.group(0)).strip()[:220]
+                if not error_text:
+                    continue
+                window = text[max(0, error_match.end()) : error_match.end() + 400]
+                resolutions = re.findall(
+                    r"(?:fix(?:ed)?|resolved?|solved?|solution|workaround)[:\s]+([^\n]{5,200})",
+                    window,
+                    flags=re.IGNORECASE,
+                )
+                if not resolutions:
+                    continue
+                resolution = re.sub(r"\s+", " ", resolutions[0]).strip()
+                summary = f"Resolved error: {error_text}"
+                if any(a.summary.lower() == summary.lower() for a in atoms):
+                    continue
+                atoms.append(
+                    CandidateAtom(
+                        type="episodic",
+                        summary=summary,
+                        body=f"Resolution: {resolution}",
+                        confidence="agent-inferred",
+                        entities=[e for e in _entities_from_text(error_text + " " + resolution)],
+                    )
+                )
+
+        if _DECISION_RE.search(text):
+            for sentence in _split_sentences(text):
+                if not _DECISION_RE.search(sentence):
+                    continue
+                summary = re.sub(r"\s+", " ", sentence).strip()[:200]
+                if not summary or any(a.summary.lower() == summary.lower() for a in atoms):
+                    continue
+                atoms.append(
+                    CandidateAtom(
+                        type="semantic",
+                        summary=f"Decision: {summary}",
+                        body=f"Decided during session. Context: {summary}",
+                        confidence="agent-inferred",
+                        entities=_entities_from_text(sentence),
+                    )
+                )
+
+    return {
+        "atoms": atoms,
+        "open_loops": open_loops[:5],
+        "telemetry": [],
+        "mode": "heuristic",
+    }
+
+
+def _prompt_from_config(config: ExtractorConfig, transcript_turns: list[dict[str, Any]]) -> str:
+    bundle = get_extraction_prompt_and_schema(transcript_turns)
+    return (
+        f"{bundle['instructions']}\n\n"
+        "Reply with a single JSON object matching this schema:\n"
+        f"{json.dumps(bundle['schema'], ensure_ascii=False, indent=2)}\n\n"
+        "Transcript:\n"
+        f"{bundle['transcript']}\n"
+    )
+
+
+def _config_of(config: ExtractorConfig | None) -> ExtractorConfig:
+    return config if config is not None else ExtractorConfig()
+
+
+def extract_atoms_fallback(
+    transcript_turns: list[dict[str, Any]],
+    config: ExtractorConfig | None = None,
+) -> dict[str, Any]:
+    """Extract atoms via Tier 2 (CLI subprocess), Tier 3 (HTTP API), or deterministic heuristics.
+
+    Tier selection follows the higher of the two reliability tiers available at call time;
+    external tiers are only attempted when configured, and any failure falls through to the
+    next tier rather than raising, so consolidation always returns atoms offline.
+    """
+    cfg = _config_of(config)
+    transcript = list(transcript_turns or [])
+
+    if cfg.cli_command:
+        prompt = _prompt_from_config(cfg, transcript)
+        parsed = _extract_cli(cfg.cli_command, prompt)
+        result = _coerce_result(parsed)
+        if result is not None:
+            result["mode"] = "cli"
+            result["fallbacks"] = []
+            return result
+
+    if cfg.api_base_url:
+        prompt = _prompt_from_config(cfg, transcript)
+        parsed = _extract_api(cfg, prompt)
+        result = _coerce_result(parsed)
+        if result is not None:
+            result["mode"] = "api"
+            result["fallbacks"] = []
+            return result
+
+    heuristic = _heuristic_atoms(transcript)
+    heuristic["fallbacks"] = ["heuristic"]
+    return heuristic
+
+
+def _coerce_result(parsed: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Normalize a parsed external response; None if it carries no usable atoms."""
+    if not isinstance(parsed, dict):
+        return None
+    if not isinstance(parsed.get("atoms"), list) and not isinstance(
+        parsed.get("open_loops"), list
+    ):
+        return None
+    open_loops = parsed.get("open_loops")
+    if open_loops is None:
+        open_loops = []
+    if not isinstance(open_loops, list):
+        open_loops = []
+    telemetry = parsed.get("telemetry")
+    if not isinstance(telemetry, list):
+        telemetry = []
+    return {
+        "atoms": _coerce_atoms(parsed.get("atoms")),
+        "open_loops": [str(item) for item in open_loops],
+        "telemetry": _coerce_telemetry(telemetry),
+    }
+
+
+def _coerce_telemetry(items: list[Any]) -> list[TelemetryItem]:
+    out: list[TelemetryItem] = []
+    for item in items:
+        if isinstance(item, TelemetryItem):
+            out.append(item)
+            continue
+        if not isinstance(item, dict):
+            continue
+        memory_id = str(item.get("memory_id") or item.get("id") or "").strip()
+        if not memory_id:
+            continue
+        label = item.get("label") or item.get("outcome")
+        if label not in ("used", "ignored", "harmful"):
+            continue
+        out.append(TelemetryItem(memory_id=memory_id, label=label, reason=item.get("reason")))
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Ingestion: L0 -> L1 -> L2 -> L3 gates
+# ---------------------------------------------------------------------------
+
+
+def _thresholds(config: RetrievalConfig | None) -> MergeThresholds:
+    if config is not None:
+        cosine = getattr(config, "l2_merge_cosine_threshold", None)
+        jaccard = getattr(config, "l2_merge_jaccard_threshold", None)
+        return (float(cosine) if cosine is not None else 0.88, float(jaccard) if jaccard is not None else 0.75)
+    return (0.88, 0.75)
+
+
+def _atom_record(atom: CandidateAtom, session_id: str, agent: str = "cli") -> MemoryRecord:
+    """Fresh L1 record for an atom, carrying the atom's confidence into its source."""
+    return MemoryRecord(
+        id=generate_memory_id(),
+        type=atom.type,
+        summary=atom.summary,
+        body=atom.body,
+        level="L1",
+        status="provisional",
+        scope=atom.scope,
+        entities=list(dict.fromkeys(atom.entities)),
+        source=MemorySource(agent=agent, session_id=session_id, confidence=atom.confidence),
+        trigger=atom.trigger,
+    )
+
+
+def _maybe_embedding(embedding_provider: Any, text: str) -> list[float] | None:
+    if embedding_provider is None:
+        return None
+    try:
+        vector = embedding_provider.embed_query(text)
+    except Exception:
+        return None
+    if isinstance(vector, (list, tuple)) and vector:
+        return [float(x) for x in vector]
+    return None
+
+
+def _first_vector(embedding_provider: Any, texts: list[str]) -> list[float] | None:
+    if embedding_provider is None:
+        return None
+    try:
+        vectors = embedding_provider.embed_texts(texts)
+    except Exception:
+        return None
+    if not vectors:
+        return None
+    for vector in vectors:
+        if isinstance(vector, (list, tuple)) and vector:
+            return [float(x) for x in vector]
+    return None
+
+
+def _stage_l3_candidate(
+    store: Any,
+    record: MemoryRecord,
+    session_id: str,
+    embedding_provider: Any = None,
+    agent: str = "cli",
+) -> MemoryRecord | None:
+    """Stage an L3 promotion candidate in memories/staging/ (idempotent per source record).
+
+    Skips staging when a candidate for ``record`` is already staged or when
+    ``record.summary`` is already a bullet in ``core.md`` (already promoted).
+    """
+    if record.level == "L3":
+        return None
+    try:
+        existing_staged = store.list_records(status="staged", include_archived=True)
+        for cand in existing_staged or []:
+            if cand.level == "L3" and cand.supersedes == record.id:
+                return cand
+    except Exception:
+        pass
+    if _summary_in_core_md(store, record.summary):
+        return None
+    promoted = MemoryRecord(
+        id=generate_memory_id(prefix="core"),
+        type=record.type,
+        summary=record.summary,
+        body=record.body,
+        level="L3",
+        status="staged",
+        scope=record.scope,
+        entities=list(record.entities),
+        source=MemorySource(agent=agent, session_id=session_id),
+        trigger=record.trigger,
+        supersedes=record.id,
+        ttl_policy="permanent",
+    )
+    try:
+        return store.upsert_record(promoted, embedding=_maybe_embedding(embedding_provider, promoted.content))
+    except Exception:
+        return None
+
+
+def _find_duplicate(
+    store: Any, atom: CandidateAtom, threshold: MergeThresholds, embedding_provider: Any = None
+) -> MemoryRecord | None:
+    """Return the active same-type record this atom merges into, if any.
+
+    Similarity is a per-record max of cosine similarity (when an embedding provider is
+    available) and token/Jaccard similarity; merging requires the same type and an
+    inactive/archived-free active record.
+    """
+    try:
+        candidates = store.list_records(type=atom.type, include_archived=False)
+    except TypeError:
+        candidates = store.list_records(type=atom.type)
+    except Exception:
+        candidates = []
+    cosine_threshold, jaccard_threshold = threshold
+    embeddings = _embeddings_module()
+    atom_text = f"{atom.summary}\n{atom.body}".strip()
+    provider = embedding_provider
+    vectors: dict[str, list[float]] = {}
+    if provider is not None:
+        try:
+            embedded = provider.embed_texts([atom_text] + [r.content for r in candidates or []])
+        except Exception:
+            embedded = None
+        if embedded:
+            texts = [atom_text] + [r.content for r in candidates or []]
+            for text, vector in zip(texts, embedded):
+                if isinstance(vector, (list, tuple)) and vector:
+                    vectors[text] = [float(x) for x in vector]
+    best: tuple[float, MemoryRecord] | None = None
+    for record in candidates or []:
+        if record.status in ("archived", "staged") or record.superseded_by:
+            continue
+        cosine = 0.0
+        atom_vec = vectors.get(atom_text)
+        rec_vec = vectors.get(record.content)
+        if atom_vec and rec_vec:
+            try:
+                cosine = embeddings.cosine_similarity(atom_vec, rec_vec)
+            except Exception:
+                cosine = 0.0
+        try:
+            jaccard = embeddings.jaccard_similarity(
+                atom_text, list(atom.entities), record.content, list(record.entities)
+            )
+        except Exception:
+            jaccard = 0.0
+        score = max(jaccard, cosine)
+        if jaccard >= jaccard_threshold or cosine >= cosine_threshold:
+            if best is None or score > best[0]:
+                best = (score, record)
+    return best[1] if best else None
+
+
+def _merge_atom_into_record(
+    store: Any,
+    target: MemoryRecord,
+    atom: CandidateAtom,
+    session_id: str,
+    config: RetrievalConfig | None,
+    embedding_provider: Any = None,
+) -> MemoryRecord:
+    """L1 -> L2 deterministic lazy merge: fold the new observation into ``target``."""
+    target.level = "L2"
+    target.recall_count += 1
+    target.version += 1
+    target.last_recalled_at = utc_now_iso()
+    target.entities = list(dict.fromkeys(list(target.entities) + list(atom.entities)))
+    provenance = {
+        "merged_session_id": session_id,
+        "merged_at": utc_now_iso(),
+        "merged_summary": atom.summary,
+    }
+    target.extra_provenance = list(target.extra_provenance) + [provenance]
+    combined_body = (target.body or "").strip()
+    addition = atom.summary.strip()
+    if addition and addition.lower() not in (target.summary or "").lower():
+        if combined_body:
+            combined_body = f"{combined_body}\n- {addition}"
+        else:
+            combined_body = f"- {addition}"
+        target.body = combined_body
+    vector = _first_vector(embedding_provider, [target.content]) if embedding_provider else None
+    return store.upsert_record(target, embedding=vector)
+
+
+def ingest_extracted_atoms(
+    store: Any,
+    session_id: str,
+    atoms: list[CandidateAtom | dict[str, Any]],
+    open_loops: list[str] | None = None,
+    telemetry: list[TelemetryItem | dict[str, Any]] | None = None,
+    config: RetrievalConfig | None = None,
+    embedding_provider: Any = None,
+    agent: str = "cli",
+) -> dict[str, Any]:
+    """Apply the L0 -> L1 -> L2 -> L3 gate rules to extracted atoms.
+
+    Returns a summary dict describing created, merged, staged, suppressed, and superseded
+    memory ids plus the working state written for the session.
+    """
+    created: list[str] = []
+    merged: list[str] = []
+    staged: list[str] = []
+    superseded: list[str] = []
+    skipped: list[str] = []
+    threshold = _thresholds(config)
+    promotion_threshold = (
+        int(getattr(config, "l3_promotion_recall_threshold", 3))
+        if config is not None
+        else 3
+    )
+
+    normalized_atoms: list[CandidateAtom] = []
+    for atom in atoms or []:
+        if isinstance(atom, CandidateAtom):
+            normalized_atoms.append(atom)
+            continue
+        if isinstance(atom, dict):
+            normalized_atoms.extend(_coerce_atoms([atom]))
+
+    for atom in normalized_atoms:
+        if not atom.summary.strip():
+            skipped.append("empty-summary")
+            continue
+
+        contradiction_target = (
+            _get_active(store, atom.contradicts_id) if atom.contradicts_id else None
+        )
+        if contradiction_target is not None:
+            outcome = _handle_contradiction(store, contradiction_target, atom, session_id, agent=agent)
+            if outcome is None:
+                skipped.append(atom.contradicts_id)
+            else:
+                saved, action = outcome
+                if action == "supersede":
+                    superseded.append(contradiction_target.id)
+                    created.append(saved.id)
+                else:
+                    staged.append(saved.id)
+            continue
+
+        duplicate = _find_duplicate(store, atom, threshold, embedding_provider)
+        if duplicate is not None and not _contradicts(atom, duplicate):
+            merged_record = _merge_atom_into_record(
+                store, duplicate, atom, session_id, config, embedding_provider
+            )
+            merged.append(merged_record.id)
+            if merged_record.recall_count >= promotion_threshold:
+                candidate = _stage_l3_candidate(
+                    store, merged_record, session_id, embedding_provider, agent=agent
+                )
+                if candidate is not None:
+                    staged.append(candidate.id)
+            continue
+
+        record = _atom_record(atom, session_id, agent=agent)
+        action = _apply_status_gate(record)
+        vector = _maybe_embedding(embedding_provider, record.content)
+        store.upsert_record(record, embedding=vector)
+        if action == "staged":
+            staged.append(record.id)
+        else:
+            created.append(record.id)
+        if action == "verified_core":
+            _append_core_bullet(store, record)
+
+    state = _save_open_loops(store, session_id, open_loops or [], agent=agent)
+    telemetry_summary = apply_telemetry(
+        store,
+        telemetry or [],
+        session_id=session_id,
+        config=config,
+        embedding_provider=embedding_provider,
+    )
+
+    return {
+        "session_id": session_id,
+        "created": created,
+        "merged": merged,
+        "staged": staged,
+        "superseded": superseded,
+        "skipped": skipped,
+        "open_loops": (open_loops or [])[:5],
+        "telemetry": telemetry_summary,
+        "working_state": state.to_dict() if state else None,
+    }
+
+
+def _apply_status_gate(record: MemoryRecord) -> str:
+    """Normal L1 indexing gate; returns 'staged', 'verified_core', or 'provisional'."""
+    if record.type == "procedural":
+        record.status = "staged"
+        return "staged"
+    if record.source.confidence == "user-stated" or (
+        isinstance(getattr(record, "trigger", None), dict)
+        and record.type == "procedural"
+    ):
+        record.status = "verified"
+        return "verified_core" if _is_foundational(record) else "verified"
+    record.status = "provisional"
+    return "provisional"
+
+
+def _is_foundational(record: MemoryRecord) -> bool:
+    if record.type != "semantic":
+        return False
+    text = record.content.lower()
+    return any(term in text for term in ("always", "never", "convention", "prefer", "standard"))
+
+
+_CORE_BULLET_MAX_LINES = 20
+
+
+def _append_core_bullet(store: Any, record: MemoryRecord) -> None:
+    """Append a concise bullet to core.md while keeping it <=20 non-comment lines."""
+    try:
+        current = store.read_core_md()
+    except Exception:
+        return
+    non_comment = _core_content_lines(current)
+    if len(non_comment) >= _CORE_BULLET_MAX_LINES:
+        return
+    bullet = f"- {record.summary.strip().strip('-').strip()}".strip()
+    if any(line.strip() == bullet for line in non_comment):
+        return
+    new_content = current.rstrip("\n") + f"\n{bullet}\n"
+    try:
+        store.write_core_md(new_content)
+    except Exception:
+        return
+
+
+def _core_content_lines(content: str) -> list[str]:
+    """Non-comment, non-empty core.md lines (the lines that count against the 20-line budget)."""
+    return [
+        line
+        for line in content.splitlines()
+        if line.strip() and not line.strip().startswith("#") and not line.strip().startswith("<!--")
+    ]
+
+
+def _harmful_event_count(store: Any, memory_id: str) -> int:
+    """Number of prior ``harmful`` recall events recorded for ``memory_id``."""
+    try:
+        conn = store.conn
+    except Exception:
+        return 0
+    try:
+        row = conn.execute(
+            "SELECT COUNT(*) AS n FROM recall_events WHERE memory_id = ? AND label = ?",
+            (memory_id, "harmful"),
+        ).fetchone()
+    except Exception:
+        return 0
+    return int(row["n"] if row is not None else 0)
+
+
+def _summary_in_core_md(store: Any, summary: str) -> bool:
+    """True when ``summary`` is already promoted into ``core.md``."""
+    phrase = str(summary or "").strip().lower()
+    if not phrase:
+        return False
+    try:
+        content = store.read_core_md()
+    except Exception:
+        return False
+    for line in _core_content_lines(content):
+        bullet = line.strip().lstrip("-").strip().lower()
+        if bullet and (bullet == phrase or phrase in bullet or bullet in phrase):
+            return True
+    return False
+
+def _get_active(store: Any, memory_id: str) -> MemoryRecord | None:
+    try:
+        return store.get_record(memory_id)
+    except Exception:
+        return None
+
+
+def _contradicts(atom: CandidateAtom, record: MemoryRecord) -> bool:
+    """Detect an opposite preference on an identical entity/topic."""
+    if atom.contradicts_id and atom.contradicts_id == record.id:
+        return True
+    atom_entities = {e.lower() for e in atom.entities}
+    record_entities = {e.lower() for e in record.entities}
+    shared = atom_entities & record_entities
+    if not shared:
+        return False
+    atom_negative = bool(re.search(r"\b(?:never|don'?t|do not|avoid|stop)\b", atom.summary, re.I))
+    record_negative = bool(re.search(r"\b(?:never|don'?t|do not|avoid|stop)\b", record.summary, re.I))
+    return atom_negative != record_negative and bool(shared)
+def _handle_contradiction(
+    store: Any,
+    target: MemoryRecord,
+    atom: CandidateAtom,
+    session_id: str,
+    embedding_provider: Any = None,
+    agent: str = "cli",
+) -> tuple[MemoryRecord, str] | None:
+    """Contradiction handling for provisional (supersede) vs verified (stage) targets."""
+    new_record = _atom_record(atom, session_id, agent=agent)
+    new_record.supersedes = target.id
+    new_record.summary = atom.summary
+    if target.status == "provisional":
+        new_record.status = "provisional"
+        try:
+            saved = store.upsert_record(
+                new_record, embedding=_maybe_embedding(embedding_provider, new_record.content)
+            )
+        except Exception:
+            return None
+        try:
+            store.archive_record(target.id, superseded_by=saved.id)
+        except Exception:
+            pass
+        try:
+            store.log_recall_event(session_id, saved.id, "harmful", "contradicts " + target.id)
+        except Exception:
+            pass
+        return saved, "supersede"
+    if target.status == "verified":
+        new_record.status = "staged"
+        try:
+            saved = store.upsert_record(
+                new_record, embedding=_maybe_embedding(embedding_provider, new_record.content)
+            )
+        except Exception:
+            return None
+        try:
+            store.log_recall_event(session_id, saved.id, "harmful", "contradicts verified " + target.id)
+        except Exception:
+            pass
+        return saved, "stage"
+    return None
+
+
+def _save_open_loops(
+    store: Any, session_id: str, open_loops: list[str], agent: str = "cli"
+) -> SessionWorkingState | None:
+    """Persist open loops to working state, plus an episodic summary for the session."""
+    loops = [str(loop).strip() for loop in open_loops if str(loop).strip()]
+    state: SessionWorkingState | None = None
+    if loops:
+        try:
+            existing = store.load_working_state(session_id)
+        except Exception:
+            existing = None
+        base = existing if existing is not None else SessionWorkingState(session_id=session_id)
+        base.open_loops = list(dict.fromkeys(list(base.open_loops) + loops))[:10]
+        base.updated_at = utc_now_iso()
+        try:
+            store.save_working_state(base)
+            state = base
+        except Exception:
+            state = None
+
+    if loops:
+        try:
+            existing_episodic = _find_session_summary(store, session_id)
+            body = "\n".join(f"- {loop}" for loop in loops)
+            if existing_episodic is None:
+                record = MemoryRecord(
+                    id=generate_memory_id(),
+                    type="episodic",
+                    summary=f"Open loops for session {session_id}",
+                    body=body,
+                    level="L1",
+                    status="provisional",
+                    source=MemorySource(agent=agent, session_id=session_id),
+                    ttl_policy="30d",
+                )
+                store.upsert_record(record)
+            else:
+                existing_episodic.body = body
+                existing_episodic.version += 1
+                store.upsert_record(existing_episodic)
+        except Exception:
+            pass
+    return state
+
+
+def _find_session_summary(store: Any, session_id: str) -> MemoryRecord | None:
+    try:
+        records = store.list_records(type="episodic", include_archived=False)
+    except TypeError:
+        records = store.list_records(type="episodic")
+    except Exception:
+        return None
+    for record in records or []:
+        if session_id in (record.summary or ""):
+            return record
+        if record.source is not None and getattr(record.source, "session_id", "") == session_id:
+            if record.summary.lower().startswith("open loops"):
+                return record
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Telemetry
+# ---------------------------------------------------------------------------
+
+
+def apply_telemetry(
+    store: Any,
+    telemetry: list[TelemetryItem | dict[str, Any]],
+    session_id: str = "manual",
+    config: RetrievalConfig | None = None,
+    embedding_provider: Any = None,
+    agent: str = "cli",
+) -> dict[str, Any]:
+    """Apply session-end recall feedback: used / ignored / harmful.
+
+    ``used`` bumps recall_count and stages an L3 promotion candidate once
+    recall_count reaches the configured threshold; ``harmful`` stages the
+    record for review and auto-archives it once it has been flagged twice.
+    """
+    used: list[str] = []
+    ignored: list[str] = []
+    harmful: list[str] = []
+    promoted: list[str] = []
+    auto_archived: list[str] = []
+    errors: list[str] = []
+
+    for item in telemetry or []:
+        if isinstance(item, dict):
+            memory_id = str(item.get("memory_id") or item.get("id") or "").strip()
+            label = item.get("label") or item.get("outcome")
+            reason = item.get("reason")
+            if not memory_id or label not in ("used", "ignored", "harmful"):
+                errors.append(f"invalid:{memory_id or 'unknown'}")
+                continue
+            item = TelemetryItem(memory_id=memory_id, label=label, reason=reason)
+        elif not isinstance(item, TelemetryItem):
+            errors.append("invalid:item")
+            continue
+
+        record = _get_active(store, item.memory_id)
+        if record is None:
+            errors.append(f"missing:{item.memory_id}")
+            continue
+
+        try:
+            if item.label == "used":
+                record.recall_count += 1
+                record.last_recalled_at = utc_now_iso()
+                record.version += 1
+                store.upsert_record(record)
+                try:
+                    store.log_recall_event(session_id, record.id, "used", item.reason)
+                except Exception:
+                    pass
+                used.append(record.id)
+                threshold = (
+                    int(getattr(config, "l3_promotion_recall_threshold", 3))
+                    if config is not None
+                    else 3
+                )
+                if record.recall_count >= threshold:
+                    candidate = _stage_l3_candidate(
+                        store, record, session_id, embedding_provider, agent=agent
+                    )
+                    if candidate is not None:
+                        promoted.append(candidate.id)
+            elif item.label == "ignored":
+                record.ignored_count += 1
+                record.version += 1
+                store.upsert_record(record)
+                try:
+                    store.log_recall_event(session_id, record.id, "ignored", item.reason)
+                except Exception:
+                    pass
+                ignored.append(record.id)
+            elif item.label == "harmful":
+                record.status = "staged"
+                record.version += 1
+                store.upsert_record(record)
+                prior_harmful = _harmful_event_count(store, record.id)
+                try:
+                    store.log_recall_event(session_id, record.id, "harmful", item.reason)
+                except Exception:
+                    pass
+                harmful.append(record.id)
+                if prior_harmful + 1 >= 2:
+                    auto_archived.append(record.id)
+                    try:
+                        store.archive_record(record.id)
+                    except Exception:
+                        pass
+        except Exception as exc:  # keep processing remaining feedback
+            errors.append(f"error:{item.memory_id}:{type(exc).__name__}")
+
+    return {
+        "used": used,
+        "ignored": ignored,
+        "harmful": harmful,
+        "promoted": promoted,
+        "auto_archived": auto_archived,
+        "errors": errors,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Dispute / review / GC / import
+# ---------------------------------------------------------------------------
+
+
+def dispute_memory(
+    store: Any,
+    memory_id: str,
+    reason: str,
+    session_id: str = "manual",
+) -> MemoryRecord | None:
+    """Flag a memory as harmful: stage it for review and record the dispute reason."""
+    record = _get_active(store, memory_id)
+    if record is None:
+        return None
+    record.status = "staged"
+    record.version += 1
+    dispute = {
+        "disputed_by_session": session_id,
+        "disputed_at": utc_now_iso(),
+        "dispute_reason": reason,
+    }
+    record.extra_provenance = list(record.extra_provenance) + [dispute]
+    try:
+        store.log_recall_event(session_id, memory_id, "harmful", reason)
+    except Exception:
+        pass
+    try:
+        return store.upsert_record(record)
+    except Exception:
+        return record
+
+
+def _delete_redundant_core_candidates(store: Any, approved: MemoryRecord) -> list[str]:
+    """Delete staged ``core_*`` L3 candidates superseded by ``approved``.
+
+    Approving a record to ``core.md`` (or approving an L3 candidate directly)
+    makes every other staged candidate for the same source record redundant;
+    leaving them behind accumulates orphaned ``core_*.md`` files in staging.
+    Returns the ids of the deleted candidates (excluding ``approved`` itself).
+    """
+    source_id = approved.supersedes if approved.level == "L3" else approved.id
+    deleted: list[str] = []
+    try:
+        staged = store.list_records(status="staged", include_archived=True)
+    except Exception:
+        return deleted
+    for candidate in staged or []:
+        if candidate.id == approved.id or candidate.level != "L3":
+            continue
+        if candidate.supersedes and candidate.supersedes == source_id:
+            try:
+                store.delete_record(candidate.id)
+                deleted.append(candidate.id)
+            except Exception:
+                continue
+    return deleted
+
+
+def review_staging(
+    store: Any,
+    action: Literal["list", "approve", "reject"] = "list",
+    memory_id: str | None = None,
+    promote_to_core: bool = False,
+) -> dict[str, Any]:
+    """Review queue for staged memories: list, approve (verify), or reject (delete)."""
+    if action == "list":
+        try:
+            staged = store.list_records(status="staged", include_archived=False)
+        except TypeError:
+            staged = store.list_records(status="staged")
+        except Exception:
+            staged = []
+        return {
+            "action": "list",
+            "count": len(staged or []),
+            "items": [
+                {
+                    "id": record.id,
+                    "type": record.type,
+                    "level": record.level,
+                    "status": record.status,
+                    "summary": record.summary,
+                    "supersedes": record.supersedes,
+                }
+                for record in staged or []
+            ],
+        }
+
+    if not memory_id:
+        return {"action": action, "error": "memory_id is required", "ok": False}
+
+    record = _get_active(store, memory_id)
+    if record is None:
+        return {"action": action, "error": f"memory not found: {memory_id}", "ok": False}
+    if record.status != "staged":
+        return {"action": action, "error": f"memory is not staged: {memory_id}", "ok": False}
+
+    if action == "approve":
+        record.status = "verified"
+        record.version += 1
+        saved = store.upsert_record(record)
+        should_promote_core = bool(promote_to_core or saved.level == "L3")
+        if should_promote_core:
+            _append_core_bullet(store, saved)
+        cleaned = _delete_redundant_core_candidates(store, saved)
+        return {
+            "action": "approve",
+            "ok": True,
+            "memory_id": saved.id,
+            "status": saved.status,
+            "promoted_to_core": should_promote_core,
+            "cleaned_core_candidates": cleaned,
+        }
+
+    if action == "reject":
+        deleted = bool(store.delete_record(memory_id))
+        return {
+            "action": "reject",
+            "ok": deleted,
+            "memory_id": memory_id,
+            "deleted": deleted,
+        }
+
+    return {"action": action, "error": f"unknown action: {action}", "ok": False}
+
+
+def run_gc(store: Any, archive_days: int = 90) -> dict[str, int]:
+    """Garbage-collect a scope: archive stale memories, merge near-duplicates, rotate transcripts."""
+    metrics = {"archived": 0, "merged": 0, "transcripts_rotated": 0, "removed": 0}
+    try:
+        records = store.list_records(include_archived=False)
+    except TypeError:
+        records = store.list_records()
+    except Exception:
+        records = []
+
+    cutoff = datetime.now(timezone.utc) - timedelta(days=int(archive_days))
+    active = [
+        record
+        for record in records or []
+        if record.status not in ("archived", "staged") and not record.superseded_by
+    ]
+
+    for record in active:
+        if _is_stale(record, cutoff):
+            try:
+                store.archive_record(record.id)
+                metrics["archived"] += 1
+            except Exception:
+                pass
+
+    metrics["merged"] = _merge_near_duplicates(store, active)
+
+    try:
+        scope_dir = Path(store.scope_dir)
+    except Exception:
+        scope_dir = None
+    if scope_dir is not None:
+        metrics["transcripts_rotated"] = _rotate_transcripts(scope_dir, cutoff)
+
+    # GC must not call store.sync(): archive_record() moves files to
+    # memories/archive/, and sync's incremental pass treats the just-moved file as
+    # deleted and purges the archived row. The archive tree is reconciled by an
+    # explicit sync from the retrieval path instead.
+
+    return metrics
+
+
+def _is_stale(record: MemoryRecord, cutoff: datetime) -> bool:
+    """True for unrecalled episodic or provisional L1 memories older than the cutoff."""
+    if record.level != "L1":
+        return False
+    if record.type != "episodic" and record.status != "provisional":
+        return False
+    anchor = _iso_to_datetime(record.last_recalled_at) or _iso_to_datetime(record.created_at)
+    return anchor is not None and anchor < cutoff and record.recall_count == 0
+
+
+def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> int:
+    """Merge near-duplicate active records (same type, extremely high similarity)."""
+    embeddings = _embeddings_module()
+    merged = 0
+    by_type: dict[str, list[MemoryRecord]] = {}
+    for record in records:
+        if record.status in ("archived", "staged") or record.superseded_by:
+            continue
+        by_type.setdefault(record.type, []).append(record)
+    for group in by_type.values():
+        for index, record in enumerate(group):
+            if record.superseded_by or record.status == "archived":
+                continue
+            for other in group[index + 1 :]:
+                if other.superseded_by or other.status == "archived":
+                    continue
+                try:
+                    jaccard = embeddings.jaccard_similarity(
+                        record.content,
+                        list(record.entities),
+                        other.content,
+                        list(other.entities),
+                    )
+                except Exception:
+                    continue
+                if jaccard >= 0.75:
+                    keeper, victim = _choose_keeper(record, other)
+                    keeper.entities = list(
+                        dict.fromkeys(list(keeper.entities) + list(victim.entities))
+                    )
+                    keeper.recall_count = max(keeper.recall_count, victim.recall_count)
+                    keeper.ignored_count = max(keeper.ignored_count, victim.ignored_count)
+                    keeper.version += 1
+                    keeper.extra_provenance = list(keeper.extra_provenance) + [
+                        {
+                            "merged_duplicate": victim.id,
+                            "merged_at": utc_now_iso(),
+                        }
+                    ]
+                    if (victim.body or "").strip() and victim.summary not in (keeper.body or ""):
+                        keeper.body = (keeper.body or "").strip() + "\n" + (victim.body or "").strip()
+                    try:
+                        store.upsert_record(keeper)
+                        store.archive_record(victim.id, superseded_by=keeper.id)
+                        merged += 1
+                    except Exception:
+                        pass
+    return merged
+
+
+def _choose_keeper(a: MemoryRecord, b: MemoryRecord) -> tuple[MemoryRecord, MemoryRecord]:
+    """Prefer the more-recalled, more recently recalled record as the merge keeper."""
+    if (b.recall_count, b.version) > (a.recall_count, a.version):
+        return b, a
+    return a, b
+
+
+def _rotate_transcripts(scope_dir: Path, cutoff: datetime) -> int:
+    """Rotate transcripts older than the cutoff into transcripts/archive/."""
+    transcripts_dir = scope_dir / "transcripts"
+    if not transcripts_dir.is_dir():
+        return 0
+    rotated = 0
+    archive_dir = transcripts_dir / "archive"
+    for entry in sorted(transcripts_dir.iterdir()):
+        if not entry.is_file() or entry.suffix != ".jsonl":
+            continue
+        mtime = datetime.fromtimestamp(entry.stat().st_mtime, tz=timezone.utc)
+        if mtime < cutoff:
+            archive_dir.mkdir(parents=True, exist_ok=True)
+            target = archive_dir / entry.name
+            try:
+                shutil.move(str(entry), str(target))
+                rotated += 1
+            except OSError:
+                continue
+    return rotated
+
+
+_IMPORTABLE_DOCS = (
+    "README.md",
+    "CONTRIBUTING.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+)
+
+
+def import_docs(store: Any, repo_root: Path) -> list[MemoryRecord]:
+    """Cold-start importer: seeded memories from canonical repo docs and ADRs."""
+    root = Path(repo_root)
+    imported: list[MemoryRecord] = []
+    if not root.is_dir():
+        return imported
+
+    candidates: list[tuple[str, Path]] = []
+    for name in _IMPORTABLE_DOCS:
+        path = root / name
+        if path.is_file():
+            candidates.append((name, path))
+    adr_dir = root / "docs" / "adr"
+    if adr_dir.is_dir():
+        for path in sorted(adr_dir.glob("*.md")):
+            candidates.append((f"docs/adr/{path.name}", path))
+
+    for rel, path in candidates:
+        try:
+            raw = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if not raw.strip():
+            continue
+        text = _strip_frontmatter(raw)
+        title, summary, body = _summarize_doc(text, rel)
+        if not summary:
+            continue
+        record = MemoryRecord(
+            id=generate_memory_id(),
+            type="semantic",
+            summary=summary,
+            body=body,
+            level="L1",
+            status="verified",
+            scope="project",
+            entities=[f"path:{rel}"] + _entities_from_text(title + "\n" + body)[:8],
+            source=MemorySource(agent="cli", session_id="import"),
+            ttl_policy="permanent",
+        )
+        record.extra_provenance = [
+            {
+                "imported_from": str(path),
+                "imported_at": utc_now_iso(),
+                "sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+            }
+        ]
+        try:
+            imported.append(store.upsert_record(record))
+        except Exception:
+            continue
+    return imported
+
+
+def _strip_frontmatter(text: str) -> str:
+    stripped = text.lstrip()
+    if stripped.startswith("---"):
+        parts = stripped.split("\n---", 1)
+        if len(parts) == 2:
+            return parts[1].lstrip("\n")
+    return text
+
+
+def _summarize_doc(text: str, rel: str) -> tuple[str, str, str]:
+    lines = [line for line in text.splitlines() if line.strip()]
+    title = next(
+        (line.lstrip("#").strip() for line in lines if line.strip().startswith("#")),
+        "",
+    )
+    prose = "\n".join(line for line in lines if not line.strip().startswith("<!--"))
+    if not title:
+        title = Path(rel).stem.replace("_", " ").replace("-", " ").strip() or rel
+    summary = f"Project doc ({rel}): {title}".strip()
+    first_heading_index = next(
+        (index for index, line in enumerate(lines) if line.strip().startswith("#")),
+        0,
+    )
+    body_lines = [line for line in lines[first_heading_index + 1 :] if not line.strip().startswith("<!--")]
+    body = "\n".join(body_lines).strip()
+    if not body:
+        body = title
+    return title, summary[:220], body[:2000]

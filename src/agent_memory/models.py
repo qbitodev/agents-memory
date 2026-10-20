@@ -1,0 +1,276 @@
+"""Canonical data models and frontmatter serialization for Agent Memory."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Literal
+import uuid
+import yaml
+
+MemoryType = Literal["semantic", "episodic", "procedural"]
+MemoryLevel = Literal["L1", "L2", "L3"]
+MemoryStatus = Literal["provisional", "verified", "staged", "archived"]
+MemoryScope = Literal["global", "project"]
+ConfidenceType = Literal["user-stated", "agent-inferred", "verified"]
+TTLPolicy = Literal["session", "30d", "90d", "permanent"]
+TelemetryLabel = Literal["used", "ignored", "harmful"]
+
+
+def utc_now_iso() -> str:
+    """Return current UTC timestamp in ISO-8601 format (Z suffix)."""
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+
+
+def generate_memory_id(prefix: str = "mem") -> str:
+    """Generate a sortable, collision-resistant memory identifier."""
+    ts = int(datetime.now(timezone.utc).timestamp() * 1000)
+    rand = uuid.uuid4().hex[:8]
+    return f"{prefix}_{ts:012x}_{rand}"
+
+
+@dataclass
+class MemorySource:
+    agent: str = "cli"
+    session_id: str = "manual"
+    turn: int = 0
+    confidence: ConfidenceType = "user-stated"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "agent": self.agent,
+            "session_id": self.session_id,
+            "turn": self.turn,
+            "confidence": self.confidence,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> MemorySource:
+        if not data:
+            return cls()
+        return cls(
+            agent=str(data.get("agent", "cli")),
+            session_id=str(data.get("session_id", "manual")),
+            turn=int(data.get("turn", 0)),
+            confidence=data.get("confidence", "user-stated"),
+        )
+
+
+@dataclass
+class MemoryRecord:
+    id: str
+    type: MemoryType
+    summary: str
+    body: str = ""
+    level: MemoryLevel = "L1"
+    status: MemoryStatus = "provisional"
+    scope: MemoryScope = "project"
+    entities: list[str] = field(default_factory=list)
+    source: MemorySource = field(default_factory=MemorySource)
+    created_at: str = field(default_factory=utc_now_iso)
+    last_recalled_at: str | None = None
+    recall_count: int = 0
+    ignored_count: int = 0
+    supersedes: str | None = None
+    superseded_by: str | None = None
+    ttl_policy: TTLPolicy = "permanent"
+    trigger: dict[str, Any] | None = None
+    success_rate: float | None = None
+    version: int = 1
+    extra_provenance: list[dict[str, Any]] = field(default_factory=list)
+    rel_path: str | None = None
+
+    @property
+    def content(self) -> str:
+        """Full text representation combining summary and body."""
+        if self.body and self.body.strip():
+            return f"{self.summary.strip()}\n\n{self.body.strip()}"
+        return self.summary.strip()
+
+    def to_frontmatter_dict(self) -> dict[str, Any]:
+        meta: dict[str, Any] = {
+            "id": self.id,
+            "type": self.type,
+            "level": self.level,
+            "status": self.status,
+            "scope": self.scope,
+            "entities": list(dict.fromkeys(self.entities)),
+            "source": self.source.to_dict(),
+            "created_at": self.created_at,
+            "last_recalled_at": self.last_recalled_at,
+            "recall_count": self.recall_count,
+            "ignored_count": self.ignored_count,
+            "supersedes": self.supersedes,
+            "superseded_by": self.superseded_by,
+            "ttl_policy": self.ttl_policy,
+            "version": self.version,
+        }
+        if self.trigger is not None:
+            meta["trigger"] = self.trigger
+        if self.success_rate is not None:
+            meta["success_rate"] = self.success_rate
+        if self.extra_provenance:
+            meta["extra_provenance"] = self.extra_provenance
+        return meta
+
+    def to_markdown(self) -> str:
+        """Serialize record into canonical Markdown with YAML frontmatter."""
+        fm = yaml.safe_dump(
+            self.to_frontmatter_dict(),
+            sort_keys=False,
+            allow_unicode=True,
+            default_flow_style=False,
+        ).strip()
+        summary_line = self.summary.strip().splitlines()[0] if self.summary.strip() else self.id
+        if not summary_line.startswith("#"):
+            header = f"# {summary_line}"
+        else:
+            header = summary_line
+        body_part = f"\n\n{self.body.strip()}\n" if self.body.strip() else "\n"
+        return f"---\n{fm}\n---\n{header}{body_part}"
+
+    @classmethod
+    def from_markdown(cls, text: str, rel_path: str | None = None) -> MemoryRecord:
+        """Parse a canonical Markdown file with YAML frontmatter into a MemoryRecord."""
+        stripped = text.lstrip()
+        meta: dict[str, Any] = {}
+        markdown_body = stripped
+
+        if stripped.startswith("---\n") or stripped.startswith("---\r\n"):
+            parts = stripped.split("\n---", 1)
+            if len(parts) == 2:
+                raw_yaml = parts[0][4:]
+                rest = parts[1]
+                if rest.startswith("\n"):
+                    rest = rest[1:]
+                elif rest.startswith("\r\n"):
+                    rest = rest[2:]
+                loaded = yaml.safe_load(raw_yaml)
+                if isinstance(loaded, dict):
+                    meta = loaded
+                markdown_body = rest
+
+        lines = [line for line in markdown_body.strip().splitlines()]
+        summary = ""
+        body_lines: list[str] = []
+        if lines:
+            first = lines[0].strip()
+            if first.startswith("#"):
+                summary = first.lstrip("#").strip()
+                body_lines = lines[1:]
+            elif meta.get("summary"):
+                summary = str(meta["summary"]).strip()
+                body_lines = lines
+            else:
+                summary = first
+                body_lines = lines[1:]
+        elif meta.get("summary"):
+            summary = str(meta["summary"]).strip()
+        body = "\n".join(body_lines).strip()
+        if not summary and meta.get("content"):
+            raw_content = str(meta["content"]).strip().splitlines()
+            summary = raw_content[0] if raw_content else ""
+            body = "\n".join(raw_content[1:]).strip()
+
+        rec_id = str(meta.get("id") or generate_memory_id())
+        rec_type: MemoryType = meta.get("type", "semantic")
+        if rec_type not in ("semantic", "episodic", "procedural"):
+            rec_type = "semantic"
+
+        return cls(
+            id=rec_id,
+            type=rec_type,
+            summary=summary or rec_id,
+            body=body,
+            level=meta.get("level", "L1"),
+            status=meta.get("status", "provisional"),
+            scope=meta.get("scope", "project"),
+            entities=[str(e) for e in (meta.get("entities") or [])],
+            source=MemorySource.from_dict(meta.get("source")),
+            created_at=str(meta.get("created_at") or utc_now_iso()),
+            last_recalled_at=meta.get("last_recalled_at"),
+            recall_count=int(meta.get("recall_count", 0)),
+            ignored_count=int(meta.get("ignored_count", 0)),
+            supersedes=meta.get("supersedes"),
+            superseded_by=meta.get("superseded_by"),
+            ttl_policy=meta.get("ttl_policy", "permanent"),
+            trigger=meta.get("trigger"),
+            success_rate=float(meta["success_rate"]) if meta.get("success_rate") is not None else None,
+            version=int(meta.get("version", 1)),
+            extra_provenance=list(meta.get("extra_provenance") or []),
+            rel_path=rel_path,
+        )
+
+    def format_for_injection(self, project_name: str | None = None) -> str:
+        """Serialize record in the compact injection wire format from Section 8."""
+        scope_tag = f"project:{project_name}" if (self.scope == "project" and project_name) else self.scope
+        date_str = self.created_at[:10] if self.created_at else "unknown"
+        header = (
+            f"[memory:{self.type} | status:{self.status} | {scope_tag} | "
+            f"recalled {self.recall_count}x | {date_str}]"
+        )
+        prov = f"(provenance: session {self.source.session_id} turn {self.source.turn} id:{self.id})"
+        return f"{header}\n{self.content}\n{prov}"
+
+
+@dataclass
+class CandidateAtom:
+    """Schema-validated L1 extraction atom."""
+
+    type: MemoryType
+    summary: str
+    body: str = ""
+    confidence: ConfidenceType = "agent-inferred"
+    entities: list[str] = field(default_factory=list)
+    scope: MemoryScope = "project"
+    trigger: dict[str, Any] | None = None
+    contradicts_id: str | None = None
+
+
+@dataclass
+class TelemetryItem:
+    """Session-end recall feedback for a single memory ID."""
+
+    memory_id: str
+    label: TelemetryLabel
+    reason: str | None = None
+
+
+@dataclass
+class SearchResult:
+    """Ranked memory search result."""
+
+    record: MemoryRecord
+    score: float
+    rrf_score: float = 0.0
+    matched_channels: list[str] = field(default_factory=list)
+
+
+@dataclass
+class SessionWorkingState:
+    """Working memory state mirrored to working/<session_id>.json."""
+
+    session_id: str
+    plan: str = ""
+    todos: list[str] = field(default_factory=list)
+    open_files: list[str] = field(default_factory=list)
+    recent_decisions: list[str] = field(default_factory=list)
+    open_loops: list[str] = field(default_factory=list)
+    injected_memory_ids: list[str] = field(default_factory=list)
+    updated_at: str = field(default_factory=utc_now_iso)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> SessionWorkingState:
+        return cls(
+            session_id=str(data.get("session_id", "default")),
+            plan=str(data.get("plan", "")),
+            todos=[str(x) for x in data.get("todos", [])],
+            open_files=[str(x) for x in data.get("open_files", [])],
+            recent_decisions=[str(x) for x in data.get("recent_decisions", [])],
+            open_loops=[str(x) for x in data.get("open_loops", [])],
+            injected_memory_ids=[str(x) for x in data.get("injected_memory_ids", [])],
+            updated_at=str(data.get("updated_at") or utc_now_iso()),
+        )

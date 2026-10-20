@@ -1,0 +1,631 @@
+"""Hybrid retrieval: query understanding, multi-channel search, RRF + rerank."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import defaultdict
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any
+
+from .config import RetrievalConfig
+from .embeddings import EmbeddingProvider, get_embedding_provider
+from .models import MemoryRecord, SearchResult, SessionWorkingState
+
+if TYPE_CHECKING:  # pragma: no cover - type-only, avoids store import at runtime
+    from .store import ScopeStore
+
+TOKEN_RE = re.compile(r"[A-Za-z0-9_./-]+")
+# Structured entity tags: ``path:src/store.py``, ``repo:agent-memory``,
+# ``error:ValueError``, ``topic:...``. The lookahead terminates a value at
+# punctuation that cannot legally appear inside an identifier-ish value.
+ENTITY_TAG_RE = re.compile(
+    r"\b(path|repo|error|topic|symbol|tool|file|module|package)\s*[:=]\s*"
+    r"([A-Za-z0-9_./@#:+\-\[\]$().,~]+?)\s*(?=[,;)\]\s?!]|$)",
+    re.IGNORECASE,
+)
+PATH_HINT_RE = re.compile(r"(?:^|[\s'\"])([\w./-]+(?:/[A-Za-z0-9_.-]+)+)(?:[\s'\"]|$)")
+QUOTED_RE = re.compile(r'"([^"]+)"|\'([^\']+)\'')
+ERROR_CODE_RE = re.compile(
+    r"\b([A-Z][A-Za-z]+(?:Error|Exception|Warning))\b|\b(E[A-Z0-9]{3,})\b"
+)
+
+_INTENT_RULES: list[tuple[str, list[str]]] = [
+    (
+        "procedural",
+        [
+            "how do i", "how to", "how can i", "what's the command", "steps",
+            "run the", "deploy", "install", "configure", "set up", "setup",
+            "fix the", "debug", "debugging", "build the", "test the", "invoke",
+            "execute", "restart", "rollback", "migrate", "cli command",
+        ],
+    ),
+    (
+        "episodic",
+        [
+            "yesterday", "last week", "last time", "last session", "previously",
+            "earlier", "recently", "when did", "what did i", "remember when",
+            "last month", "ago", "in the meeting", "earlier today", "history",
+        ],
+    ),
+    (
+        "semantic",
+        [
+            "what is", "what are", "what does", "why does", "why is", "why do",
+            "explain", "difference between", "describe", "architecture of",
+            "does the", "definition", "overview of", "how does", "who owns",
+        ],
+    ),
+]
+
+_TYPE_PRIORS: dict[str, dict[str, float]] = {
+    "procedural": {"procedural": 1.25, "semantic": 0.90, "episodic": 0.90},
+    "episodic": {"episodic": 1.25, "semantic": 0.90, "procedural": 0.90},
+    "semantic": {"semantic": 1.25, "procedural": 1.00, "episodic": 0.90},
+    "general": {"semantic": 1.00, "episodic": 1.00, "procedural": 1.00},
+}
+
+_STATUS_WEIGHTS: dict[str, float] = {
+    "verified": 1.10,
+    "provisional": 1.00,
+    "staged": 0.60,
+    "archived": 0.40,
+}
+
+_SCOPE_BOOST: dict[str, float] = {"project": 1.15, "global": 1.00}
+
+RECENCY_LAMBDA_DAYS = 365.0
+STOPWORDS = frozenset(
+    """a an and are as at be by for from has have in is it its of on or that the
+    to was were will with this these those i me my we our you your not no do does
+    did can could should would about into over under again more most some such only
+    own same so than too very s t just don now""".split()
+)
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_iso(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        text = str(value).strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        parsed = datetime.fromisoformat(text)
+    except (ValueError, TypeError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _days_since(created_at: str | None, now: datetime | None = None) -> float:
+    parsed = _parse_iso(created_at)
+    if parsed is None:
+        return 0.0
+    current = now or _utc_now()
+    return max(0.0, (current - parsed).total_seconds() / 86400.0)
+
+
+def _norm_token(token: str) -> str:
+    return token.strip().lower().strip("._-")
+
+
+def estimate_tokens(text: str) -> int:
+    """Rough deterministic token estimate (~4 chars/token, min 1)."""
+    return max(1, math.ceil(len(text) / 4))
+
+
+def understand_query(query: str) -> dict[str, Any]:
+    """Extract structured entities, search tokens, and intent from a query.
+
+    Returns ``{"query", "entities", "tokens", "quoted", "intent", "type_hint"}``
+    where ``entities`` lists surfaced ``path:...``/``repo:...``/``error:...``/
+    ``topic:...`` markers plus detected file paths and error codes, ``tokens``
+    holds normalized non-stopword search tokens, and ``intent`` is one of
+    ``"procedural"``, ``"episodic"``, ``"semantic"``, or ``"general"``.
+    """
+    raw = query or ""
+    lowered = raw.lower()
+    entities: list[str] = []
+    seen: set[str] = set()
+
+    def _push(entity: str) -> None:
+        value = entity.strip().strip("'\"").strip()
+        if value and value.lower() not in seen:
+            seen.add(value.lower())
+            entities.append(value)
+
+    for match in ENTITY_TAG_RE.finditer(raw):
+        _push(f"{match.group(1).lower()}:{match.group(2).strip()}")
+
+    for match in PATH_HINT_RE.finditer(raw):
+        _push(f"path:{match.group(1).strip()}")
+
+    for match in ERROR_CODE_RE.finditer(raw):
+        _push(f"error:{match.group(1) or match.group(2)}")
+
+    quoted: list[str] = []
+    for match in QUOTED_RE.finditer(raw):
+        phrase = (match.group(1) or match.group(2) or "").strip()
+        if phrase:
+            quoted.append(phrase)
+            _push(f"topic:{phrase}")
+
+    tokens: list[str] = []
+    token_seen: set[str] = set()
+    for raw_token in TOKEN_RE.findall(raw):
+        token = _norm_token(raw_token)
+        if not token or token in STOPWORDS or len(token) < 2:
+            continue
+        if token not in token_seen:
+            token_seen.add(token)
+            tokens.append(token)
+    for phrase in quoted:
+        for raw_token in TOKEN_RE.findall(phrase):
+            token = _norm_token(raw_token)
+            if token and token not in STOPWORDS and token not in token_seen:
+                token_seen.add(token)
+                tokens.append(token)
+
+    intent = "general"
+    best_hits = 0
+    for candidate, keywords in _INTENT_RULES:
+        hits = sum(1 for keyword in keywords if keyword in lowered)
+        if hits > best_hits:
+            best_hits = hits
+            intent = candidate
+
+    return {
+        "query": raw,
+        "entities": entities,
+        "tokens": tokens,
+        "quoted": quoted,
+        "intent": intent,
+        "type_hint": intent if intent in ("procedural", "episodic", "semantic") else None,
+    }
+
+
+def _eligible(record: MemoryRecord) -> bool:
+    """Return True when a record may appear in normal retrieval results.
+
+    Staged L3 promotion clones (``status == "staged"`` and ``level == "L3"``)
+    never participate in normal retrieval: each clones its source memory's
+    summary/body and points ``supersedes`` at it, so admitting it would burn a
+    top-k slot on a duplicate of a record that is still active. Approved L3
+    promotions (``status != "staged"``) stay eligible but are deduplicated
+    against their source by :func:`_dedupe_results`.
+    """
+    if record.status in ("archived", "staged") or record.superseded_by:
+        return False
+    if record.status == "staged" and record.level == "L3":
+        return False
+    return True
+
+
+def _is_staged_l3_clone(record: MemoryRecord) -> bool:
+    """True for a staged L3 promotion clone of an active source memory."""
+    return record.status == "staged" and record.level == "L3" and bool(record.supersedes)
+
+
+def _dedupe_results(results: list[SearchResult]) -> list[SearchResult]:
+    """Drop promoted-but-not-yet-archived clones whose source also ranks.
+
+    When ``memory review`` approves an L3 core candidate the clone becomes
+    active (``status == "verified"``) while the source record keeps its own
+    active status. Both then match the same query. Keep whichever ranks higher
+    and drop the other side of the ``supersedes`` pair, so a source memory and
+    its own promotion never duplicate each other in top-k. Records whose
+    counterpart is absent stay visible.
+    """
+    by_id = {result.record.id: result for result in results}
+    suppressed: set[str] = set()
+    for result in results:
+        source_id = result.record.supersedes
+        if not source_id:
+            continue
+        other = by_id.get(source_id)
+        if other is None:
+            continue
+        # Keep the higher-scoring side; ties favor the newer L3 promotion.
+        loser = result if result.score >= other.score else other
+        suppressed.add(loser.record.id)
+    if not suppressed:
+        return results
+    return [result for result in results if result.record.id not in suppressed]
+
+
+def _final_score(
+    record: MemoryRecord,
+    rrf_score: float,
+    intent: str,
+    type_filter: str | None,
+    now: datetime,
+) -> float:
+    prior_map = _TYPE_PRIORS.get(intent, _TYPE_PRIORS["general"])
+    type_prior = prior_map.get(record.type, 1.0)
+    if type_filter:
+        type_prior = 1.30 if record.type == type_filter else 0.85
+    status_weight = _STATUS_WEIGHTS.get(record.status, 1.0)
+    recency_decay = math.exp(-_days_since(record.created_at, now) / RECENCY_LAMBDA_DAYS)
+    recall_factor = 1.0 + 0.25 * math.log1p(max(0, record.recall_count))
+    ignore_factor = 0.85 ** max(0, record.ignored_count)
+    return (
+        rrf_score
+        * type_prior
+        * status_weight
+        * recency_decay
+        * recall_factor
+        * ignore_factor
+    )
+
+
+def _safe_call(func: Any, *args: Any, default: Any = None, **kwargs: Any) -> Any:
+    """Call a store method, returning ``default`` if the store raises."""
+    try:
+        return func(*args, **kwargs)
+    except Exception:
+        return default
+
+
+def _to_record_pair(pair: Any) -> tuple[MemoryRecord, Any] | None:
+    if isinstance(pair, tuple) and len(pair) >= 2 and isinstance(pair[0], MemoryRecord):
+        return pair[0], pair[1]
+    return None
+
+
+def _dedupe_records(records: list[MemoryRecord]) -> list[MemoryRecord]:
+    """Drop promoted clones whose source record is also present.
+
+    Bundle sections are built from ``list_records()``, which returns active
+    records regardless of ``level``; an approved L3 promotion therefore shows
+    up next to its still-active source. Keep only one side of each
+    ``supersedes`` pair (the newer promotion) so both slots are not spent on
+    the same knowledge.
+    """
+    by_id = {record.id: record for record in records}
+    kept: list[MemoryRecord] = []
+    for record in records:
+        source = by_id.get(record.supersedes) if record.supersedes else None
+        if source is not None:
+            # Both clone and source are present: skip the source, keep the
+            # newer L3 promotion (records arrive newest-first).
+            continue
+        kept.append(record)
+    return kept
+
+
+def hybrid_search(
+    query: str,
+    stores: list[ScopeStore],
+    config: RetrievalConfig | None = None,
+    embedding_provider: EmbeddingProvider | None = None,
+    type_filter: str | None = None,
+    limit: int = 10,
+) -> list[SearchResult]:
+    """Run hybrid search across stores and return ranked ``SearchResult``s.
+
+    Syncs each store, expands query entities one hop via the entity graph,
+    gathers FTS / entity-recall / vector candidates, fuses ranks with RRF
+    (``k = config.rrf_k``), boosts project-scope stores 1.15x over global,
+    then applies the deterministic reranker. Archived, staged, and
+    superseded records are filtered out.
+    """
+    cfg = config or RetrievalConfig()
+    provider = embedding_provider or get_embedding_provider()
+    understood = understand_query(query)
+    entities = understood["entities"]
+    intent = understood["intent"]
+    limit = max(1, int(limit))
+    candidate_limit = max(limit * 3, 30)
+    now = _utc_now()
+
+    query_vector = None
+    if provider is not None:
+        query_vector = _safe_call(provider.embed_query, query, default=None)
+
+    rrf_scores: dict[str, float] = defaultdict(float)
+    records: dict[str, MemoryRecord] = {}
+    channels: dict[str, set[str]] = defaultdict(set)
+
+    for store in stores or []:
+        if store is None:
+            continue
+        _safe_call(store.sync, default={"added": 0, "updated": 0, "removed": 0})
+
+        boost = 1.0
+        scope = getattr(store, "scope", None)
+        if isinstance(scope, str) and scope in _SCOPE_BOOST:
+            boost = _SCOPE_BOOST[scope]
+
+        expanded: set[str] = {str(entity) for entity in entities}
+        related = _safe_call(store.get_related_entities, entities, limit=10, default=[])
+        for entity in related or []:
+            expanded.add(str(entity))
+
+        fts_hits = _safe_call(
+            store.search_fts, query, type_filter=type_filter, limit=candidate_limit, default=[]
+        )
+        for rank, pair in enumerate(fts_hits or []):
+            parsed = _to_record_pair(pair)
+            if parsed is None:
+                continue
+            record = parsed[0]
+            if not _eligible(record):
+                continue
+            rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
+            records[record.id] = record
+            channels[record.id].add("fts")
+
+        for entity in sorted(expanded):
+            recalled = _safe_call(store.recall_by_entity, entity, limit=20, default=[])
+            for rank, record in enumerate(recalled or []):
+                if not isinstance(record, MemoryRecord) or not _eligible(record):
+                    continue
+                rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
+                records[record.id] = record
+                channels[record.id].add("entity")
+
+        if query_vector:
+            vector_hits = _safe_call(
+                store.search_vectors,
+                query_vector,
+                type_filter=type_filter,
+                limit=candidate_limit,
+                default=[],
+            )
+            for rank, pair in enumerate(vector_hits or []):
+                parsed = _to_record_pair(pair)
+                if parsed is None:
+                    continue
+                record = parsed[0]
+                if not _eligible(record):
+                    continue
+                rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
+                records[record.id] = record
+                channels[record.id].add("vector")
+
+    results: list[SearchResult] = []
+    for record_id, rrf_score in rrf_scores.items():
+        record = records[record_id]
+        results.append(
+            SearchResult(
+                record=record,
+                score=_final_score(record, rrf_score, intent, type_filter, now),
+                rrf_score=rrf_score,
+                matched_channels=sorted(channels[record_id]),
+            )
+        )
+
+    results = _dedupe_results(results)
+    results.sort(
+        key=lambda r: (
+            -r.score,
+            -(_parse_iso(r.record.created_at).timestamp() if _parse_iso(r.record.created_at) else 0.0),
+            r.record.id,
+        )
+    )
+    return results[:limit]
+
+
+def format_results_within_budget(
+    results: list[SearchResult],
+    max_tokens: int = 800,
+    project_name: str | None = None,
+) -> str:
+    """Format ranked results as text, truncating at the token budget."""
+    if not results:
+        return ""
+    budget = max(1, int(max_tokens))
+    header = f"## Memory results ({len(results)})"
+    lines: list[str] = [header]
+    used = estimate_tokens(header) + 1
+
+    for index, result in enumerate(results, start=1):
+        block = f"{index}. {result.record.format_for_injection(project_name=project_name)}"
+        cost = estimate_tokens(block) + 1
+        if used + cost > budget and lines:
+            break
+        lines.append(block)
+        used += cost
+
+    if len(lines) <= 1:
+        return ""
+    return "\n\n".join(lines)
+
+
+def _core_md(store: ScopeStore | None) -> str:
+    if store is None:
+        return ""
+    content = _safe_call(store.read_core_md, default="")
+    return content.strip() if isinstance(content, str) else ""
+
+
+def _latest_working_state(store: ScopeStore | None) -> SessionWorkingState | None:
+    if store is None:
+        return None
+    state = _safe_call(store.load_working_state, "latest", default=None)
+    return state if isinstance(state, SessionWorkingState) else None
+
+
+def _match_score(record: MemoryRecord, touched_files: list[str]) -> int:
+    text = f"{record.summary} {record.body}".lower()
+    blob = " ".join(record.entities).lower()
+    score = 0
+    for file_path in touched_files:
+        path = str(file_path).strip().lower()
+        if not path:
+            continue
+        if path in text or path in blob:
+            score += 4
+            continue
+        name = path.rsplit("/", 1)[-1]
+        if name and len(name) > 3 and (name in text or name in blob):
+            score += 2
+        parts = [part for part in path.replace(".", "/").split("/") if len(part) > 2]
+        score += sum(1 for part in parts if part in text)
+    return score
+
+
+def _record_ref(record: MemoryRecord) -> dict[str, Any]:
+    return {
+        "id": record.id,
+        "type": record.type,
+        "status": record.status,
+        "summary": record.summary,
+    }
+
+
+def build_session_start_bundle(
+    project_store: ScopeStore | None,
+    global_store: ScopeStore | None,
+    touched_files: list[str] | None = None,
+    task_hint: str | None = None,
+    max_tokens: int = 1500,
+) -> dict[str, Any]:
+    """Build the stratified session-start bundle (Section 8).
+
+    Sections: core memory, up to 3 open loops, up to 4 project facts matched
+    to ``touched_files``, and up to 2 global preferences. Memories flagged
+    ``ignored`` in the last 2 sessions are suppressed (novelty check).
+    """
+    files = [str(f) for f in (touched_files or []) if str(f).strip()]
+    budget = max(1, int(max_tokens))
+
+    ignored_ids: set[str] = set()
+    for store in (project_store, global_store):
+        if store is None:
+            continue
+        ids = _safe_call(store.get_recent_ignored_ids, 2, default=set())
+        if ids:
+            ignored_ids.update(str(item) for item in ids)
+
+    core_parts: list[str] = []
+    for store in (project_store, global_store):
+        content = _core_md(store)
+        if content:
+            core_parts.append(content)
+    core_md = "\n\n".join(core_parts)
+
+    open_loops: list[str] = []
+    for store in (project_store, global_store):
+        if len(open_loops) >= 3 or store is None:
+            break
+        state = _latest_working_state(store)
+        for loop in (state.open_loops if state else []):
+            loop = str(loop).strip()
+            if loop and loop not in open_loops:
+                open_loops.append(loop)
+        if len(open_loops) >= 3:
+            break
+    if len(open_loops) < 3 and project_store is not None:
+        episodic = _safe_call(project_store.list_records, type="episodic", default=[]) or []
+        episodic = [item for item in episodic if isinstance(item, MemoryRecord)]
+        episodic.sort(key=lambda r: r.created_at, reverse=True)
+        for record in episodic:
+            if len(open_loops) >= 3:
+                break
+            loop = record.summary.strip()
+            if loop and loop not in open_loops:
+                open_loops.append(loop)
+
+    project_facts: list[MemoryRecord] = []
+    if project_store is not None:
+        candidates = _safe_call(project_store.list_records, default=[]) or []
+        candidates = [item for item in candidates if isinstance(item, MemoryRecord)]
+        scored: list[tuple[int, str, MemoryRecord]] = []
+        for record in candidates:
+            if not _eligible(record) or record.id in ignored_ids:
+                continue
+            scored.append((_match_score(record, files), record.created_at, record))
+
+        def _created_key(item: tuple[int, str, MemoryRecord]) -> float:
+            return _parse_iso(item[1]).timestamp() if _parse_iso(item[1]) else 0.0
+
+        scored.sort(key=lambda item: (-item[0], -_created_key(item), item[2].id))
+        for score, _created, record in scored:
+            if score > 0 and len(project_facts) < 4:
+                project_facts.append(record)
+        for score, _created, record in scored:
+            if score <= 0 and len(project_facts) < 4:
+                project_facts.append(record)
+        project_facts = _dedupe_records(project_facts)
+
+    global_preferences: list[MemoryRecord] = []
+    if global_store is not None:
+        candidates = _safe_call(global_store.list_records, default=[]) or []
+        candidates = [item for item in candidates if isinstance(item, MemoryRecord)]
+        preference_records: list[tuple[int, str, MemoryRecord]] = []
+        others: list[tuple[int, str, MemoryRecord]] = []
+        for record in candidates:
+            if not _eligible(record) or record.id in ignored_ids:
+                continue
+            text = f"{record.summary} {record.body}".lower()
+            entry = (-record.recall_count, record.created_at, record)
+            if "prefer" in text:
+                preference_records.append(entry)
+            else:
+                others.append(entry)
+
+        def _sort_key(item: tuple[int, str, MemoryRecord]) -> tuple[int, float, str]:
+            return (item[0], -(_parse_iso(item[1]).timestamp() if _parse_iso(item[1]) else 0.0), item[2].id)
+
+        pool = sorted(preference_records, key=_sort_key) + sorted(others, key=_sort_key)
+        for _recall, _created, record in pool:
+            if len(global_preferences) >= 2:
+                break
+            global_preferences.append(record)
+        global_preferences = _dedupe_records(global_preferences)
+
+    sections: dict[str, Any] = {
+        "core_md": core_md,
+        "open_loops": open_loops[:3],
+        "project_facts": [_record_ref(record) for record in project_facts[:4]],
+        "global_preferences": [_record_ref(record) for record in global_preferences[:2]],
+        "ignored_ids": sorted(ignored_ids),
+    }
+
+    lines: list[str] = ["# Session start memory bundle"]
+    used = estimate_tokens(lines[0]) + 1
+    if task_hint and task_hint.strip():
+        lines.append(f"**Task:** {task_hint.strip()}")
+        used += estimate_tokens(lines[-1]) + 1
+
+    def _append(header: str, blocks: list[str]) -> None:
+        nonlocal used
+        if not blocks:
+            return
+        block = f"## {header}\n" + "\n".join(blocks)
+        cost = estimate_tokens(block) + 1
+        if used + cost > budget:
+            return
+        lines.append(block)
+        used += cost
+
+    if core_md:
+        _append("Core memory", [core_md])
+    if open_loops[:3]:
+        _append("Open loops", [f"- {loop}" for loop in open_loops[:3]])
+    if project_facts[:4]:
+        _append(
+            "Project facts",
+            [f"- {record.format_for_injection()}" for record in project_facts[:4]],
+        )
+    if global_preferences[:2]:
+        _append(
+            "Global preferences",
+            [f"- {record.format_for_injection()}" for record in global_preferences[:2]],
+        )
+
+    injected_ids = [record.id for record in project_facts[:4]] + [
+        record.id for record in global_preferences[:2]
+    ]
+
+    return {
+        "text": "\n\n".join(lines),
+        "injected_ids": injected_ids,
+        "sections": sections,
+    }
