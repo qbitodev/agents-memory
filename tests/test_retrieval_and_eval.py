@@ -14,6 +14,7 @@ Covers the three load-bearing surfaces of worker 2:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sys
@@ -23,16 +24,21 @@ from pathlib import Path
 import pytest
 import yaml
 
+from agent_memory.config import MemoryConfig
 from agent_memory.embeddings import HashEmbeddingProvider, cosine_similarity, get_embedding_provider
+from agent_memory.engine import MemoryEngine
 from agent_memory.eval_harness import run_eval
 from agent_memory.models import MemoryRecord, MemorySource, SearchResult
 from agent_memory.retrieval import (
     build_session_start_bundle,
+    check_record_staleness,
     estimate_tokens,
     format_results_within_budget,
     hybrid_search,
     understand_query,
 )
+from agent_memory.store import ScopeStore
+from invariants import assert_memory_invariants
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BENCHMARKS = REPO_ROOT / "benchmarks"
@@ -378,3 +384,127 @@ def test_embeddings_offline_determinism_and_similarity():
     assert cosine_similarity(query, vectors[0]) > cosine_similarity(
         query, provider.embed_texts(["office espresso machine"])[0]
     )
+
+
+def assert_all_invariants(store: ScopeStore) -> None:
+    is_proj = getattr(store, "scope", "project") == "project"
+    engine = MemoryEngine(
+        cwd=store.scope_dir.parent,
+        config=MemoryConfig(
+            global_dir=store.scope_dir,
+            project_dir=store.scope_dir if is_proj else None,
+            project_name="test" if is_proj else None,
+        ),
+    )
+    assert_memory_invariants(engine)
+
+
+def test_file_staleness_detector_and_session_start_warnings(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True, exist_ok=True)
+    auth_file = repo / "src/auth.py"
+    legacy_file = repo / "src/legacy.py"
+    auth_file.write_bytes(b"initial")
+    legacy_file.write_bytes(b"legacy")
+
+    project_store = ScopeStore(repo / ".agent-memory", scope="project", is_project=True)
+    global_store = ScopeStore(tmp_path / "global", scope="global", is_project=False)
+
+    rec_auth = MemoryRecord(
+        id="rec_auth_sha",
+        type="semantic",
+        summary="Authentication module uses initial signature scheme in src/auth.py",
+        status="verified",
+        scope="project",
+        entities=["path:src/auth.py"],
+        extra_provenance=[
+            {
+                "imported_from": str(repo / "src/auth.py"),
+                "sha256": hashlib.sha256(b"initial").hexdigest(),
+            }
+        ],
+        source=MemorySource(agent="test", session_id="s_stale", turn=1),
+    )
+    rec_legacy = MemoryRecord(
+        id="rec_legacy_missing",
+        type="semantic",
+        summary="Legacy compatibility wrapper lives in src/legacy.py",
+        status="verified",
+        scope="project",
+        entities=["path:src/legacy.py"],
+        source=MemorySource(agent="test", session_id="s_stale", turn=2),
+    )
+    project_store.upsert_record(rec_auth, embedding=PROVIDER.embed_texts([rec_auth.content])[0])
+    project_store.upsert_record(rec_legacy, embedding=PROVIDER.embed_texts([rec_legacy.content])[0])
+
+    auth_file.write_bytes(b"modified auth implementation")
+    legacy_file.unlink()
+
+    stale_auth = check_record_staleness(rec_auth, repo)
+    assert stale_auth["stale"] is True
+    assert stale_auth["modified_paths"] == ["src/auth.py"]
+
+    stale_legacy = check_record_staleness(rec_legacy, repo)
+    assert stale_legacy["stale"] is True
+    assert stale_legacy["missing_paths"] == ["src/legacy.py"]
+
+    bundle = build_session_start_bundle(
+        project_store=project_store,
+        global_store=global_store,
+        touched_files=["src/auth.py"],
+    )
+    assert bundle["sections"]["stale_warnings"]
+    assert "[STALE FILE WARNING:" in bundle["text"]
+
+    assert_all_invariants(project_store)
+    assert_all_invariants(global_store)
+
+
+def test_bitemporal_as_of_and_include_archived_search(tmp_path: Path) -> None:
+    store = ScopeStore(tmp_path / "project", scope="project", is_project=True)
+
+    v1 = MemoryRecord(
+        id="mem_auth_v1",
+        type="semantic",
+        summary="Authentication tokens use HS256 symmetric signing in auth_tokens.py",
+        status="verified",
+        scope="project",
+        entities=["path:auth_tokens.py"],
+        source=MemorySource(agent="test", session_id="s_v1", turn=1),
+        created_at="2026-01-10T12:00:00+00:00",
+    )
+    v1.updated_at = "2026-01-10T12:00:00+00:00"
+    store.upsert_record(v1, embedding=PROVIDER.embed_texts([v1.content])[0])
+
+    v2 = MemoryRecord(
+        id="mem_auth_v2",
+        type="semantic",
+        summary="Authentication tokens use RS256 asymmetric signing in auth_tokens.py",
+        status="verified",
+        scope="project",
+        entities=["path:auth_tokens.py"],
+        supersedes=v1.id,
+        source=MemorySource(agent="test", session_id="s_v2", turn=1),
+        created_at="2026-06-15T12:00:00+00:00",
+    )
+    v2.updated_at = "2026-06-15T12:00:00+00:00"
+    store.upsert_record(v2, embedding=PROVIDER.embed_texts([v2.content])[0])
+    store.archive_record(v1.id, superseded_by=v2.id)
+
+    default_hits = [r.record.id for r in hybrid_search("auth_tokens.py signing", [store])]
+    assert v2.id in default_hits
+    assert v1.id not in default_hits
+
+    march_hits = [
+        r.record.id for r in hybrid_search("auth_tokens.py signing", [store], as_of="2026-03-01")
+    ]
+    assert v1.id in march_hits
+    assert v2.id not in march_hits
+
+    archived_hits = [
+        r.record.id for r in hybrid_search("auth_tokens.py signing", [store], include_archived=True)
+    ]
+    assert v1.id in archived_hits
+    assert v2.id in archived_hits
+
+    assert_all_invariants(store)

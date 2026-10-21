@@ -29,19 +29,38 @@ def memory_search(
     type: str | None = None,
     scope: Literal["project", "global", "all"] | None = None,
     limit: int = 8,
+    as_of: str | None = None,
+    include_archived: bool = False,
 ) -> str:
     """Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph)."""
     eng = _engine()
-    results = eng.search(query=query, type_filter=type, scope=scope, limit=limit)
+    results = eng.search(
+        query=query,
+        type_filter=type,
+        scope=scope,
+        limit=limit,
+        as_of=as_of,
+        include_archived=include_archived,
+    )
     if not results:
         return "No matching memories found."
     return format_search_output(eng, results)
 
 
 @mcp.tool()
-def memory_recall(entity: str, limit: int = 20) -> str:
-    """Retrieve all active memories and 1-hop related entities for an entity (e.g. path:src/auth.py, topic:auth)."""
+def memory_recall(
+    entity: str,
+    limit: int = 20,
+    drill_down_id: str | None = None,
+    context_turns: int = 2,
+) -> str:
+    """Retrieve all active memories and 1-hop related entities for an entity (e.g. path:src/auth.py, topic:auth), or drill down into L0 transcript turns when drill_down_id is provided."""
     eng = _engine()
+    if drill_down_id:
+        dd = eng.drill_down(drill_down_id, context_turns=context_turns)
+        if dd is None:
+            return json.dumps({"id": drill_down_id, "error": "not_found"})
+        return json.dumps(dd, indent=2, default=str)
     res = eng.recall(entity=entity, limit=limit)
     if not res["records"]:
         return f"No active memories found for entity '{entity}'."

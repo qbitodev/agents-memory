@@ -2,26 +2,39 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from agent_memory.config import MemoryConfig
 from agent_memory.consolidate import (
+    _core_content_lines,
     _stage_l3_candidate,
+    append_transcript_turn,
     apply_telemetry,
+    drill_down_transcript,
     get_extraction_prompt_and_schema,
+    import_transcripts,
     ingest_extracted_atoms,
     review_staging,
     run_gc,
 )
+from agent_memory.engine import MemoryEngine
 from agent_memory.models import (
     CandidateAtom,
     MemoryRecord,
     MemorySource,
     TelemetryItem,
 )
-from agent_memory.skills import create_skill, match_skills, record_skill_outcome
+from agent_memory.skills import (
+    auto_evolve_skills_from_turns,
+    create_skill,
+    match_skills,
+    record_skill_outcome,
+)
 from agent_memory.store import ScopeStore
+from invariants import assert_memory_invariants
 
 
 def _store(tmp_path: Path) -> ScopeStore:
@@ -279,3 +292,178 @@ def test_gc_archives_decayed_and_protects_verified_l3(tmp_path: Path):
     assert store.get_record("fresh").status != "archived"
     assert store.get_record("l3").status != "archived"
     assert store.get_record("verified").status != "archived"
+
+
+def assert_all_invariants(store: ScopeStore) -> None:
+    is_proj = getattr(store, "scope", "project") == "project"
+    engine = MemoryEngine(
+        cwd=store.scope_dir.parent,
+        config=MemoryConfig(
+            global_dir=store.scope_dir,
+            project_dir=store.scope_dir if is_proj else None,
+            project_name="test" if is_proj else None,
+        ),
+    )
+    assert_memory_invariants(engine)
+
+
+def test_l0_transcript_drill_down_and_cold_start_import_transcripts(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    sid = "sess_drill"
+    for turn_idx in range(1, 7):
+        content = (
+            f"Turn {turn_idx} leaked token sk-secret12345678901234567890"
+            if turn_idx == 3
+            else f"Turn {turn_idx} normal discussion about sqlite wal checkpoints"
+        )
+        append_transcript_turn(store.scope_dir, sid, turn_idx, role="user", content=content)
+
+    atom = CandidateAtom(
+        type="semantic",
+        summary="Always configure busy_timeout on SQLite WAL connections",
+        confidence="user-stated",
+    )
+    atom.transcript_anchor = "turns_2_4"  # type: ignore[attr-defined]
+    ingested = ingest_extracted_atoms(store, sid, [atom], agent="droid")
+    rec_id = ingested["created"][0]
+
+    drilled = drill_down_transcript(store, rec_id, context_turns=1)
+    assert drilled is not None
+    assert drilled["turn_range"] == [1, 5]
+    assert len(drilled["turns"]) == 5
+    serialized_turns = json.dumps(drilled["turns"])
+    assert "sk-secret12345678901234567890" not in serialized_turns
+    assert "[REDACTED" in serialized_turns
+
+    ext_dir = tmp_path / "external_logs"
+    ext_dir.mkdir(parents=True, exist_ok=True)
+    ext_file = ext_dir / "session_claude_01.jsonl"
+    ext_lines = [
+        {
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": "Always use uv lock before committing dependency changes in pyproject.toml",
+            },
+        },
+        {
+            "tool": "bash",
+            "command": "pytest -q",
+            "exit_code": 1,
+            "output": "ImportError: No module named agent_memory",
+        },
+        {
+            "role": "assistant",
+            "content": "Fixed: run .venv/bin/pytest -q after installing the editable package.",
+        },
+    ]
+    ext_file.write_text("\n".join(json.dumps(line) for line in ext_lines) + "\n", encoding="utf-8")
+
+    imported = import_transcripts(store, source_paths=[ext_dir])
+    assert imported["sessions_imported"] == 1
+    assert imported["created"] >= 1
+
+    assert_all_invariants(store)
+
+
+def test_self_healing_skill_evolution_and_memoryos_l3_heat_swap(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    skill = create_skill(
+        store,
+        name="pytest-runner",
+        steps_markdown="Run pytest -q",
+        trigger={"tool": "bash", "error_class": "ImportError"},
+        verified=True,
+    )
+
+    updated = record_skill_outcome(
+        store,
+        skill.id,
+        succeeded=False,
+        pitfall_note="Activate .venv/bin/pytest when PYTHONPATH is unset",
+        session_id="s_evo",
+    )
+    assert updated is not None
+    staged_patches = [
+        r
+        for r in store.list_records(status="staged")
+        if r.type == "procedural" and r.supersedes == skill.id
+    ]
+    assert len(staged_patches) == 1
+    patch = staged_patches[0]
+    assert patch.version == 2
+    assert patch.supersedes == skill.id
+    assert patch.status == "staged"
+    assert "## Pitfalls & Edge Cases" in patch.body
+    assert_all_invariants(store)
+
+    turns = [
+        {
+            "turn": 1,
+            "tool": "bash",
+            "command": "pytest -q",
+            "exit_code": 1,
+            "error_class": "ImportError",
+            "output": "ImportError: cannot import name MemoryEngine",
+        },
+        {
+            "turn": 2,
+            "tool": "bash",
+            "command": ".venv/bin/python -m pytest -q",
+            "exit_code": 0,
+            "output": "20 passed",
+        },
+    ]
+    auto_patches = auto_evolve_skills_from_turns(store, turns=turns, session_id="s_auto")
+    assert len(auto_patches) == 1
+    assert auto_patches[0].version == 2
+    assert auto_patches[0].supersedes == skill.id
+    assert ".venv/bin/python -m pytest -q" in auto_patches[0].body
+
+    cold = _add(
+        store,
+        "mem_cold_l3",
+        "Legacy cold L3 rule number zero",
+        level="L3",
+        status="verified",
+        recall_count=0,
+        ignored_count=4,
+    )
+    bullet_lines = [f"- {cold.summary}"]
+    for i in range(1, 20):
+        warm = _add(
+            store,
+            f"mem_warm_l3_{i}",
+            f"Active warm L3 convention number {i}",
+            level="L3",
+            status="verified",
+            recall_count=3,
+            ignored_count=0,
+        )
+        bullet_lines.append(f"- {warm.summary}")
+    store.write_core_md("# Core memory\n\n" + "\n".join(bullet_lines) + "\n")
+    assert len(_core_content_lines(store.read_core_md())) == 20
+
+    hot = _add(
+        store,
+        "core_hot_candidate",
+        "Always validate invariants after every memory state transition",
+        level="L3",
+        status="staged",
+        recall_count=10,
+        ignored_count=0,
+    )
+    res = review_staging(store, action="approve", memory_id=hot.id, promote_to_core=True)
+    assert res["ok"] is True
+    assert res["promoted_to_core"] is True
+    assert res["core_evicted"]
+    assert res["core_demoted_id"] == cold.id
+
+    demoted = store.get_record(cold.id)
+    assert demoted is not None and demoted.level == "L2"
+
+    core_after = store.read_core_md()
+    assert len(_core_content_lines(core_after)) <= 20
+    assert hot.summary in core_after
+
+    assert_all_invariants(store)

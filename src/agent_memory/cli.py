@@ -37,6 +37,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_search.add_argument("--type", choices=["semantic", "episodic", "procedural"], default=None)
     p_search.add_argument("--scope", choices=["project", "global", "all"], default="all")
     p_search.add_argument("--limit", type=int, default=8)
+    p_search.add_argument(
+        "--as-of",
+        type=str,
+        default=None,
+        help="Bi-temporal point-in-time ISO date/timestamp",
+    )
+    p_search.add_argument(
+        "--include-archived",
+        action="store_true",
+        help="Include superseded and archived records",
+    )
 
     # recall
     p_recall = sub.add_parser(
@@ -167,6 +178,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("id", nargs="?", default=None, help="Memory ID")
     p_exp.add_argument("--id", dest="flag_id", default=None, help="Memory ID")
 
+    # drill-down
+    p_dd = sub.add_parser(
+        "drill-down",
+        parents=[sub_common],
+        help="Drill down from an L1/L2 memory into raw L0 transcript turns",
+    )
+    p_dd.add_argument("id", nargs="?", default=None, help="Memory ID")
+    p_dd.add_argument("--id", dest="flag_id", default=None, help="Memory ID")
+    p_dd.add_argument("--context-turns", type=int, default=2)
+
+    # evolve-skill
+    p_evo = sub.add_parser(
+        "evolve-skill",
+        parents=[sub_common],
+        help="Stage or apply a self-healing v+1 skill patch with pitfalls",
+    )
+    p_evo.add_argument("skill", type=str, help="Skill ID or slug")
+    p_evo.add_argument("--pitfall", type=str, default=None)
+    p_evo.add_argument("--steps", type=str, default=None)
+    p_evo.add_argument("--auto-approve", action="store_true")
+    p_evo.add_argument("--scope", choices=["project", "global"], default="project")
+
     # session-start
     p_ss = sub.add_parser(
         "session-start",
@@ -190,6 +223,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Cold-start import repo README/CONTRIBUTING/AGENTS/ADR docs",
     )
     p_imp.add_argument("--repo", type=str, default=None)
+
+    # import-transcripts
+    p_impt = sub.add_parser(
+        "import-transcripts",
+        parents=[sub_common],
+        help="Cold-start import historical coding-agent JSONL session transcripts",
+    )
+    p_impt.add_argument(
+        "paths", nargs="*", default=None, help="Files or directories of .jsonl transcripts"
+    )
+    p_impt.add_argument("--max-sessions", type=int, default=20)
+    p_impt.add_argument("--scope", choices=["project", "global"], default="project")
 
     # eval
     p_eval = sub.add_parser("eval", parents=[sub_common], help="Run evaluation benchmark suite")
@@ -228,6 +273,8 @@ def main(argv: list[str] | None = None) -> int:
             type_filter=args.type,
             scope=args.scope,
             limit=args.limit,
+            as_of=args.as_of,
+            include_archived=args.include_archived,
         )
         if args.json:
             print(
@@ -254,6 +301,8 @@ def main(argv: list[str] | None = None) -> int:
                     type_filter=args.type,
                     scope=args.scope,
                     limit=args.limit,
+                    as_of=args.as_of,
+                    include_archived=args.include_archived,
                 )
             )
         return 0
@@ -408,6 +457,43 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(info, indent=2, default=str))
         return 0
 
+    if args.command == "drill-down":
+        target_id = args.id or args.flag_id
+        if not target_id:
+            print(json.dumps({"error": "missing_id"}, indent=2))
+            return 1
+        dd = eng.drill_down(target_id, context_turns=args.context_turns)
+        if dd is None:
+            print(json.dumps({"id": target_id, "error": "not_found"}, indent=2))
+            return 1
+        print(json.dumps(dd, indent=2, default=str))
+        return 0
+
+    if args.command == "evolve-skill":
+        evolved = eng.evolve_skill(
+            skill_id_or_name=args.skill,
+            pitfall_note=args.pitfall,
+            updated_steps=args.steps,
+            auto_approve=args.auto_approve,
+            scope=args.scope,
+        )
+        if evolved is None:
+            print(json.dumps({"skill": args.skill, "error": "not_found"}, indent=2))
+            return 1
+        print(
+            json.dumps(
+                {
+                    "id": evolved.id,
+                    "version": evolved.version,
+                    "status": evolved.status,
+                    "supersedes": evolved.supersedes,
+                    "rel_path": evolved.rel_path,
+                },
+                indent=2,
+            )
+        )
+        return 0
+
     if args.command == "session-start":
         bundle = eng.session_start(
             touched_files=args.files,
@@ -429,6 +515,15 @@ def main(argv: list[str] | None = None) -> int:
         repo = Path(args.repo).resolve() if args.repo else None
         recs = eng.import_project_docs(repo_root=repo)
         print(json.dumps({"imported": len(recs), "ids": [r.id for r in recs]}, indent=2))
+        return 0
+
+    if args.command == "import-transcripts":
+        res = eng.import_session_transcripts(
+            source_paths=args.paths or None,
+            max_sessions=args.max_sessions,
+            scope=args.scope,
+        )
+        print(json.dumps(res, indent=2, default=str))
         return 0
 
     if args.command == "eval":

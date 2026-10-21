@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -29,17 +30,30 @@ from agent_memory.models import (
 MergeThresholds = tuple[float, float]
 
 
+def _redaction_module() -> Any:
+    from agent_memory import redaction as redaction_module
+
+    return redaction_module
+
+
 def _redact(text: str) -> str:
-    """Redact secrets, tolerating redaction.py being unavailable at import time."""
     try:
-        from agent_memory.redaction import redact_secrets
+        return str(_redaction_module().redact_secrets(text))
     except Exception:
         return text
-    return redact_secrets(text)
+
+
+def _redact_obj(value: Any) -> Any:
+    if isinstance(value, str):
+        return _redact(value)
+    if isinstance(value, list):
+        return [_redact_obj(item) for item in value]
+    if isinstance(value, dict):
+        return {str(k): _redact_obj(v) for k, v in value.items()}
+    return value
 
 
 def _embeddings_module() -> Any:
-    """Late import of the embeddings helpers (sibling module, concurrency-safe)."""
     from agent_memory import embeddings as embeddings_module
 
     return embeddings_module
@@ -59,18 +73,17 @@ def _turn_text(turn: dict[str, Any]) -> str:
     role = str(turn.get("role", ""))
     content = turn.get("content")
     if isinstance(content, list):
-        parts = []
-        for item in content:
-            if isinstance(item, dict):
-                if isinstance(item.get("text"), str):
-                    parts.append(item["text"])
-                elif isinstance(item.get("content"), str):
-                    parts.append(item["content"])
-                elif item.get("type") == "text" and isinstance(item.get("text"), str):
-                    parts.append(item["text"])
-            elif isinstance(item, str):
-                parts.append(item)
-        content = "\n".join(parts)
+        parts = [
+            item["text"]
+            if isinstance(item, dict) and isinstance(item.get("text"), str)
+            else item["content"]
+            if isinstance(item, dict) and isinstance(item.get("content"), str)
+            else item
+            if isinstance(item, str)
+            else ""
+            for item in content
+        ]
+        content = "\n".join(p for p in parts if p)
     elif not isinstance(content, str):
         content = json.dumps(content, ensure_ascii=False, sort_keys=True)
     text = f"{role}: {content}"
@@ -115,9 +128,10 @@ def append_transcript(
     return path
 
 
-def read_transcript(scope_dir: Path, session_id: str) -> list[dict[str, Any]]:
-    """Read all turns of a session transcript (missing file -> empty list)."""
-    path = Path(scope_dir) / "transcripts" / f"{session_id}.jsonl"
+append_transcript_turn = append_transcript
+
+
+def _read_jsonl_file(path: Path) -> list[dict[str, Any]]:
     if not path.is_file():
         return []
     turns: list[dict[str, Any]] = []
@@ -134,6 +148,92 @@ def read_transcript(scope_dir: Path, session_id: str) -> list[dict[str, Any]]:
                 turns.append(parsed)
     turns.sort(key=lambda t: (t.get("turn") is None, t.get("turn")))
     return turns
+
+
+def read_transcript(scope_dir: Path, session_id: str) -> list[dict[str, Any]]:
+    """Read all turns of a session transcript (missing file -> empty list)."""
+    return _read_jsonl_file(Path(scope_dir) / "transcripts" / f"{session_id}.jsonl")
+
+
+def _parse_anchor_range(anchor: str | None, turn: int, max_turn: int) -> tuple[int, int]:
+    nums = [int(x) for x in re.findall(r"\d+", str(anchor or ""))]
+    if len(nums) >= 2:
+        return min(nums[0], nums[1]), max(nums[0], nums[1])
+    if len(nums) == 1:
+        return nums[0], nums[0]
+    if turn > 0:
+        return turn, turn
+    return 0, max_turn
+
+
+def drill_down_transcript(
+    store: Any, memory_id: str, context_turns: int = 2
+) -> dict[str, Any] | None:
+    """Resolve an L1-L3 memory back to its redacted L0 transcript turns and context window."""
+    record = _get_active(store, memory_id)
+    if record is None:
+        return None
+    scope_dir = Path(store.scope_dir)
+    primary_sid = str(getattr(record.source, "session_id", "") or "manual")
+    primary_turn = int(getattr(record.source, "turn", 0) or 0)
+    primary_path = getattr(record.source, "transcript_path", None)
+    primary_anchor = getattr(record.source, "transcript_anchor", None)
+
+    candidates: list[tuple[str, str | None, str | None]] = [
+        (primary_sid, str(primary_anchor) if primary_anchor else None, primary_path)
+    ]
+    for prov in record.extra_provenance or []:
+        if not isinstance(prov, dict):
+            continue
+        p_sid = prov.get("session_id") or prov.get("merged_session_id")
+        p_anchor = prov.get("transcript_anchor")
+        p_path = prov.get("transcript_path")
+        if p_anchor and not primary_anchor:
+            primary_anchor = str(p_anchor)
+        if p_path and not primary_path:
+            primary_path = str(p_path)
+        if p_sid:
+            candidates.append(
+                (str(p_sid), str(p_anchor) if p_anchor else None, str(p_path) if p_path else None)
+            )
+
+    chosen_sid = primary_sid
+    chosen_anchor: str | None = str(primary_anchor) if primary_anchor else None
+    all_turns: list[dict[str, Any]] = []
+    for sid, cand_anchor, cand_path in candidates:
+        turns = read_transcript(scope_dir, sid)
+        if not turns:
+            turns = _read_jsonl_file(scope_dir / "transcripts" / "archive" / f"{sid}.jsonl")
+        if not turns and (cand_path or primary_path):
+            raw_p = Path(str(cand_path or primary_path))
+            turns = _read_jsonl_file(raw_p if raw_p.is_file() else (scope_dir / raw_p))
+        if turns:
+            chosen_sid = sid
+            chosen_anchor = cand_anchor or chosen_anchor
+            all_turns = turns
+            break
+
+    max_turn = max((int(t.get("turn", idx)) for idx, t in enumerate(all_turns)), default=0)
+    start, end = _parse_anchor_range(chosen_anchor, primary_turn, max_turn)
+    ctx = max(0, int(context_turns))
+    win_start, win_end = max(0, start - ctx), end + ctx
+    matched = [
+        t
+        for t in all_turns
+        if isinstance(t.get("turn"), (int, float)) and win_start <= int(t["turn"]) <= win_end
+    ]
+    if not matched:
+        matched = all_turns[:20]
+    return {
+        "memory_id": record.id,
+        "summary": record.summary,
+        "level": record.level,
+        "session_id": chosen_sid,
+        "transcript_anchor": chosen_anchor,
+        "turn_range": [win_start, win_end],
+        "turns": [_redact_obj(t) for t in matched],
+        "total_session_turns": len(all_turns),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -171,14 +271,9 @@ _EXTRACTION_SCHEMA: dict[str, Any] = {
                 },
             },
         },
-        "open_loops": {
-            "type": "array",
-            "description": "Unfinished tasks / open questions worth carrying into the next session.",
-            "items": {"type": "string"},
-        },
+        "open_loops": {"type": "array", "items": {"type": "string"}},
         "telemetry": {
             "type": "array",
-            "description": "Recall feedback for memories injected into this session.",
             "items": {
                 "type": "object",
                 "required": ["memory_id", "label"],
@@ -375,18 +470,16 @@ def _safe_json(text: str) -> dict[str, Any] | None:
 
 
 _PREFERENCE_RE = re.compile(
-    r"(?:i\s+(?:prefer|always|never|usually|like|hate|want|use)\b|"
-    r"we\s+(?:prefer|always|never|usually|use)\b|"
-    r"(?:please\s+)?(?:always|never)\s+(?:use|run|avoid|prefer)\b)",
+    r"(?:(?:i|we)\s+(?:prefer|always|never|usually|like|hate|want|use)\b|"
+    r"(?:please\s+)?\b(?:always|never|prefer|use)\s+[A-Za-z0-9_`.\-/]{2,})",
     flags=re.IGNORECASE,
 )
 _NEGATED_PREFERENCE_RE = re.compile(
-    r"\b(?:don'?t|do not|never)\s+(?:prefer|use|like|want)\b", flags=re.IGNORECASE
+    r"\b(?:i\s+don'?t\s+know|not\s+sure\s+whether)\b", flags=re.IGNORECASE
 )
 _TODO_RE = re.compile(r"\b(TODO|FIXME|XXX|HACK)\b[:\s(]", flags=re.IGNORECASE)
 _ERROR_RE = re.compile(
-    r"(?:(?:^|\n)\s*(?:error|traceback|exception|failure)[:\s].{0,200})"
-    r"|(?:error:[^\n]{0,200})",
+    r"(?:(?:^|\n|\s)(?:[A-Za-z0-9_]*error|traceback|exception|failure)[:\s][^\n]{3,200})",
     flags=re.IGNORECASE,
 )
 _DECISION_RE = re.compile(
@@ -417,26 +510,33 @@ def _heuristic_atoms(transcript_turns: list[dict[str, Any]]) -> dict[str, Any]:
     """Deterministic fallback: user preferences, resolved errors, decisions, open TODOs."""
     atoms: list[CandidateAtom] = []
     open_loops: list[str] = []
+    turns_list = [t for t in (transcript_turns or []) if isinstance(t, dict)]
 
-    for turn in transcript_turns or []:
-        if not isinstance(turn, dict):
-            continue
+    for idx, turn in enumerate(turns_list):
+        if isinstance(turn.get("atom"), dict):
+            atoms.extend(_coerce_atoms([turn["atom"]]))
+        elif isinstance(turn.get("atoms"), list):
+            atoms.extend(_coerce_atoms(turn["atoms"]))
         role = str(turn.get("role", ""))
         text = _turn_text(turn)
         if not text.strip():
             continue
 
-        if role.lower() in ("user", "human"):
+        is_user = role.lower() in ("user", "human")
+        if is_user or role.lower() == "assistant":
             for sentence in _split_sentences(text):
-                if _PREFERENCE_RE.search(sentence) and not _NEGATED_PREFERENCE_RE.match(sentence):
-                    summary = re.sub(r"\s+", " ", sentence).strip()[:200]
+                clean = re.sub(
+                    r"^(?:user|human|assistant|tool|system):\s*", "", sentence, flags=re.I
+                )
+                if _PREFERENCE_RE.search(clean) and not _NEGATED_PREFERENCE_RE.search(clean):
+                    summary = re.sub(r"\s+", " ", clean if not is_user else sentence).strip()[:200]
                     if not any(a.summary.lower() == summary.lower() for a in atoms):
                         atoms.append(
                             CandidateAtom(
                                 type="semantic",
                                 summary=summary,
-                                body="Extracted from user statement in transcript.",
-                                confidence="user-stated",
+                                body="Extracted from statement in transcript.",
+                                confidence="user-stated" if is_user else "agent-inferred",
                                 entities=_entities_from_text(summary),
                             )
                         )
@@ -458,14 +558,24 @@ def _heuristic_atoms(transcript_turns: list[dict[str, Any]]) -> dict[str, Any]:
                     open_loops.append(proposal)
 
         lowered = text.lower()
-        if "error" in lowered or "traceback" in lowered or "failed" in lowered:
+        next_text = _turn_text(turns_list[idx + 1]) if idx + 1 < len(turns_list) else ""
+        if (
+            "error" in lowered
+            or "traceback" in lowered
+            or "failed" in lowered
+            or "exception" in lowered
+        ):
             for error_match in _ERROR_RE.finditer(text):
                 error_text = re.sub(r"\s+", " ", error_match.group(0)).strip()[:220]
                 if not error_text:
                     continue
-                window = text[max(0, error_match.end()) : error_match.end() + 400]
+                window = (
+                    text[max(0, error_match.end()) : error_match.end() + 400]
+                    + "\n"
+                    + next_text[:400]
+                )
                 resolutions = re.findall(
-                    r"(?:fix(?:ed)?|resolved?|solved?|solution|workaround)[:\s]+([^\n]{5,200})",
+                    r"(?:(?:fix(?:ed)?|resolved?|solved?|solution|workaround|root\s+cause)[:\s]+|->\s*)([^\n]{5,200})",
                     window,
                     flags=re.IGNORECASE,
                 )
@@ -508,6 +618,9 @@ def _heuristic_atoms(transcript_turns: list[dict[str, Any]]) -> dict[str, Any]:
         "telemetry": [],
         "mode": "heuristic",
     }
+
+
+_fallback_extract = _heuristic_atoms
 
 
 def _prompt_from_config(config: ExtractorConfig, transcript_turns: list[dict[str, Any]]) -> str:
@@ -618,7 +731,11 @@ def _thresholds(config: RetrievalConfig | None) -> MergeThresholds:
 
 def _atom_record(atom: CandidateAtom, session_id: str, agent: str = "cli") -> MemoryRecord:
     """Fresh L1 record for an atom, carrying the atom's confidence into its source."""
-    return MemoryRecord(
+    src = MemorySource(agent=agent, session_id=session_id, confidence=atom.confidence)
+    anchor = getattr(atom, "transcript_anchor", None)
+    if anchor and hasattr(src, "transcript_anchor"):
+        src.__dict__["transcript_anchor"] = anchor
+    rec = MemoryRecord(
         id=generate_memory_id(),
         type=atom.type,
         summary=atom.summary,
@@ -627,9 +744,12 @@ def _atom_record(atom: CandidateAtom, session_id: str, agent: str = "cli") -> Me
         status="provisional",
         scope=atom.scope,
         entities=list(dict.fromkeys(atom.entities)),
-        source=MemorySource(agent=agent, session_id=session_id, confidence=atom.confidence),
+        source=src,
         trigger=atom.trigger,
     )
+    if anchor:
+        rec.extra_provenance.append({"session_id": session_id, "transcript_anchor": str(anchor)})
+    return rec
 
 
 def _maybe_embedding(embedding_provider: Any, text: str) -> list[float] | None:
@@ -778,11 +898,14 @@ def _merge_atom_into_record(
     target.version += 1
     target.last_recalled_at = utc_now_iso()
     target.entities = list(dict.fromkeys(list(target.entities) + list(atom.entities)))
-    provenance = {
+    provenance: dict[str, Any] = {
         "merged_session_id": session_id,
         "merged_at": utc_now_iso(),
         "merged_summary": atom.summary,
     }
+    anchor = getattr(atom, "transcript_anchor", None)
+    if anchor:
+        provenance["transcript_anchor"] = str(anchor)
     target.extra_provenance = list(target.extra_provenance) + [provenance]
     combined_body = (target.body or "").strip()
     addition = atom.summary.strip()
@@ -922,23 +1045,118 @@ def _is_foundational(record: MemoryRecord) -> bool:
 _CORE_BULLET_MAX_LINES = 20
 
 
-def _append_core_bullet(store: Any, record: MemoryRecord) -> None:
-    """Append a concise bullet to core.md while keeping it <=20 non-comment lines."""
+def compute_record_heat(record: MemoryRecord, now: datetime | None = None) -> float:
+    """Compute Tencent MemoryOS-style page heat for L3 <-> L2 replacement."""
+    ref_now = now if now is not None else datetime.now(UTC)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=UTC)
+    active_iso = record.last_recalled_at or getattr(record, "updated_at", None) or record.created_at
+    active_dt = _iso_to_datetime(str(active_iso) if active_iso else None)
+    if active_dt is not None and active_dt.tzinfo is None:
+        active_dt = active_dt.replace(tzinfo=UTC)
+    days = max(0.0, (ref_now - active_dt).total_seconds() / 86400.0) if active_dt else 0.0
+    return (
+        2.0 * math.log(1.0 + max(0, int(record.recall_count)))
+        + math.exp(-days / 30.0)
+        - 1.5 * max(0, int(record.ignored_count))
+    )
+
+
+def _match_bullet_record(line: str, active_records: list[MemoryRecord]) -> MemoryRecord | None:
+    phrase = line.strip().lstrip("-").strip().lower()
+    if not phrase:
+        return None
+    best: MemoryRecord | None = None
+    for rec in active_records:
+        rec_sum = rec.summary.strip().lstrip("-").strip().lower()
+        if rec_sum and (rec_sum == phrase or phrase in rec_sum or rec_sum in phrase):
+            if best is None or (rec.level == "L3" and best.level != "L3"):
+                best = rec
+    return best
+
+
+def _append_core_bullet(
+    store: Any, record: MemoryRecord, force_swap: bool = False
+) -> dict[str, Any]:
+    """Append or heat-swap a concise bullet in core.md within the 20-line budget."""
+    empty_res: dict[str, Any] = {
+        "promoted": False,
+        "evicted_bullet": None,
+        "demoted_record_id": None,
+    }
     try:
         current = store.read_core_md()
     except Exception:
-        return
+        return empty_res
     non_comment = _core_content_lines(current)
-    if len(non_comment) >= _CORE_BULLET_MAX_LINES:
-        return
     bullet = f"- {record.summary.strip().strip('-').strip()}".strip()
     if any(line.strip() == bullet for line in non_comment):
-        return
-    new_content = current.rstrip("\n") + f"\n{bullet}\n"
+        return {"promoted": True, "evicted_bullet": None, "demoted_record_id": None}
+    if len(non_comment) < _CORE_BULLET_MAX_LINES:
+        new_content = current.rstrip("\n") + f"\n{bullet}\n"
+        try:
+            store.write_core_md(new_content)
+        except Exception:
+            return empty_res
+        return {"promoted": True, "evicted_bullet": None, "demoted_record_id": None}
+
     try:
-        store.write_core_md(new_content)
+        records = store.list_records(include_archived=False)
+    except TypeError:
+        records = store.list_records()
     except Exception:
-        return
+        records = []
+    active = [
+        r
+        for r in (records or [])
+        if isinstance(r, MemoryRecord)
+        and r.status not in ("archived", "staged")
+        and not r.superseded_by
+        and r.id != record.id
+    ]
+    coldest_line = non_comment[0]
+    coldest_rec: MemoryRecord | None = None
+    coldest_heat = float("inf")
+    for line in non_comment:
+        matched = _match_bullet_record(line, active)
+        line_heat = compute_record_heat(matched) if matched is not None else 0.5
+        if line_heat < coldest_heat:
+            coldest_heat = line_heat
+            coldest_line = line
+            coldest_rec = matched
+
+    candidate_heat = compute_record_heat(record) + (10.0 if force_swap else 0.0)
+    if candidate_heat <= coldest_heat:
+        return empty_res
+
+    replaced = False
+    out_lines: list[str] = []
+    for raw_line in current.splitlines():
+        if not replaced and raw_line.strip() == coldest_line.strip():
+            out_lines.append(bullet)
+            replaced = True
+        else:
+            out_lines.append(raw_line)
+    try:
+        store.write_core_md("\n".join(out_lines).rstrip("\n") + "\n")
+    except Exception:
+        return empty_res
+
+    demoted_id: str | None = None
+    if coldest_rec is not None and coldest_rec.level == "L3":
+        coldest_rec.level = "L2"
+        coldest_rec.status = "verified"
+        coldest_rec.version += 1
+        try:
+            store.upsert_record(coldest_rec)
+            demoted_id = coldest_rec.id
+        except Exception:
+            pass
+    return {
+        "promoted": True,
+        "evicted_bullet": coldest_line.strip(),
+        "demoted_record_id": demoted_id,
+    }
 
 
 def _core_content_lines(content: str) -> list[str]:
@@ -1006,6 +1224,15 @@ def _contradicts(atom: CandidateAtom, record: MemoryRecord) -> bool:
     return atom_negative != record_negative and bool(shared)
 
 
+def _safe_log_event(
+    store: Any, session_id: str, memory_id: str, label: str, reason: str | None
+) -> None:
+    try:
+        store.log_recall_event(session_id, memory_id, label, reason)
+    except Exception:
+        pass
+
+
 def _handle_contradiction(
     store: Any,
     target: MemoryRecord,
@@ -1015,42 +1242,27 @@ def _handle_contradiction(
     agent: str = "cli",
 ) -> tuple[MemoryRecord, str] | None:
     """Contradiction handling for provisional (supersede) vs verified (stage) targets."""
+    if target.status not in ("provisional", "verified"):
+        return None
     new_record = _atom_record(atom, session_id, agent=agent)
     new_record.supersedes = target.id
     new_record.summary = atom.summary
+    new_record.status = "provisional" if target.status == "provisional" else "staged"
+    try:
+        saved = store.upsert_record(
+            new_record, embedding=_maybe_embedding(embedding_provider, new_record.content)
+        )
+    except Exception:
+        return None
     if target.status == "provisional":
-        new_record.status = "provisional"
-        try:
-            saved = store.upsert_record(
-                new_record, embedding=_maybe_embedding(embedding_provider, new_record.content)
-            )
-        except Exception:
-            return None
         try:
             store.archive_record(target.id, superseded_by=saved.id)
         except Exception:
             pass
-        try:
-            store.log_recall_event(session_id, saved.id, "harmful", "contradicts " + target.id)
-        except Exception:
-            pass
+        _safe_log_event(store, session_id, saved.id, "harmful", "contradicts " + target.id)
         return saved, "supersede"
-    if target.status == "verified":
-        new_record.status = "staged"
-        try:
-            saved = store.upsert_record(
-                new_record, embedding=_maybe_embedding(embedding_provider, new_record.content)
-            )
-        except Exception:
-            return None
-        try:
-            store.log_recall_event(
-                session_id, saved.id, "harmful", "contradicts verified " + target.id
-            )
-        except Exception:
-            pass
-        return saved, "stage"
-    return None
+    _safe_log_event(store, session_id, saved.id, "harmful", "contradicts verified " + target.id)
+    return saved, "stage"
 
 
 def _save_open_loops(
@@ -1058,27 +1270,27 @@ def _save_open_loops(
 ) -> SessionWorkingState | None:
     """Persist open loops to working state, plus an episodic summary for the session."""
     loops = [str(loop).strip() for loop in open_loops if str(loop).strip()]
+    if not loops:
+        return None
     state: SessionWorkingState | None = None
-    if loops:
-        try:
-            existing = store.load_working_state(session_id)
-        except Exception:
-            existing = None
-        base = existing if existing is not None else SessionWorkingState(session_id=session_id)
-        base.open_loops = list(dict.fromkeys(list(base.open_loops) + loops))[:10]
-        base.updated_at = utc_now_iso()
-        try:
-            store.save_working_state(base)
-            state = base
-        except Exception:
-            state = None
-
-    if loops:
-        try:
-            existing_episodic = _find_session_summary(store, session_id)
-            body = "\n".join(f"- {loop}" for loop in loops)
-            if existing_episodic is None:
-                record = MemoryRecord(
+    try:
+        existing = store.load_working_state(session_id)
+    except Exception:
+        existing = None
+    base = existing if existing is not None else SessionWorkingState(session_id=session_id)
+    base.open_loops = list(dict.fromkeys(list(base.open_loops) + loops))[:10]
+    base.updated_at = utc_now_iso()
+    try:
+        store.save_working_state(base)
+        state = base
+    except Exception:
+        state = None
+    try:
+        existing_episodic = _find_session_summary(store, session_id)
+        body = "\n".join(f"- {loop}" for loop in loops)
+        if existing_episodic is None:
+            store.upsert_record(
+                MemoryRecord(
                     id=generate_memory_id(),
                     type="episodic",
                     summary=f"Open loops for session {session_id}",
@@ -1088,13 +1300,13 @@ def _save_open_loops(
                     source=MemorySource(agent=agent, session_id=session_id),
                     ttl_policy="30d",
                 )
-                store.upsert_record(record)
-            else:
-                existing_episodic.body = body
-                existing_episodic.version += 1
-                store.upsert_record(existing_episodic)
-        except Exception:
-            pass
+            )
+        else:
+            existing_episodic.body = body
+            existing_episodic.version += 1
+            store.upsert_record(existing_episodic)
+    except Exception:
+        pass
     return state
 
 
@@ -1129,18 +1341,16 @@ def apply_telemetry(
     embedding_provider: Any = None,
     agent: str = "cli",
 ) -> dict[str, Any]:
-    """Apply session-end recall feedback: used / ignored / harmful.
-
-    ``used`` bumps recall_count and stages an L3 promotion candidate once
-    recall_count reaches the configured threshold; ``harmful`` stages the
-    record for review and auto-archives it once it has been flagged twice.
-    """
+    """Apply session-end recall feedback: used / ignored / harmful."""
     used: list[str] = []
     ignored: list[str] = []
     harmful: list[str] = []
     promoted: list[str] = []
     auto_archived: list[str] = []
     errors: list[str] = []
+    threshold = (
+        int(getattr(config, "l3_promotion_recall_threshold", 3)) if config is not None else 3
+    )
 
     for item in telemetry or []:
         if isinstance(item, dict):
@@ -1166,40 +1376,26 @@ def apply_telemetry(
                 record.last_recalled_at = utc_now_iso()
                 record.version += 1
                 store.upsert_record(record)
-                try:
-                    store.log_recall_event(session_id, record.id, "used", item.reason)
-                except Exception:
-                    pass
+                _safe_log_event(store, session_id, record.id, "used", item.reason)
                 used.append(record.id)
-                threshold = (
-                    int(getattr(config, "l3_promotion_recall_threshold", 3))
-                    if config is not None
-                    else 3
-                )
                 if record.recall_count >= threshold:
-                    candidate = _stage_l3_candidate(
+                    cand = _stage_l3_candidate(
                         store, record, session_id, embedding_provider, agent=agent
                     )
-                    if candidate is not None:
-                        promoted.append(candidate.id)
+                    if cand is not None:
+                        promoted.append(cand.id)
             elif item.label == "ignored":
                 record.ignored_count += 1
                 record.version += 1
                 store.upsert_record(record)
-                try:
-                    store.log_recall_event(session_id, record.id, "ignored", item.reason)
-                except Exception:
-                    pass
+                _safe_log_event(store, session_id, record.id, "ignored", item.reason)
                 ignored.append(record.id)
             elif item.label == "harmful":
                 record.status = "staged"
                 record.version += 1
                 store.upsert_record(record)
                 prior_harmful = _harmful_event_count(store, record.id)
-                try:
-                    store.log_recall_event(session_id, record.id, "harmful", item.reason)
-                except Exception:
-                    pass
+                _safe_log_event(store, session_id, record.id, "harmful", item.reason)
                 harmful.append(record.id)
                 if prior_harmful + 1 >= 2:
                     auto_archived.append(record.id)
@@ -1207,7 +1403,7 @@ def apply_telemetry(
                         store.archive_record(record.id)
                     except Exception:
                         pass
-        except Exception as exc:  # keep processing remaining feedback
+        except Exception as exc:
             errors.append(f"error:{item.memory_id}:{type(exc).__name__}")
 
     return {
@@ -1243,10 +1439,7 @@ def dispute_memory(
         "dispute_reason": reason,
     }
     record.extra_provenance = list(record.extra_provenance) + [dispute]
-    try:
-        store.log_recall_event(session_id, memory_id, "harmful", reason)
-    except Exception:
-        pass
+    _safe_log_event(store, session_id, memory_id, "harmful", reason)
     try:
         saved = store.upsert_record(record)
         return saved if isinstance(saved, MemoryRecord) else record
@@ -1299,33 +1492,33 @@ def review_staging(
             "count": len(staged or []),
             "items": [
                 {
-                    "id": record.id,
-                    "type": record.type,
-                    "level": record.level,
-                    "status": record.status,
-                    "summary": record.summary,
-                    "supersedes": record.supersedes,
+                    "id": r.id,
+                    "type": r.type,
+                    "level": r.level,
+                    "status": r.status,
+                    "summary": r.summary,
+                    "supersedes": r.supersedes,
                 }
-                for record in staged or []
+                for r in staged or []
             ],
         }
-
     if not memory_id:
         return {"action": action, "error": "memory_id is required", "ok": False}
-
     record = _get_active(store, memory_id)
     if record is None:
         return {"action": action, "error": f"memory not found: {memory_id}", "ok": False}
     if record.status != "staged":
         return {"action": action, "error": f"memory is not staged: {memory_id}", "ok": False}
-
     if action == "approve":
         record.status = "verified"
         record.version += 1
         saved = store.upsert_record(record)
         should_promote_core = bool(promote_to_core or saved.level == "L3")
-        if should_promote_core:
-            _append_core_bullet(store, saved)
+        swap_info = (
+            _append_core_bullet(store, saved, force_swap=True)
+            if should_promote_core
+            else {"promoted": False, "evicted_bullet": None, "demoted_record_id": None}
+        )
         cleaned = _delete_redundant_core_candidates(store, saved)
         return {
             "action": "approve",
@@ -1333,18 +1526,13 @@ def review_staging(
             "memory_id": saved.id,
             "status": saved.status,
             "promoted_to_core": should_promote_core,
+            "core_evicted": swap_info.get("evicted_bullet"),
+            "core_demoted_id": swap_info.get("demoted_record_id"),
             "cleaned_core_candidates": cleaned,
         }
-
     if action == "reject":
         deleted = bool(store.delete_record(memory_id))
-        return {
-            "action": "reject",
-            "ok": deleted,
-            "memory_id": memory_id,
-            "deleted": deleted,
-        }
-
+        return {"action": "reject", "ok": deleted, "memory_id": memory_id, "deleted": deleted}
     return {"action": action, "error": f"unknown action: {action}", "ok": False}
 
 
@@ -1357,14 +1545,10 @@ def run_gc(store: Any, archive_days: int = 90) -> dict[str, int]:
         records = store.list_records()
     except Exception:
         records = []
-
     cutoff = datetime.now(UTC) - timedelta(days=int(archive_days))
     active = [
-        record
-        for record in records or []
-        if record.status not in ("archived", "staged") and not record.superseded_by
+        r for r in (records or []) if r.status not in ("archived", "staged") and not r.superseded_by
     ]
-
     for record in active:
         if _is_stale(record, cutoff):
             try:
@@ -1372,29 +1556,19 @@ def run_gc(store: Any, archive_days: int = 90) -> dict[str, int]:
                 metrics["archived"] += 1
             except Exception:
                 pass
-
     metrics["merged"] = _merge_near_duplicates(store, active)
-
     try:
         scope_dir = Path(store.scope_dir)
     except Exception:
         scope_dir = None
     if scope_dir is not None:
         metrics["transcripts_rotated"] = _rotate_transcripts(scope_dir, cutoff)
-
-    # GC must not call store.sync(): archive_record() moves files to
-    # memories/archive/, and sync's incremental pass treats the just-moved file as
-    # deleted and purges the archived row. The archive tree is reconciled by an
-    # explicit sync from the retrieval path instead.
-
     return metrics
 
 
 def _is_stale(record: MemoryRecord, cutoff: datetime) -> bool:
     """True for unrecalled episodic or provisional L1 memories older than the cutoff."""
-    if record.level != "L1":
-        return False
-    if record.type != "episodic" and record.status != "provisional":
+    if record.level != "L1" or (record.type != "episodic" and record.status != "provisional"):
         return False
     anchor = _iso_to_datetime(record.last_recalled_at) or _iso_to_datetime(record.created_at)
     return anchor is not None and anchor < cutoff and record.recall_count == 0
@@ -1406,9 +1580,8 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> int:
     merged = 0
     by_type: dict[str, list[MemoryRecord]] = {}
     for record in records:
-        if record.status in ("archived", "staged") or record.superseded_by:
-            continue
-        by_type.setdefault(record.type, []).append(record)
+        if record.status not in ("archived", "staged") and not record.superseded_by:
+            by_type.setdefault(record.type, []).append(record)
     for group in by_type.values():
         for index, record in enumerate(group):
             if record.superseded_by or record.status == "archived":
@@ -1418,10 +1591,7 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> int:
                     continue
                 try:
                     jaccard = embeddings.jaccard_similarity(
-                        record.content,
-                        list(record.entities),
-                        other.content,
-                        list(other.entities),
+                        record.content, list(record.entities), other.content, list(other.entities)
                     )
                 except Exception:
                     continue
@@ -1434,10 +1604,7 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> int:
                     keeper.ignored_count = max(keeper.ignored_count, victim.ignored_count)
                     keeper.version += 1
                     keeper.extra_provenance = list(keeper.extra_provenance) + [
-                        {
-                            "merged_duplicate": victim.id,
-                            "merged_at": utc_now_iso(),
-                        }
+                        {"merged_duplicate": victim.id, "merged_at": utc_now_iso()}
                     ]
                     if (victim.body or "").strip() and victim.summary not in (keeper.body or ""):
                         keeper.body = (
@@ -1453,10 +1620,7 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> int:
 
 
 def _choose_keeper(a: MemoryRecord, b: MemoryRecord) -> tuple[MemoryRecord, MemoryRecord]:
-    """Prefer the more-recalled, more recently recalled record as the merge keeper."""
-    if (b.recall_count, b.version) > (a.recall_count, a.version):
-        return b, a
-    return a, b
+    return (b, a) if (b.recall_count, b.version) > (a.recall_count, a.version) else (a, b)
 
 
 def _rotate_transcripts(scope_dir: Path, cutoff: datetime) -> int:
@@ -1469,24 +1633,17 @@ def _rotate_transcripts(scope_dir: Path, cutoff: datetime) -> int:
     for entry in sorted(transcripts_dir.iterdir()):
         if not entry.is_file() or entry.suffix != ".jsonl":
             continue
-        mtime = datetime.fromtimestamp(entry.stat().st_mtime, tz=UTC)
-        if mtime < cutoff:
+        if datetime.fromtimestamp(entry.stat().st_mtime, tz=UTC) < cutoff:
             archive_dir.mkdir(parents=True, exist_ok=True)
-            target = archive_dir / entry.name
             try:
-                shutil.move(str(entry), str(target))
+                shutil.move(str(entry), str(archive_dir / entry.name))
                 rotated += 1
             except OSError:
                 continue
     return rotated
 
 
-_IMPORTABLE_DOCS = (
-    "README.md",
-    "CONTRIBUTING.md",
-    "AGENTS.md",
-    "CLAUDE.md",
-)
+_IMPORTABLE_DOCS = ("README.md", "CONTRIBUTING.md", "AGENTS.md", "CLAUDE.md")
 
 
 def import_docs(store: Any, repo_root: Path) -> list[MemoryRecord]:
@@ -1495,17 +1652,12 @@ def import_docs(store: Any, repo_root: Path) -> list[MemoryRecord]:
     imported: list[MemoryRecord] = []
     if not root.is_dir():
         return imported
-
-    candidates: list[tuple[str, Path]] = []
-    for name in _IMPORTABLE_DOCS:
-        path = root / name
-        if path.is_file():
-            candidates.append((name, path))
+    candidates: list[tuple[str, Path]] = [
+        (name, root / name) for name in _IMPORTABLE_DOCS if (root / name).is_file()
+    ]
     adr_dir = root / "docs" / "adr"
     if adr_dir.is_dir():
-        for path in sorted(adr_dir.glob("*.md")):
-            candidates.append((f"docs/adr/{path.name}", path))
-
+        candidates.extend((f"docs/adr/{p.name}", p) for p in sorted(adr_dir.glob("*.md")))
     for rel, path in candidates:
         try:
             raw = path.read_text(encoding="utf-8", errors="replace")
@@ -1513,8 +1665,7 @@ def import_docs(store: Any, repo_root: Path) -> list[MemoryRecord]:
             continue
         if not raw.strip():
             continue
-        text = _strip_frontmatter(raw)
-        title, summary, body = _summarize_doc(text, rel)
+        title, summary, body = _summarize_doc(_strip_frontmatter(raw), rel)
         if not summary:
             continue
         record = MemoryRecord(
@@ -1528,14 +1679,14 @@ def import_docs(store: Any, repo_root: Path) -> list[MemoryRecord]:
             entities=[f"path:{rel}"] + _entities_from_text(title + "\n" + body)[:8],
             source=MemorySource(agent="cli", session_id="import"),
             ttl_policy="permanent",
+            extra_provenance=[
+                {
+                    "imported_from": str(path),
+                    "imported_at": utc_now_iso(),
+                    "sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+                }
+            ],
         )
-        record.extra_provenance = [
-            {
-                "imported_from": str(path),
-                "imported_at": utc_now_iso(),
-                "sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
-            }
-        ]
         try:
             imported.append(store.upsert_record(record))
         except Exception:
@@ -1554,21 +1705,139 @@ def _strip_frontmatter(text: str) -> str:
 
 def _summarize_doc(text: str, rel: str) -> tuple[str, str, str]:
     lines = [line for line in text.splitlines() if line.strip()]
-    title = next(
-        (line.lstrip("#").strip() for line in lines if line.strip().startswith("#")),
-        "",
-    )
+    title = next((ln.lstrip("#").strip() for ln in lines if ln.strip().startswith("#")), "")
     if not title:
         title = Path(rel).stem.replace("_", " ").replace("-", " ").strip() or rel
     summary = f"Project doc ({rel}): {title}".strip()
-    first_heading_index = next(
-        (index for index, line in enumerate(lines) if line.strip().startswith("#")),
-        0,
-    )
-    body_lines = [
-        line for line in lines[first_heading_index + 1 :] if not line.strip().startswith("<!--")
-    ]
-    body = "\n".join(body_lines).strip()
-    if not body:
-        body = title
-    return title, summary[:220], body[:2000]
+    h_idx = next((idx for idx, ln in enumerate(lines) if ln.strip().startswith("#")), 0)
+    body = "\n".join(ln for ln in lines[h_idx + 1 :] if not ln.strip().startswith("<!--")).strip()
+    return title, summary[:220], (body or title)[:2000]
+
+
+def _extract_block_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts: list[str] = []
+        for blk in content:
+            if isinstance(blk, str):
+                parts.append(blk)
+            elif isinstance(blk, dict):
+                btype = blk.get("type", "")
+                if btype in ("text", "input_text", "output_text") or "text" in blk:
+                    parts.append(str(blk.get("text", "")))
+                elif btype == "tool_use":
+                    parts.append(
+                        f"tool_use:{blk.get('name', '')} {json.dumps(blk.get('input', {}))}"
+                    )
+                elif btype == "tool_result":
+                    parts.append(f"tool_result:{_extract_block_text(blk.get('content', ''))}")
+        return "\n".join(p for p in parts if p)
+    return str(content or "")
+
+
+def _normalize_transcript_line(entry: dict[str, Any], next_turn: int) -> list[dict[str, Any]]:
+    tags: dict[str, Any] = {k: entry[k] for k in ("atom", "atoms") if k in entry}
+    msg = entry.get("message") if isinstance(entry.get("message"), dict) else None
+    if msg is not None:
+        role = str(msg.get("role") or entry.get("type") or "user")
+        text = _extract_block_text(msg.get("content", ""))
+        return (
+            [{"turn": int(entry.get("turn", next_turn)), "role": role, "content": text, **tags}]
+            if text
+            else []
+        )
+    if "tool" in entry and ("command" in entry or "output" in entry):
+        text = f"tool:{entry.get('tool', '')} cmd:{entry.get('command', '')} exit:{entry.get('exit_code', '')} {entry.get('output', '')}".strip()
+        return [
+            {"turn": int(entry.get("turn", next_turn)), "role": "tool", "content": text, **tags}
+        ]
+    if "role" in entry or "content" in entry:
+        return [
+            {
+                "turn": int(entry.get("turn", next_turn)),
+                "role": str(entry.get("role") or entry.get("type") or "user"),
+                "content": _extract_block_text(entry.get("content", "")),
+                **tags,
+            }
+        ]
+    out: list[dict[str, Any]] = []
+    for role_key in ("user", "assistant", "tool"):
+        if role_key in entry and entry[role_key]:
+            out.append(
+                {
+                    "turn": int(entry.get("turn", next_turn + len(out))),
+                    "role": role_key,
+                    "content": _extract_block_text(entry[role_key]),
+                    **tags,
+                }
+            )
+    return out
+
+
+def import_transcripts(
+    store: Any,
+    source_paths: Sequence[Path | str] | None = None,
+    max_sessions: int = 20,
+    embedding_provider: Any = None,
+    agent: str = "transcript-import",
+) -> dict[str, Any]:
+    """Cold-start importer: ingest past JSONL session transcripts into L0 -> L1/L2 memory."""
+    scope_dir = Path(store.scope_dir)
+    l0_dir = (scope_dir / "transcripts").resolve()
+    files: list[Path] = []
+    for raw in list(source_paths) if source_paths else [l0_dir]:
+        p = Path(raw)
+        if p.is_file() and p.suffix == ".jsonl":
+            files.append(p)
+        elif p.is_dir():
+            files.extend(f for f in p.rglob("*.jsonl") if f.is_file())
+    seen: set[Path] = set()
+    unique: list[Path] = []
+    for f in sorted(files, key=lambda x: x.stat().st_mtime if x.exists() else 0.0, reverse=True):
+        if f.resolve() not in seen:
+            seen.add(f.resolve())
+            unique.append(f)
+
+    scanned = total_created = total_merged = total_staged = 0
+    imported_ids: list[str] = []
+    for fpath in unique[: max(1, int(max_sessions))]:
+        scanned += 1
+        turns: list[dict[str, Any]] = []
+        for entry in _read_jsonl_file(fpath):
+            turns.extend(_normalize_transcript_line(entry, len(turns) + 1))
+        if not turns:
+            continue
+        in_l0 = fpath.resolve().parent == l0_dir
+        sid = fpath.stem if in_l0 else f"import_{fpath.stem}"
+        if not in_l0:
+            for idx, t in enumerate(turns, start=1):
+                append_transcript_turn(
+                    scope_dir,
+                    sid,
+                    int(t.get("turn", idx)),
+                    role=str(t.get("role", "user")),
+                    content=str(t.get("content", "")),
+                )
+        extracted = extract_atoms_fallback(turns)
+        ingested = ingest_extracted_atoms(
+            store,
+            session_id=sid,
+            atoms=extracted.get("atoms", []),
+            open_loops=extracted.get("open_loops", []),
+            embedding_provider=embedding_provider,
+            agent=agent,
+        )
+        total_created += len(ingested.get("created", []))
+        total_merged += len(ingested.get("merged", []))
+        total_staged += len(ingested.get("staged", []))
+        imported_ids.append(sid)
+
+    return {
+        "sessions_scanned": scanned,
+        "sessions_imported": len(imported_ids),
+        "created": total_created,
+        "merged": total_merged,
+        "staged": total_staged,
+        "session_ids": imported_ids,
+    }

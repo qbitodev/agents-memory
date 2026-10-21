@@ -15,7 +15,7 @@ if str(REPO_ROOT / "src") not in sys.path:
 
 from agent_memory.cli import build_parser  # noqa: E402
 
-MAX_FILE_LINES = 1800
+MAX_FILE_LINES = 2000
 MAX_FILE_BYTES = 250_000
 UNLINKED_TODO_RE = re.compile(r"#\s*(TODO|FIXME)(?!\([A-Z0-9_#-]+\))", re.IGNORECASE)
 

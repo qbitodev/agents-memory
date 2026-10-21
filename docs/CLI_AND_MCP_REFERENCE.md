@@ -10,12 +10,15 @@
 | `memory add` | usage: memory add [-h] [--type {semantic,episodic,procedural}] |
 | `memory consolidate` | usage: memory consolidate [-h] [--session-id SESSION_ID] [--agent AGENT] |
 | `memory dispute` | usage: memory dispute [-h] [--id FLAG_ID] [--reason FLAG_REASON] [id] [reason] |
+| `memory drill-down` | usage: memory drill-down [-h] [--id FLAG_ID] [--context-turns CONTEXT_TURNS] |
 | `memory eval` | usage: memory eval [-h] [--fixtures FIXTURES] |
+| `memory evolve-skill` | usage: memory evolve-skill [-h] [--pitfall PITFALL] [--steps STEPS] |
 | `memory explain` | usage: memory explain [-h] [--id FLAG_ID] [id] |
 | `memory forget` | usage: memory forget [-h] [--id FLAG_ID] [id] |
 | `memory gc` | usage: memory gc [-h] [--days DAYS] |
 | `memory hook` | usage: memory hook [-h] [--payload-json PAYLOAD_JSON] |
 | `memory import-docs` | usage: memory import-docs [-h] [--repo REPO] |
+| `memory import-transcripts` | usage: memory import-transcripts [-h] [--max-sessions MAX_SESSIONS] |
 | `memory recall` | usage: memory recall [-h] [--limit LIMIT] entity |
 | `memory review` | usage: memory review [-h] [--action {list,approve,reject}] [--id FLAG_ID] |
 | `memory search` | usage: memory search [-h] [--type {semantic,episodic,procedural}] |
@@ -31,6 +34,6 @@
 | `memory_consolidate` | Dual-mode L1 session consolidation. Call with no atoms to receive the extraction schema/prompt, or pass extracted atoms + telemetry to ingest them. |
 | `memory_dispute` | Challenge an inaccurate or harmful memory -> demotes it immediately to staging for human review. |
 | `memory_forget` | Delete a memory record by ID from both the markdown store and SQLite index. |
-| `memory_recall` | Retrieve all active memories and 1-hop related entities for an entity (e.g. path:src/auth.py, topic:auth). |
+| `memory_recall` | Retrieve all active memories and 1-hop related entities for an entity (e.g. path:src/auth.py, topic:auth), or drill down into L0 transcript turns when drill_down_id is provided. |
 | `memory_review` | List, approve, or reject pending candidate memories in staging/. |
 | `memory_search` | Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). |

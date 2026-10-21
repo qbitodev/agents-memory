@@ -113,6 +113,9 @@ The CLI has exactly 16 subcommands:
 | 14 | `memory eval` | Run the retrieval benchmark suite |
 | 15 | `memory adapter-config <agent>` | Generate MCP and hook config for an agent |
 | 16 | `memory hook <event>` | Handle an adapter lifecycle hook event |
+| 17 | `memory drill-down <id>` | Drill down from an L1/L2 memory into raw L0 transcript turns |
+| 18 | `memory evolve-skill <skill>` | Stage or apply a self-healing v+1 skill patch with pitfalls |
+| 19 | `memory import-transcripts [paths ...]` | Cold-start import historical coding-agent JSONL session transcripts |
 
 ### `memory search <query>`
 
@@ -121,10 +124,11 @@ Hybrid retrieval across project and global memories.
 ```bash
 memory search "how do we run database migrations?"
 memory search "auth" --type semantic --scope project --limit 5
+memory search "auth" --as-of 2026-03-01 --include-archived
 memory --json search "auth" --limit 5   # --json is a global flag: place it before the subcommand
 ```
 
-Options: `--type {semantic,episodic,procedural}`, `--scope {project,global,all}` (default `all`), `--limit N` (default 8).
+Options: `--type {semantic,episodic,procedural}`, `--scope {project,global,all}` (default `all`), `--limit N` (default 8), `--as-of <ISO-date>`, `--include-archived`.
 
 ### `memory recall <entity>`
 
@@ -254,6 +258,37 @@ memory import-docs --repo /path/to/repo
 ```
 
 Options: `--repo <path>`.
+
+### `memory drill-down <id>`
+
+Hydrate raw `L0` transcript turns from an `L1`/`L2` memory's `session_id` and `transcript_anchor` with automatic secret redaction.
+
+```bash
+memory drill-down mem_01J8Z... --context-turns 2
+```
+
+Options: `--context-turns N` (default 2).
+
+### `memory evolve-skill <skill>`
+
+Stage or apply a self-healing `v+1` procedural skill patch (`SKILL.md`) with pitfalls and updated steps.
+
+```bash
+memory evolve-skill pytest-runner --pitfall "Activate .venv/bin/pytest when PYTHONPATH is unset"
+memory evolve-skill pytest-runner --steps "1. Run .venv/bin/pytest -q" --auto-approve
+```
+
+Options: `--pitfall <note>`, `--steps <markdown>`, `--auto-approve`, `--scope {project,global}`.
+
+### `memory import-transcripts [paths ...]`
+
+Cold-start importer for historical coding-agent JSONL session transcripts (Claude Code, Factory Droid, Codex, or native L0 JSONL logs).
+
+```bash
+memory import-transcripts ~/.claude/projects ~/.factory/sessions --max-sessions 20
+```
+
+Options: `--max-sessions N` (default 20), `--scope {project,global}`.
 
 ### `memory eval`
 

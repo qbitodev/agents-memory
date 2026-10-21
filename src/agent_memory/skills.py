@@ -28,14 +28,27 @@ from .models import (
     generate_memory_id,
     utc_now_iso,
 )
+from .redaction import redact_secrets
 
 if TYPE_CHECKING:
     from .store import ScopeStore
+
+__all__ = [
+    "auto_evolve_skills_from_turns",
+    "create_skill",
+    "evolve_skill",
+    "match_skills",
+    "record_skill_outcome",
+]
 
 FINGERPRINT_KEYS = ("tool", "error_class", "os", "path_glob")
 EMA_ALPHA = 0.3
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
+_FAILURE_TEXT_RE = re.compile(
+    r"\b(?:error|exception|traceback|failed|failure|fatal|command not found|permission denied|errno)\b",
+    flags=re.IGNORECASE,
+)
 _STOPWORDS = frozenset(
     {
         "the",
@@ -251,6 +264,7 @@ def create_skill(
     skill_md = Path(store.scope_dir) / rel_path
     _write_atomic(skill_md, _render_skill_md(record, name))
     record.rel_path = rel_path
+    store._replace_file_index_row(record, skill_md)
     if check_script:
         check_sh = skill_md.parent / "check.sh"
         _write_atomic(check_sh, str(check_script))
@@ -338,6 +352,8 @@ def match_skills(
         for record in store.list_records(type="procedural"):
             if record.id in seen or record.superseded_by is not None:
                 continue
+            if record.status == "staged" and record.supersedes is not None:
+                continue
             seen.add(record.id)
             fp = _fingerprint_match(record.trigger or {}, context)
             if fp:
@@ -363,9 +379,21 @@ def _resolve_skill(store: ScopeStore, skill_id_or_name: str) -> MemoryRecord | N
         return None
     record = store.get_record(key)
     if record is not None and record.type == "procedural":
+        if record.status == "archived" and record.superseded_by:
+            successor = store.get_record(record.superseded_by)
+            if successor is not None and successor.type == "procedural":
+                return successor
         return record
     slug = _slugify(key)
-    for candidate in store.list_records(type="procedural"):
+    candidates = sorted(
+        store.list_records(type="procedural"),
+        key=lambda r: (
+            r.status == "staged" and r.supersedes is not None,
+            r.superseded_by is not None,
+            -int(r.version or 1),
+        ),
+    )
+    for candidate in candidates:
         if candidate.id == key:
             return candidate
         if _slugify(candidate.summary) == slug:
@@ -392,10 +420,12 @@ def _skill_slug(record: MemoryRecord) -> str:
 def _skill_md_candidates(store: ScopeStore, record: MemoryRecord) -> list[Path]:
     """All on-disk SKILL.md paths that may hold this skill (existing files only)."""
     scope_dir = Path(store.scope_dir)
+    if record.rel_path:
+        explicit = scope_dir / record.rel_path
+        if explicit.is_file() and explicit.name == "SKILL.md":
+            return [explicit]
     slug = _skill_slug(record)
     rels = [_skill_rel_path(slug, staged=False), _skill_rel_path(slug, staged=True)]
-    if record.rel_path:
-        rels.insert(0, record.rel_path)
     paths: list[Path] = []
     for rel in rels:
         path = scope_dir / rel
@@ -408,16 +438,198 @@ def _skill_md_candidates(store: ScopeStore, record: MemoryRecord) -> list[Path]:
     return paths
 
 
+def _build_evolved_body(
+    parent_body: str,
+    pitfall_note: str | None = None,
+    updated_steps: str | None = None,
+) -> tuple[str, str]:
+    raw_steps = (
+        updated_steps.strip()
+        if (updated_steps and updated_steps.strip())
+        else (parent_body or "").strip()
+    )
+    evolved_body = redact_secrets(raw_steps)
+    clean_pitfall = (
+        redact_secrets(pitfall_note.strip()) if (pitfall_note and pitfall_note.strip()) else ""
+    )
+    if clean_pitfall and clean_pitfall not in evolved_body:
+        if "## Pitfalls & Edge Cases" in evolved_body:
+            evolved_body = f"{evolved_body.rstrip()}\n- {clean_pitfall}"
+        elif evolved_body:
+            evolved_body = f"{evolved_body}\n\n## Pitfalls & Edge Cases\n- {clean_pitfall}"
+        else:
+            evolved_body = f"## Pitfalls & Edge Cases\n- {clean_pitfall}"
+    return evolved_body, clean_pitfall
+
+
+def evolve_skill(
+    store: ScopeStore,
+    skill_id_or_name: str,
+    pitfall_note: str | None = None,
+    updated_steps: str | None = None,
+    trigger_updates: dict[str, Any] | None = None,
+    session_id: str = "skill-evolve",
+    agent: str = "agent-memory",
+    auto_approve: bool = False,
+) -> MemoryRecord | None:
+    """Create a versioned self-healing patch (`v+1`) for an existing procedural skill.
+
+    By default (`auto_approve=False`), the evolved skill is staged under
+    `memories/staging/skills/<slug>-v<new_version>/SKILL.md` with
+    `status="staged"` and `supersedes=parent.id`. When `auto_approve=True`,
+    the parent record is archived (`superseded_by=evolved.id`) and the new
+    version is promoted directly to `memories/skills/<slug>/SKILL.md` with
+    `status="verified"`.
+    """
+    parent = _resolve_skill(store, skill_id_or_name)
+    if parent is None:
+        return None
+
+    evolved_body, clean_pitfall = _build_evolved_body(
+        parent.body, pitfall_note=pitfall_note, updated_steps=updated_steps
+    )
+    merged_trigger: dict[str, Any] = {**(parent.trigger or {}), **(trigger_updates or {})}
+    new_version = int(parent.version or 1) + 1
+    base_slug = _skill_slug(parent)
+    entities = list(dict.fromkeys([*(parent.entities or []), f"skill:{base_slug}"]))
+    provenance_entry: dict[str, Any] = {
+        "evolved_from": parent.id,
+        "parent_version": parent.version,
+        "pitfall_note": clean_pitfall,
+        "evolved_at": utc_now_iso(),
+    }
+    extra_provenance = [*(parent.extra_provenance or []), provenance_entry]
+    scope_dir = Path(store.scope_dir)
+
+    if auto_approve:
+        evolved = MemoryRecord(
+            id=generate_memory_id(),
+            type="procedural",
+            summary=parent.summary,
+            body=evolved_body,
+            level=parent.level,
+            status="verified",
+            scope=_store_scope(store),  # type: ignore[arg-type]
+            entities=entities,
+            source=MemorySource(
+                agent=agent,
+                session_id=session_id,
+                turn=0,
+                confidence="verified",
+            ),
+            supersedes=parent.id,
+            version=new_version,
+            trigger=merged_trigger,
+            success_rate=parent.success_rate if parent.success_rate is not None else 1.0,
+            extra_provenance=extra_provenance,
+        )
+        store.archive_record(parent.id, superseded_by=evolved.id)
+        evolved = store.upsert_record(evolved)
+        rel_path = _skill_rel_path(base_slug, staged=False)
+        skill_md = scope_dir / rel_path
+        _write_atomic(skill_md, _render_skill_md(evolved, parent.summary))
+        evolved.rel_path = rel_path
+        store._replace_db_row(evolved)
+        store._replace_fts_row(evolved)
+        store._replace_file_index_row(evolved, skill_md)
+        return evolved
+
+    default_rel = _skill_rel_path(base_slug, staged=True)
+    default_abs = scope_dir / default_rel
+    prior_default_text: str | None = None
+    if default_abs.is_file():
+        try:
+            prior_default_text = default_abs.read_text(encoding="utf-8")
+        except OSError:
+            prior_default_text = None
+    prior_owner_id: str | None = None
+    owner_row = store.conn.execute(
+        "SELECT memory_id FROM file_index WHERE rel_path = ?", (default_rel,)
+    ).fetchone()
+    if owner_row is not None:
+        prior_owner_id = str(owner_row[0])
+
+    versioned_slug = f"{base_slug}-v{new_version}"
+    rel_path = _skill_rel_path(versioned_slug, staged=True)
+    existing_staged_row = store.conn.execute(
+        "SELECT id FROM memories WHERE rel_path = ? AND status = 'staged'",
+        (rel_path,),
+    ).fetchone()
+    if existing_staged_row is not None:
+        prior_staged = store.get_record(str(existing_staged_row[0]))
+        if prior_staged is not None:
+            evolved_body, _ = _build_evolved_body(
+                prior_staged.body, pitfall_note=pitfall_note, updated_steps=updated_steps
+            )
+            merged_trigger = {
+                **(prior_staged.trigger or {}),
+                **merged_trigger,
+                **(trigger_updates or {}),
+            }
+            extra_provenance = [*(prior_staged.extra_provenance or []), provenance_entry]
+            store.delete_record(prior_staged.id)
+
+    evolved = MemoryRecord(
+        id=generate_memory_id(),
+        type="procedural",
+        summary=parent.summary,
+        body=evolved_body,
+        level=parent.level,
+        status="staged",
+        scope=_store_scope(store),  # type: ignore[arg-type]
+        entities=entities,
+        source=MemorySource(
+            agent=agent,
+            session_id=session_id,
+            turn=0,
+            confidence="agent-inferred",
+        ),
+        supersedes=parent.id,
+        version=new_version,
+        trigger=merged_trigger,
+        success_rate=parent.success_rate if parent.success_rate is not None else 1.0,
+        extra_provenance=extra_provenance,
+    )
+    evolved = store.upsert_record(evolved)
+    skill_md = scope_dir / rel_path
+    _write_atomic(skill_md, _render_skill_md(evolved, parent.summary))
+    evolved.rel_path = rel_path
+    store._replace_db_row(evolved)
+    store._replace_fts_row(evolved)
+    store._replace_file_index_row(evolved, skill_md)
+
+    if default_rel != rel_path:
+        if prior_default_text is not None:
+            _write_atomic(default_abs, prior_default_text)
+            if prior_owner_id and prior_owner_id != evolved.id:
+                owner_rec = store.get_record(prior_owner_id)
+                if owner_rec is not None:
+                    store._replace_file_index_row(owner_rec, default_abs)
+        elif default_abs.is_file():
+            try:
+                default_abs.unlink()
+            except OSError:
+                pass
+    return evolved
+
+
 def record_skill_outcome(
     store: ScopeStore,
     skill_id_or_name: str,
     succeeded: bool,
+    pitfall_note: str | None = None,
+    updated_steps: str | None = None,
+    session_id: str = "skill-outcome",
 ) -> MemoryRecord | None:
-    """Record the outcome of applying a skill.
+    """Record the outcome of applying a skill and optionally stage a self-healing patch.
 
     ``success_rate`` is updated with an exponential moving average
     (``EMA_ALPHA``) and ``recall_count`` is bumped; every on-disk SKILL.md for
     the skill is rewritten so the frontmatter success rate stays in sync.
+    When ``(not succeeded and pitfall_note)`` or ``updated_steps`` is provided,
+    automatically calls :func:`evolve_skill` to stage a ``v+1`` skill patch and
+    records ``{"staged_patch_id": patch.id, "patch_version": patch.version}``
+    in ``record.extra_provenance``.
     Returns the updated record, or None when the skill is unknown.
     """
     record = _resolve_skill(store, skill_id_or_name)
@@ -429,6 +641,270 @@ def record_skill_outcome(
     record.recall_count += 1
     record.last_recalled_at = utc_now_iso()
     record = store.upsert_record(record)
+
+    has_pitfall = bool(pitfall_note and pitfall_note.strip())
+    has_steps = bool(updated_steps and updated_steps.strip())
+    if (not succeeded and has_pitfall) or has_steps:
+        patch = evolve_skill(
+            store,
+            record.id,
+            pitfall_note=pitfall_note,
+            updated_steps=updated_steps,
+            session_id=session_id,
+        )
+        if patch is not None:
+            record.extra_provenance = [
+                *(record.extra_provenance or []),
+                {"staged_patch_id": patch.id, "patch_version": patch.version},
+            ]
+            record = store.upsert_record(record)
+
     for skill_md in _skill_md_candidates(store, record):
         _write_atomic(skill_md, _render_skill_md(record, record.summary))
+        if record.rel_path and skill_md == Path(store.scope_dir) / record.rel_path:
+            store._replace_file_index_row(record, skill_md)
     return record
+
+
+def _turn_exit_code(turn: dict[str, Any]) -> int | None:
+    for key in ("exit_code", "returncode", "status_code"):
+        val = turn.get(key)
+        if isinstance(val, bool):
+            continue
+        if isinstance(val, int):
+            return val
+        if isinstance(val, str) and val.strip().lstrip("-").isdigit():
+            return int(val.strip())
+    for call in turn.get("tool_calls") or []:
+        if not isinstance(call, dict):
+            continue
+        for key in ("exit_code", "returncode", "status_code"):
+            val = call.get(key)
+            if isinstance(val, bool):
+                continue
+            if isinstance(val, int):
+                return val
+            if isinstance(val, str) and val.strip().lstrip("-").isdigit():
+                return int(val.strip())
+    return None
+
+
+def _turn_strings(turn: dict[str, Any]) -> list[str]:
+    parts: list[str] = []
+    for key in (
+        "command",
+        "cmd",
+        "content",
+        "text",
+        "observation",
+        "output",
+        "error",
+        "error_class",
+    ):
+        val = turn.get(key)
+        if isinstance(val, str) and val.strip():
+            parts.append(val.strip())
+        elif isinstance(val, list):
+            for item in val:
+                if isinstance(item, str) and item.strip():
+                    parts.append(item.strip())
+                elif isinstance(item, dict):
+                    for subkey in ("text", "content", "command", "output", "observation", "error"):
+                        subval = item.get(subkey)
+                        if isinstance(subval, str) and subval.strip():
+                            parts.append(subval.strip())
+    for call in turn.get("tool_calls") or []:
+        if not isinstance(call, dict):
+            continue
+        for key in (
+            "tool",
+            "name",
+            "command",
+            "cmd",
+            "observation",
+            "output",
+            "result",
+            "content",
+            "error",
+            "error_class",
+        ):
+            val = call.get(key)
+            if isinstance(val, str) and val.strip():
+                parts.append(val.strip())
+    return parts
+
+
+def _turn_context(turn: dict[str, Any]) -> dict[str, Any]:
+    raw_ctx = turn.get("context")
+    ctx: dict[str, Any] = dict(raw_ctx) if isinstance(raw_ctx, dict) else {}
+    for key in ("tool", "error_class", "error", "os", "path", "file", "path_glob"):
+        val = turn.get(key)
+        if isinstance(val, str) and val.strip() and key not in ctx:
+            ctx[key] = val.strip()
+    for call in turn.get("tool_calls") or []:
+        if not isinstance(call, dict):
+            continue
+        tool_name = call.get("tool") or call.get("name")
+        if isinstance(tool_name, str) and tool_name.strip() and "tool" not in ctx:
+            ctx["tool"] = tool_name.strip()
+        for key in ("error_class", "error", "os", "path", "file", "path_glob"):
+            val = call.get(key)
+            if isinstance(val, str) and val.strip() and key not in ctx:
+                ctx[key] = val.strip()
+    joined = " ".join(_turn_strings(turn))
+    if joined and "error" not in ctx:
+        ctx["error"] = joined
+    return ctx
+
+
+def _is_failed_turn(turn: dict[str, Any]) -> bool:
+    for key in ("succeeded", "success", "ok"):
+        if turn.get(key) is False:
+            return True
+        if turn.get(key) is True:
+            return False
+    for call in turn.get("tool_calls") or []:
+        if isinstance(call, dict):
+            for key in ("succeeded", "success", "ok"):
+                if call.get(key) is False:
+                    return True
+    exit_code = _turn_exit_code(turn)
+    if exit_code is not None:
+        return exit_code != 0
+    for key in ("error", "error_class"):
+        val = turn.get(key)
+        if isinstance(val, str) and val.strip():
+            return True
+    for call in turn.get("tool_calls") or []:
+        if isinstance(call, dict):
+            for key in ("error", "error_class"):
+                val = call.get(key)
+                if isinstance(val, str) and val.strip():
+                    return True
+    joined = "\n".join(_turn_strings(turn))
+    return bool(_FAILURE_TEXT_RE.search(joined))
+
+
+def _is_explicit_success_turn(turn: dict[str, Any]) -> bool:
+    for key in ("succeeded", "success", "ok"):
+        if turn.get(key) is True:
+            return True
+    for call in turn.get("tool_calls") or []:
+        if isinstance(call, dict):
+            for key in ("succeeded", "success", "ok"):
+                if call.get(key) is True:
+                    return True
+    exit_code = _turn_exit_code(turn)
+    return exit_code == 0
+
+
+def _extract_recovery_note(recovery_turns: list[dict[str, Any]]) -> str:
+    commands: list[str] = []
+    observations: list[str] = []
+    for turn in recovery_turns:
+        for key in ("command", "cmd"):
+            val = turn.get(key)
+            if isinstance(val, str) and val.strip() and val.strip() not in commands:
+                commands.append(val.strip())
+        for call in turn.get("tool_calls") or []:
+            if isinstance(call, dict):
+                for key in ("command", "cmd"):
+                    val = call.get(key)
+                    if isinstance(val, str) and val.strip() and val.strip() not in commands:
+                        commands.append(val.strip())
+        for key in ("observation", "output", "content", "text"):
+            val = turn.get(key)
+            if isinstance(val, str) and val.strip() and val.strip() not in observations:
+                observations.append(val.strip())
+        for call in turn.get("tool_calls") or []:
+            if isinstance(call, dict):
+                for key in ("observation", "output", "result", "content"):
+                    val = call.get(key)
+                    if isinstance(val, str) and val.strip() and val.strip() not in observations:
+                        observations.append(val.strip())
+    cmd_part = "; ".join(commands)
+    obs_part = "; ".join(obs for obs in observations if obs not in commands)
+    if cmd_part and obs_part:
+        return f"{cmd_part}: {obs_part}"
+    return cmd_part or obs_part
+
+
+def auto_evolve_skills_from_turns(
+    store: ScopeStore,
+    turns: list[dict[str, Any]],
+    session_id: str = "default",
+) -> list[MemoryRecord]:
+    """Scan session transcript ``turns`` for failure -> retry -> success sequences and stage skill patches.
+
+    When an existing procedural skill in ``store`` matches a failed turn
+    (``exit_code != 0`` or error text) followed by a recovery turn in the same
+    session, calls :func:`evolve_skill` with the recovery turn's
+    command/observation as ``pitfall_note``, staging a ``v+1`` skill patch.
+    Returns the list of newly staged patch :class:`MemoryRecord` objects.
+    """
+    staged_patches: list[MemoryRecord] = []
+    evolved_skill_ids: set[str] = set()
+    clean_turns = [t for t in (turns or []) if isinstance(t, dict)]
+    n = len(clean_turns)
+    i = 0
+
+    while i < n:
+        fail_turn = clean_turns[i]
+        if not _is_failed_turn(fail_turn):
+            i += 1
+            continue
+
+        recovery_turns: list[dict[str, Any]] = []
+        next_index = i + 1
+        for j in range(i + 1, min(n, i + 4)):
+            cand = clean_turns[j]
+            if _is_failed_turn(cand):
+                continue
+            recovery_turns.append(cand)
+            next_index = j + 1
+            if _is_explicit_success_turn(cand):
+                break
+            if j + 1 < min(n, i + 4) and not _is_failed_turn(clean_turns[j + 1]):
+                if _is_explicit_success_turn(clean_turns[j + 1]):
+                    recovery_turns.append(clean_turns[j + 1])
+                    next_index = j + 2
+            break
+
+        if not recovery_turns:
+            i += 1
+            continue
+
+        pitfall_note = _extract_recovery_note(recovery_turns)
+        if not pitfall_note:
+            i = next_index
+            continue
+
+        fail_query = " ".join(_turn_strings(fail_turn))
+        fail_ctx = _turn_context(fail_turn)
+        matched = match_skills(fail_query, [store], context=fail_ctx, limit=1)
+        if not matched:
+            rec_query = " ".join(s for t in recovery_turns for s in _turn_strings(t))
+            merged_ctx: dict[str, Any] = {}
+            for t in recovery_turns:
+                merged_ctx.update(_turn_context(t))
+            merged_ctx.update(fail_ctx)
+            matched = match_skills(
+                f"{fail_query} {rec_query}".strip(), [store], context=merged_ctx, limit=1
+            )
+
+        if matched:
+            target_skill = matched[0]
+            if target_skill.id not in evolved_skill_ids:
+                patch = evolve_skill(
+                    store,
+                    target_skill.id,
+                    pitfall_note=pitfall_note,
+                    session_id=session_id,
+                )
+                if patch is not None:
+                    staged_patches.append(patch)
+                    evolved_skill_ids.add(target_skill.id)
+
+        i = next_index
+
+    return staged_patches

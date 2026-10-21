@@ -42,8 +42,8 @@ Run all checks before committing:
 ## 4. CLI (`memory`) & MCP Server (`agent-memory`) Surface
 - `memory add`, `memory search`, `memory recall`, `memory forget`, `memory dispute`
 - `memory consolidate`, `memory telemetry`, `memory review`, `memory session-start`
-- `memory sync`, `memory explain`, `memory gc`, `memory import`, `memory eval`
-- `memory hook`, `memory config-snippet`, `memory create-skill`
+- `memory sync`, `memory explain`, `memory drill-down`, `memory gc`, `memory import`, `memory import-docs`, `memory import-transcripts`, `memory eval`
+- `memory hook`, `memory config-snippet`, `memory adapter-config`, `memory create-skill`, `memory evolve-skill`
 - MCP stdio server: `.venv/bin/agent-memory` (or `.venv/bin/agent-memory-mcp`)
 - Auto-generated reference: `docs/CLI_AND_MCP_REFERENCE.md`
 - Operational runbooks: `docs/RUNBOOKS.md`

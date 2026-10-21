@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections import defaultdict
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .config import RetrievalConfig
@@ -142,6 +144,16 @@ def _parse_iso(value: str | None) -> datetime | None:
     return parsed
 
 
+def _parse_as_of(value: str | None) -> datetime | None:
+    """Parse an ``as_of`` point-in-time string (ISO timestamp or ``YYYY-MM-DD``)."""
+    if not value:
+        return None
+    text = str(value).strip()
+    if len(text) == 10 and "T" not in text and "t" not in text and " " not in text:
+        return _parse_iso(f"{text}T23:59:59+00:00")
+    return _parse_iso(text)
+
+
 def _days_since(created_at: str | None, now: datetime | None = None) -> float:
     parsed = _parse_iso(created_at)
     if parsed is None:
@@ -246,6 +258,146 @@ def _eligible(record: MemoryRecord) -> bool:
     return True
 
 
+def _eligible_temporal(
+    record: MemoryRecord,
+    as_of_dt: datetime | None = None,
+    include_archived: bool = False,
+    store: Any = None,
+) -> bool:
+    """Return True when ``record`` is eligible under bi-temporal / archive rules."""
+    if as_of_dt is None and not include_archived:
+        return _eligible(record)
+    if record.status == "staged":
+        return False
+    if as_of_dt is not None:
+        created_dt = _parse_iso(record.created_at)
+        if created_dt is not None and created_dt > as_of_dt:
+            return False
+        if record.superseded_by and not include_archived:
+            sup = (
+                _safe_call(store.get_record, record.superseded_by, default=None)
+                if store is not None
+                else None
+            )
+            if isinstance(sup, MemoryRecord):
+                sup_created = _parse_iso(sup.created_at)
+                if sup_created is not None:
+                    return sup_created > as_of_dt
+            updated_dt = _parse_iso(getattr(record, "updated_at", None))
+            return not (updated_dt is not None and updated_dt <= as_of_dt)
+        if record.status == "archived" and not record.superseded_by and not include_archived:
+            updated_dt = _parse_iso(getattr(record, "updated_at", None))
+            return not (updated_dt is not None and updated_dt <= as_of_dt)
+        return True
+    return True
+
+
+def check_record_staleness(
+    record: MemoryRecord,
+    repo_root: Path | None = None,
+) -> dict[str, Any]:
+    """Check whether file paths referenced by ``record`` are missing or modified."""
+    if repo_root is None:
+        return {"stale": False, "missing_paths": [], "modified_paths": [], "reason": None}
+    root = Path(repo_root)
+    if not root.is_dir():
+        return {"stale": False, "missing_paths": [], "modified_paths": [], "reason": None}
+
+    try:
+        root_resolved = root.resolve()
+    except OSError:
+        return {"stale": False, "missing_paths": [], "modified_paths": [], "reason": None}
+
+    def _normalize_rel_path(raw_value: str) -> str | None:
+        raw = raw_value.strip()
+        if raw.lower().startswith("path:"):
+            raw = raw[5:].strip()
+        if not raw or "*" in raw or "?" in raw:
+            return None
+        path_obj = Path(raw)
+        if path_obj.is_absolute():
+            try:
+                rel = path_obj.resolve().relative_to(root_resolved)
+            except (OSError, ValueError):
+                return None
+            return rel.as_posix()
+        try:
+            resolved = (root_resolved / path_obj).resolve()
+            resolved.relative_to(root_resolved)
+        except (OSError, ValueError):
+            return None
+        return path_obj.as_posix()
+
+    referenced_paths: list[str] = []
+    seen_paths: set[str] = set()
+    expected_shas: dict[str, str] = {}
+
+    for entity in record.entities or []:
+        text = str(entity).strip()
+        if not text.lower().startswith("path:"):
+            continue
+        norm_rel = _normalize_rel_path(text[5:])
+        if norm_rel and norm_rel not in seen_paths:
+            seen_paths.add(norm_rel)
+            referenced_paths.append(norm_rel)
+
+    for prov in record.extra_provenance or []:
+        if not isinstance(prov, dict):
+            continue
+        imported_from = prov.get("imported_from")
+        sha_val = prov.get("sha256") or prov.get("file_sha256")
+        if isinstance(imported_from, str) and imported_from.strip():
+            norm_rel = _normalize_rel_path(imported_from)
+            if norm_rel:
+                if norm_rel not in seen_paths:
+                    seen_paths.add(norm_rel)
+                    referenced_paths.append(norm_rel)
+                if isinstance(sha_val, str) and sha_val.strip():
+                    expected_shas[norm_rel] = sha_val.strip().lower()
+
+    missing_paths: list[str] = []
+    modified_paths: list[str] = []
+    record_dt = _parse_iso(getattr(record, "updated_at", None)) or _parse_iso(record.created_at)
+
+    for rel_path in referenced_paths:
+        target = root / rel_path
+        if not target.exists():
+            missing_paths.append(rel_path)
+            continue
+        if not target.is_file():
+            continue
+        expected_sha = expected_shas.get(rel_path)
+        if expected_sha is not None:
+            try:
+                file_bytes = target.read_bytes()
+            except OSError:
+                continue
+            if hashlib.sha256(file_bytes).hexdigest().lower() != expected_sha:
+                modified_paths.append(rel_path)
+        elif record_dt is not None:
+            try:
+                mtime_dt = datetime.fromtimestamp(target.stat().st_mtime, tz=UTC)
+            except OSError:
+                continue
+            if (mtime_dt - record_dt).total_seconds() > 2.0:
+                modified_paths.append(rel_path)
+
+    stale = bool(missing_paths or modified_paths)
+    reason_parts: list[str] = []
+    if missing_paths:
+        reason_parts.append(f"missing: {', '.join(missing_paths)}")
+    if modified_paths:
+        reason_parts.append(f"modified since memory recorded: {', '.join(modified_paths)}")
+    reason = "; ".join(reason_parts) if stale else None
+
+    return {
+        "stale": stale,
+        "missing_paths": missing_paths,
+        "modified_paths": modified_paths,
+        "reason": reason,
+    }
+
+
 def _is_staged_l3_clone(record: MemoryRecord) -> bool:
     """True for a staged L3 promotion clone of an active source memory."""
     return record.status == "staged" and record.level == "L3" and bool(record.supersedes)
@@ -338,6 +490,8 @@ def hybrid_search(
     embedding_provider: EmbeddingProvider | None = None,
     type_filter: str | None = None,
     limit: int = 10,
+    as_of: str | None = None,
+    include_archived: bool = False,
 ) -> list[SearchResult]:
     """Run hybrid search across stores and return ranked ``SearchResult``s.
 
@@ -345,7 +499,8 @@ def hybrid_search(
     gathers FTS / entity-recall / vector candidates, fuses ranks with RRF
     (``k = config.rrf_k``), boosts project-scope stores 1.15x over global,
     then applies the deterministic reranker. Archived, staged, and
-    superseded records are filtered out.
+    superseded records are filtered out unless ``as_of`` or
+    ``include_archived`` is supplied.
     """
     cfg = config or RetrievalConfig()
     provider = embedding_provider or get_embedding_provider()
@@ -355,6 +510,7 @@ def hybrid_search(
     limit = max(1, int(limit))
     candidate_limit = max(limit * 3, 30)
     now = _utc_now()
+    as_of_dt = _parse_as_of(as_of)
 
     query_vector = None
     if provider is not None:
@@ -387,7 +543,7 @@ def hybrid_search(
             if parsed is None:
                 continue
             record = parsed[0]
-            if not _eligible(record):
+            if not _eligible_temporal(record, as_of_dt, include_archived, store):
                 continue
             rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
             records[record.id] = record
@@ -396,7 +552,9 @@ def hybrid_search(
         for entity in sorted(expanded):
             recalled = _safe_call(store.recall_by_entity, entity, limit=20, default=[])
             for rank, record in enumerate(recalled or []):
-                if not isinstance(record, MemoryRecord) or not _eligible(record):
+                if not isinstance(record, MemoryRecord) or not _eligible_temporal(
+                    record, as_of_dt, include_archived, store
+                ):
                     continue
                 rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
                 records[record.id] = record
@@ -415,11 +573,67 @@ def hybrid_search(
                 if parsed is None:
                     continue
                 record = parsed[0]
-                if not _eligible(record):
+                if not _eligible_temporal(record, as_of_dt, include_archived, store):
                     continue
                 rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
                 records[record.id] = record
                 channels[record.id].add("vector")
+
+        if as_of_dt is not None or include_archived:
+            all_records = _safe_call(
+                store.list_records,
+                type=type_filter,
+                include_archived=True,
+                default=None,
+            )
+            if all_records is None:
+                all_records = _safe_call(store.list_records, include_archived=True, default=None)
+            if all_records is None:
+                all_records = _safe_call(store.list_records, default=[])
+            hist_matches: list[tuple[float, float, MemoryRecord, set[str]]] = []
+            q_tokens = [str(t) for t in understood["tokens"]]
+            q_quoted = [str(q).lower() for q in understood["quoted"]]
+            q_raw = query.strip().lower()
+            expanded_lower = {e.lower() for e in expanded}
+            for rec in all_records or []:
+                if not isinstance(rec, MemoryRecord):
+                    continue
+                if type_filter is not None and rec.type != type_filter:
+                    continue
+                if not _eligible_temporal(rec, as_of_dt, include_archived, store):
+                    continue
+                if rec.id in records:
+                    continue
+                haystack = f"{rec.summary} {rec.body} {' '.join(rec.entities)}".lower()
+                rec_tokens = {_norm_token(t) for t in TOKEN_RE.findall(haystack) if _norm_token(t)}
+                rec_entities = {str(e).strip().lower() for e in (rec.entities or [])}
+                token_hits = sum(1 for t in q_tokens if t in rec_tokens or t in haystack)
+                phrase_hits = sum(1 for p in q_quoted if p and p in haystack)
+                entity_hits = sum(1 for e in expanded_lower if e in rec_entities or e in haystack)
+                raw_hit = 1 if (q_raw and q_raw in haystack) else 0
+                total_hits = entity_hits * 2 + token_hits + phrase_hits * 2 + raw_hit
+                if total_hits <= 0 and (q_tokens or expanded_lower or q_quoted or q_raw):
+                    continue
+                matched_ch: set[str] = set()
+                if (
+                    token_hits > 0
+                    or phrase_hits > 0
+                    or raw_hit > 0
+                    or not (q_tokens or expanded_lower)
+                ):
+                    matched_ch.add("fts")
+                if entity_hits > 0:
+                    matched_ch.add("entity")
+                parsed_created = _parse_iso(rec.created_at)
+                created_ts = parsed_created.timestamp() if parsed_created is not None else 0.0
+                hist_matches.append((float(total_hits), created_ts, rec, matched_ch))
+
+            hist_matches.sort(key=lambda item: (-item[0], -item[1], item[2].id))
+            for rank, (_hits, _cts, rec, matched_ch) in enumerate(hist_matches[:candidate_limit]):
+                for ch in matched_ch:
+                    rrf_scores[rec.id] += boost / (cfg.rrf_k + rank + 1)
+                    channels[rec.id].add(ch)
+                records[rec.id] = rec
 
     results: list[SearchResult] = []
     for record_id, rrf_score in rrf_scores.items():
@@ -433,7 +647,8 @@ def hybrid_search(
             )
         )
 
-    results = _dedupe_results(results)
+    if not include_archived:
+        results = _dedupe_results(results)
 
     def _ts(iso_val: str) -> float:
         parsed = _parse_iso(iso_val)
@@ -621,12 +836,35 @@ def build_session_start_bundle(
             global_preferences.append(record)
         global_preferences = _dedupe_records(global_preferences)
 
+    repo_root: Path | None = None
+    if project_store is not None and getattr(project_store, "scope_dir", None):
+        repo_root = Path(project_store.scope_dir).parent
+
+    stale_warnings: list[dict[str, Any]] = []
+    project_fact_blocks: list[str] = []
+    for record in project_facts[:4]:
+        info = check_record_staleness(record, repo_root)
+        formatted = f"- {record.format_for_injection()}"
+        if info["stale"]:
+            stale_warnings.append(
+                {
+                    "id": record.id,
+                    "summary": record.summary,
+                    "missing_paths": info["missing_paths"],
+                    "modified_paths": info["modified_paths"],
+                    "reason": info["reason"],
+                }
+            )
+            formatted = f"{formatted} [STALE FILE WARNING: {info['reason']}]"
+        project_fact_blocks.append(formatted)
+
     sections: dict[str, Any] = {
         "core_md": core_md,
         "open_loops": open_loops[:3],
         "project_facts": [_record_ref(record) for record in project_facts[:4]],
         "global_preferences": [_record_ref(record) for record in global_preferences[:2]],
         "ignored_ids": sorted(ignored_ids),
+        "stale_warnings": stale_warnings,
     }
 
     lines: list[str] = ["# Session start memory bundle"]
@@ -650,11 +888,8 @@ def build_session_start_bundle(
         _append("Core memory", [core_md])
     if open_loops[:3]:
         _append("Open loops", [f"- {loop}" for loop in open_loops[:3]])
-    if project_facts[:4]:
-        _append(
-            "Project facts",
-            [f"- {record.format_for_injection()}" for record in project_facts[:4]],
-        )
+    if project_fact_blocks:
+        _append("Project facts", project_fact_blocks)
     if global_preferences[:2]:
         _append(
             "Global preferences",

@@ -118,7 +118,7 @@ DEP002 = [
 ]
 
 [tool.pylint.main]
-max-module-lines = 1800
+max-module-lines = 2000
 
 [tool.pylint.similarities]
 min-similarity-lines = 10

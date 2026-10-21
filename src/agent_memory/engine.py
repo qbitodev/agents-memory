@@ -8,10 +8,13 @@ from typing import Any, Literal
 
 from agent_memory.config import MemoryConfig, load_config, resolve_project_root
 from agent_memory.consolidate import (
+    compute_record_heat,
     dispute_memory,
+    drill_down_transcript,
     extract_atoms_fallback,
     get_extraction_prompt_and_schema,
     import_docs,
+    import_transcripts,
     ingest_extracted_atoms,
     read_transcript,
     review_staging,
@@ -33,10 +36,11 @@ from agent_memory.models import (
 )
 from agent_memory.retrieval import (
     build_session_start_bundle,
+    check_record_staleness,
     format_results_within_budget,
     hybrid_search,
 )
-from agent_memory.skills import create_skill
+from agent_memory.skills import auto_evolve_skills_from_turns, create_skill, evolve_skill
 from agent_memory.store import ScopeStore, tokenize_entities_and_terms
 
 
@@ -93,6 +97,8 @@ class MemoryEngine:
         type_filter: str | None = None,
         scope: MemoryScope | Literal["all"] | None = None,
         limit: int = 10,
+        as_of: str | None = None,
+        include_archived: bool = False,
     ) -> list[SearchResult]:
         with trace_context("engine.search", query_len=len(query), scope=scope or "all"):
             record_analytics_event("memory.search", {"scope": scope or "all", "type": type_filter})
@@ -104,6 +110,8 @@ class MemoryEngine:
                 embedding_provider=self.embedding_provider,
                 type_filter=type_filter,
                 limit=limit,
+                as_of=as_of,
+                include_archived=include_archived,
             )
 
     def search_formatted(
@@ -113,8 +121,17 @@ class MemoryEngine:
         scope: MemoryScope | Literal["all"] | None = None,
         limit: int = 10,
         max_tokens: int | None = None,
+        as_of: str | None = None,
+        include_archived: bool = False,
     ) -> str:
-        results = self.search(query=query, type_filter=type_filter, scope=scope, limit=limit)
+        results = self.search(
+            query=query,
+            type_filter=type_filter,
+            scope=scope,
+            limit=limit,
+            as_of=as_of,
+            include_archived=include_archived,
+        )
         budget = max_tokens or self.config.retrieval.auto_recall_budget_tokens
         return format_results_within_budget(
             results=results,
@@ -259,7 +276,7 @@ class MemoryEngine:
             if telemetry is None:
                 telemetry = extracted.get("telemetry", [])
 
-        return ingest_extracted_atoms(
+        result = ingest_extracted_atoms(
             store=store,
             session_id=session_id,
             atoms=atoms or [],
@@ -269,6 +286,11 @@ class MemoryEngine:
             embedding_provider=self.embedding_provider,
             agent=agent,
         )
+        evolved = (
+            auto_evolve_skills_from_turns(store, turns, session_id=session_id) if turns else []
+        )
+        result["evolved_skills"] = [r.id for r in evolved]
+        return result
 
     def review(
         self,
@@ -320,6 +342,13 @@ class MemoryEngine:
             max_tokens=budget,
         )
 
+    def drill_down(self, memory_id: str, context_turns: int = 2) -> dict[str, Any] | None:
+        for store in self.active_stores():
+            dd = drill_down_transcript(store, memory_id, context_turns=context_turns)
+            if dd is not None:
+                return dd
+        return None
+
     def explain(self, memory_id: str) -> dict[str, Any] | None:
         for store in self.active_stores():
             rec = store.get_record(memory_id)
@@ -353,8 +382,46 @@ class MemoryEngine:
                     "recall_count": rec.recall_count,
                     "ignored_count": rec.ignored_count,
                     "transcript_turn": transcript_line,
+                    "heat": round(compute_record_heat(rec), 4),
+                    "staleness": check_record_staleness(
+                        rec, resolve_project_root(self.cwd) or self.cwd
+                    ),
+                    "drill_down": drill_down_transcript(store, memory_id, context_turns=2),
                 }
         return None
+
+    def evolve_skill(
+        self,
+        skill_id_or_name: str,
+        pitfall_note: str | None = None,
+        updated_steps: str | None = None,
+        trigger_updates: dict[str, Any] | None = None,
+        auto_approve: bool = False,
+        scope: MemoryScope = "project",
+        session_id: str = "cli",
+    ) -> MemoryRecord | None:
+        return evolve_skill(
+            self.target_store(scope),
+            skill_id_or_name=skill_id_or_name,
+            pitfall_note=pitfall_note,
+            updated_steps=updated_steps,
+            trigger_updates=trigger_updates,
+            session_id=session_id,
+            auto_approve=auto_approve,
+        )
+
+    def import_session_transcripts(
+        self,
+        source_paths: Sequence[Path | str] | None = None,
+        max_sessions: int = 20,
+        scope: MemoryScope = "project",
+    ) -> dict[str, Any]:
+        return import_transcripts(
+            self.target_store(scope),
+            source_paths=source_paths,
+            max_sessions=max_sessions,
+            embedding_provider=self.embedding_provider,
+        )
 
     def gc(self, archive_days: int | None = None) -> dict[str, Any]:
         days = archive_days or self.config.retrieval.episodic_archive_days
