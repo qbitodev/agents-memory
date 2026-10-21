@@ -213,6 +213,16 @@ def drill_down_transcript(
             all_turns = turns
             break
 
+    has_zero_anchor = bool(chosen_anchor and re.search(r"(?:^|\D)0(?:\D|$)", chosen_anchor))
+    base_idx = 0 if has_zero_anchor else 1
+    normalized_turns: list[dict[str, Any]] = []
+    for idx, t in enumerate(all_turns):
+        if isinstance(t.get("turn"), (int, float)):
+            normalized_turns.append(t)
+        else:
+            normalized_turns.append({"turn": idx + base_idx, **t})
+    all_turns = normalized_turns
+
     max_turn = max((int(t.get("turn", idx)) for idx, t in enumerate(all_turns)), default=0)
     start, end = _parse_anchor_range(chosen_anchor, primary_turn, max_turn)
     ctx = max(0, int(context_turns))
@@ -268,6 +278,7 @@ _EXTRACTION_SCHEMA: dict[str, Any] = {
                     "scope": {"type": "string", "enum": ["global", "project"]},
                     "trigger": {"type": "object"},
                     "contradicts_id": {"type": ["string", "null"]},
+                    "transcript_anchor": {"type": ["string", "null"]},
                 },
             },
         },
@@ -371,6 +382,8 @@ def _coerce_atoms(parsed: Any) -> list[CandidateAtom]:
         trigger = item.get("trigger")
         if trigger is not None and not isinstance(trigger, dict):
             trigger = None
+        raw_anchor = item.get("transcript_anchor")
+        transcript_anchor = str(raw_anchor).strip() if raw_anchor else None
         atoms.append(
             CandidateAtom(
                 type=atom_type,
@@ -381,6 +394,7 @@ def _coerce_atoms(parsed: Any) -> list[CandidateAtom]:
                 scope=scope,
                 trigger=trigger,
                 contradicts_id=item.get("contradicts_id"),
+                transcript_anchor=transcript_anchor,
             )
         )
     return atoms
@@ -731,10 +745,13 @@ def _thresholds(config: RetrievalConfig | None) -> MergeThresholds:
 
 def _atom_record(atom: CandidateAtom, session_id: str, agent: str = "cli") -> MemoryRecord:
     """Fresh L1 record for an atom, carrying the atom's confidence into its source."""
-    src = MemorySource(agent=agent, session_id=session_id, confidence=atom.confidence)
     anchor = getattr(atom, "transcript_anchor", None)
-    if anchor and hasattr(src, "transcript_anchor"):
-        src.__dict__["transcript_anchor"] = anchor
+    src = MemorySource(
+        agent=agent,
+        session_id=session_id,
+        confidence=atom.confidence,
+        transcript_anchor=str(anchor) if anchor else None,
+    )
     rec = MemoryRecord(
         id=generate_memory_id(),
         type=atom.type,
@@ -1269,7 +1286,19 @@ def _save_open_loops(
     store: Any, session_id: str, open_loops: list[str], agent: str = "cli"
 ) -> SessionWorkingState | None:
     """Persist open loops to working state, plus an episodic summary for the session."""
-    loops = [str(loop).strip() for loop in open_loops if str(loop).strip()]
+    loops: list[str] = []
+    for raw_loop in open_loops:
+        s = str(raw_loop).strip()
+        if s.startswith("[") and s.endswith("]"):
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, list):
+                    loops.extend(str(x).strip() for x in parsed if str(x).strip())
+                    continue
+            except json.JSONDecodeError:
+                pass
+        if s:
+            loops.append(s)
     if not loops:
         return None
     state: SessionWorkingState | None = None
@@ -1510,8 +1539,16 @@ def review_staging(
     if record.status != "staged":
         return {"action": action, "error": f"memory is not staged: {memory_id}", "ok": False}
     if action == "approve":
+        if record.supersedes and record.level != "L3":
+            old_rec = _get_active(store, record.supersedes)
+            if old_rec is not None and old_rec.status != "archived":
+                try:
+                    store.archive_record(old_rec.id, superseded_by=record.id)
+                except Exception:
+                    pass
         record.status = "verified"
-        record.version += 1
+        if not (record.supersedes and record.version > 1):
+            record.version += 1
         saved = store.upsert_record(record)
         should_promote_core = bool(promote_to_core or saved.level == "L3")
         swap_info = (

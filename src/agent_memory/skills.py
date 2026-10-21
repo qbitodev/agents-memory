@@ -119,18 +119,20 @@ def _human_title(name: str, steps_markdown: str) -> str:
     body_first = _first_text_line(steps_markdown)
     if not candidate:
         return body_first or "skill"
-    if " " not in candidate and candidate == _slugify(candidate):
-        # Pure slug name: use it only when no better title exists or when the
-        # slug clearly is the title hyphenated ("use-pnpm" vs "Always use pnpm"
-        # differs, but "fix-docker-port-conflict" vs the numbered steps is not).
+    if " " not in candidate:
+        cand_slug = _slugify(candidate)
+        body_slug = _slugify(body_first) if body_first else ""
         if not body_first:
-            return candidate
-        if _slugify(body_first) == candidate:
-            return candidate
-        if candidate.endswith("-agen") or len(candidate) < 12:
-            # Truncated slug ("...-agen") or short slug: prefer the body title.
+            return cand_slug
+        if body_slug and body_slug.startswith(cand_slug) and body_first != candidate:
             return body_first
-        return candidate
+        if candidate == cand_slug:
+            if body_slug == candidate:
+                return candidate
+            if candidate.endswith("-agen") or len(candidate) < 12:
+                return body_first
+            return candidate
+        return body_first
     return candidate
 
 
@@ -246,8 +248,19 @@ def create_skill(
     title = _human_title(name, steps_markdown)
     staged = (not verified) and (confidence == "agent-inferred")
     status: MemoryStatus = "staged" if staged else "verified"
+    rel_path = _skill_rel_path(slug, staged)
+    chosen_id = record_id if (record_id and str(record_id).startswith("mem_")) else None
+    version = 1
+    if chosen_id is None:
+        existing_row = store.conn.execute(
+            "SELECT id, version FROM memories WHERE rel_path = ? AND status != 'archived'",
+            (rel_path,),
+        ).fetchone()
+        if existing_row is not None:
+            chosen_id = str(existing_row[0])
+            version = int(existing_row[1] or 1) + 1
     record = MemoryRecord(
-        id=record_id if (record_id and str(record_id).startswith("mem_")) else generate_memory_id(),
+        id=chosen_id or generate_memory_id(),
         type="procedural",
         summary=title,
         body=str(steps_markdown).strip(),
@@ -257,12 +270,11 @@ def create_skill(
         source=MemorySource(agent=agent, session_id=session_id, turn=0, confidence=confidence),
         trigger=dict(trigger or {}),
         success_rate=1.0,
-        version=1,
+        version=version,
     )
     record = store.upsert_record(record)
-    rel_path = _skill_rel_path(slug, staged)
     skill_md = Path(store.scope_dir) / rel_path
-    _write_atomic(skill_md, _render_skill_md(record, name))
+    _write_atomic(skill_md, _render_skill_md(record, title))
     record.rel_path = rel_path
     store._replace_file_index_row(record, skill_md)
     if check_script:
@@ -551,6 +563,7 @@ def evolve_skill(
 
     versioned_slug = f"{base_slug}-v{new_version}"
     rel_path = _skill_rel_path(versioned_slug, staged=True)
+    evolved_id = generate_memory_id()
     existing_staged_row = store.conn.execute(
         "SELECT id FROM memories WHERE rel_path = ? AND status = 'staged'",
         (rel_path,),
@@ -558,6 +571,7 @@ def evolve_skill(
     if existing_staged_row is not None:
         prior_staged = store.get_record(str(existing_staged_row[0]))
         if prior_staged is not None:
+            evolved_id = prior_staged.id
             evolved_body, _ = _build_evolved_body(
                 prior_staged.body, pitfall_note=pitfall_note, updated_steps=updated_steps
             )
@@ -566,11 +580,20 @@ def evolve_skill(
                 **merged_trigger,
                 **(trigger_updates or {}),
             }
-            extra_provenance = [*(prior_staged.extra_provenance or []), provenance_entry]
-            store.delete_record(prior_staged.id)
+            existing_prov = list(prior_staged.extra_provenance or [])
+            already_recorded = any(
+                isinstance(p, dict)
+                and p.get("evolved_from") == provenance_entry["evolved_from"]
+                and p.get("parent_version") == provenance_entry["parent_version"]
+                and p.get("pitfall_note") == provenance_entry["pitfall_note"]
+                for p in existing_prov
+            )
+            extra_provenance = (
+                existing_prov if already_recorded else [*existing_prov, provenance_entry]
+            )
 
     evolved = MemoryRecord(
-        id=generate_memory_id(),
+        id=evolved_id,
         type="procedural",
         summary=parent.summary,
         body=evolved_body,

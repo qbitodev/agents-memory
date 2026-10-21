@@ -507,4 +507,53 @@ def test_bitemporal_as_of_and_include_archived_search(tmp_path: Path) -> None:
     assert v1.id in archived_hits
     assert v2.id in archived_hits
 
+    with pytest.raises(ValueError, match="Invalid --as-of timestamp"):
+        hybrid_search("auth_tokens.py signing", [store], as_of="not-a-valid-date")
+
     assert_all_invariants(store)
+
+
+def test_subsecond_staleness_in_engine_add_and_recall_and_budget_header(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True, exist_ok=True)
+    (repo / "src").mkdir(parents=True, exist_ok=True)
+    target = repo / "src" / "config.py"
+    target.write_text(" TIMEOUT = 10\n", encoding="utf-8")
+
+    eng = MemoryEngine(
+        cwd=repo,
+        global_dir=tmp_path / "global",
+        project_dir=repo / ".agent-memory",
+    )
+    rec = eng.add(
+        "Config timeout is 10s in src/config.py",
+        type="semantic",
+        entities=["path:src/config.py"],
+    )
+    assert rec.extra_provenance
+
+    # Immediate sub-second edit in the same second is caught via SHA-256 snapshot
+    target.write_text(" TIMEOUT = 30\n", encoding="utf-8")
+    recalled = eng.recall("path:src/config.py")
+    assert recalled["stale_warnings"]
+    assert "[STALE FILE WARNING:" in recalled["formatted"]
+
+    explained = eng.explain(rec.id)
+    assert explained is not None
+    assert explained["summary"] == rec.summary
+    assert explained["staleness"]["stale"] is True
+
+    # Empty core.md files should not inject duplicate headers into session-start
+    bundle = eng.session_start(touched_files=["src/config.py"])
+    assert bundle["sections"]["core_md"] == ""
+    assert "# Core Memory (L3)" not in bundle["text"]
+
+    # Budget header indicates omitted results when truncated
+    many = [
+        SearchResult(record=_record(f"long memory item {i} " + ("word " * 20)), score=1.0 / (i + 1))
+        for i in range(6)
+    ]
+    formatted = format_results_within_budget(many, max_tokens=150)
+    assert "omitted by token budget" in formatted
+
+    assert_memory_invariants(eng)

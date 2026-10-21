@@ -36,14 +36,21 @@ class MemorySource:
     session_id: str = "manual"
     turn: int = 0
     confidence: ConfidenceType = "user-stated"
+    transcript_path: str | None = None
+    transcript_anchor: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "agent": self.agent,
             "session_id": self.session_id,
             "turn": self.turn,
             "confidence": self.confidence,
         }
+        if self.transcript_path is not None:
+            out["transcript_path"] = self.transcript_path
+        if self.transcript_anchor is not None:
+            out["transcript_anchor"] = self.transcript_anchor
+        return out
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> MemorySource:
@@ -54,6 +61,12 @@ class MemorySource:
             session_id=str(data.get("session_id", "manual")),
             turn=int(data.get("turn", 0)),
             confidence=data.get("confidence", "user-stated"),
+            transcript_path=str(data["transcript_path"])
+            if data.get("transcript_path") is not None
+            else None,
+            transcript_anchor=str(data["transcript_anchor"])
+            if data.get("transcript_anchor") is not None
+            else None,
         )
 
 
@@ -232,6 +245,7 @@ class CandidateAtom:
     scope: MemoryScope = "project"
     trigger: dict[str, Any] | None = None
     contradicts_id: str | None = None
+    transcript_anchor: str | None = None
 
 
 @dataclass

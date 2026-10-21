@@ -738,7 +738,14 @@ class ScopeStore:
                 # Using the wrong layout makes ``sync()`` re-index the file on
                 # every pass, so the index never converges. Other staged
                 # procedural records keep the flat ``<id>.md`` layout.
-                return f"memories/staging/skills/{self._skill_slug(record)}/SKILL.md"
+                slug = self._skill_slug(record)
+                if (
+                    record.supersedes
+                    and record.version > 1
+                    and not slug.endswith(f"-v{record.version}")
+                ):
+                    slug = f"{slug}-v{record.version}"
+                return f"memories/staging/skills/{slug}/SKILL.md"
             return f"memories/staging/{record.id}.md"
         if record.status == "archived" or record.superseded_by:
             return f"memories/archive/{record.id}.md"
@@ -826,8 +833,17 @@ class ScopeStore:
         target_abs = self.scope_dir / new_rel
         _atomic_write_text(target_abs, record.to_markdown())
 
-        # 4. Remove the previous file if the canonical path differs.
-        if previous_rel and previous_rel != new_rel:
+        # 4. Remove the previous file if the canonical path differs and no
+        #    other record owns previous_rel.
+        other_owner_row = (
+            self.conn.execute(
+                "SELECT id FROM memories WHERE rel_path = ? AND id != ?",
+                (previous_rel, record.id),
+            ).fetchone()
+            if (previous_rel and previous_rel != new_rel)
+            else None
+        )
+        if previous_rel and previous_rel != new_rel and other_owner_row is None:
             old_abs = self.scope_dir / previous_rel
             if old_abs.exists() and old_abs != target_abs:
                 with contextlib.suppress(OSError):
@@ -839,7 +855,7 @@ class ScopeStore:
         # Clean up stale file_index rows from the previous location so
         # subsequent sync() passes don't see a deleted file entry pointing
         # at the (now gone) old path and purge the live memory row.
-        if previous_rel and previous_rel != new_rel:
+        if previous_rel and previous_rel != new_rel and other_owner_row is None:
             with self.conn:
                 self.conn.execute("DELETE FROM file_index WHERE rel_path = ?", (previous_rel,))
         self._replace_file_index_row(record, target_abs)
@@ -935,9 +951,16 @@ class ScopeStore:
                         (a, b),
                     )
         # File removal last so partial DB deletes do not orphan files.
-        with contextlib.suppress(OSError):
-            if abs_path.exists():
-                abs_path.unlink()
+        other_owner = self.conn.execute(
+            "SELECT id FROM memories WHERE rel_path = ? AND id != ?",
+            (rel, memory_id),
+        ).fetchone()
+        if other_owner is None:
+            with self.conn:
+                self.conn.execute("DELETE FROM file_index WHERE rel_path = ?", (rel,))
+            with contextlib.suppress(OSError):
+                if abs_path.exists():
+                    abs_path.unlink()
         return True
 
     def archive_record(

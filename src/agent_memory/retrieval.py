@@ -149,9 +149,17 @@ def _parse_as_of(value: str | None) -> datetime | None:
     if not value:
         return None
     text = str(value).strip()
+    if not text:
+        return None
     if len(text) == 10 and "T" not in text and "t" not in text and " " not in text:
-        return _parse_iso(f"{text}T23:59:59+00:00")
-    return _parse_iso(text)
+        parsed = _parse_iso(f"{text}T23:59:59+00:00")
+    else:
+        parsed = _parse_iso(text)
+    if parsed is None:
+        raise ValueError(
+            f"Invalid --as-of timestamp: {value!r}. Expected ISO-8601 date (YYYY-MM-DD) or timestamp."
+        )
+    return parsed
 
 
 def _days_since(created_at: str | None, now: datetime | None = None) -> float:
@@ -358,6 +366,17 @@ def check_record_staleness(
     missing_paths: list[str] = []
     modified_paths: list[str] = []
     record_dt = _parse_iso(getattr(record, "updated_at", None)) or _parse_iso(record.created_at)
+    md_mtime: float | None = None
+    record_rel = getattr(record, "rel_path", None)
+    if isinstance(record_rel, str) and record_rel:
+        for candidate_dir in (root / ".agent-memory", root):
+            md_path = candidate_dir / record_rel
+            if md_path.is_file():
+                try:
+                    md_mtime = md_path.stat().st_mtime
+                except OSError:
+                    md_mtime = None
+                break
 
     for rel_path in referenced_paths:
         target = root / rel_path
@@ -374,12 +393,15 @@ def check_record_staleness(
                 continue
             if hashlib.sha256(file_bytes).hexdigest().lower() != expected_sha:
                 modified_paths.append(rel_path)
-        elif record_dt is not None:
+        elif md_mtime is not None or record_dt is not None:
             try:
-                mtime_dt = datetime.fromtimestamp(target.stat().st_mtime, tz=UTC)
+                target_mtime = target.stat().st_mtime
+                mtime_dt = datetime.fromtimestamp(target_mtime, tz=UTC)
             except OSError:
                 continue
-            if (mtime_dt - record_dt).total_seconds() > 2.0:
+            if md_mtime is not None and target_mtime > md_mtime + 0.001:
+                modified_paths.append(rel_path)
+            elif record_dt is not None and (mtime_dt - record_dt).total_seconds() > 1.0:
                 modified_paths.append(rel_path)
 
     stale = bool(missing_paths or modified_paths)
@@ -673,28 +695,45 @@ def format_results_within_budget(
     if not results:
         return ""
     budget = max(1, int(max_tokens))
-    header = f"## Memory results ({len(results)})"
-    lines: list[str] = [header]
-    used = estimate_tokens(header) + 1
+    base_header = f"## Memory results ({len(results)})"
+    used = estimate_tokens(base_header) + 1
+    blocks: list[str] = []
 
     for index, result in enumerate(results, start=1):
         block = f"{index}. {result.record.format_for_injection(project_name=project_name)}"
         cost = estimate_tokens(block) + 1
-        if used + cost > budget and lines:
+        if used + cost > budget:
             break
-        lines.append(block)
+        blocks.append(block)
         used += cost
 
-    if len(lines) <= 1:
+    if not blocks:
         return ""
-    return "\n\n".join(lines)
+    if len(blocks) < len(results):
+        omitted = len(results) - len(blocks)
+        header = f"## Memory results ({len(blocks)} of {len(results)} — {omitted} omitted by token budget)"
+    else:
+        header = base_header
+    return "\n\n".join([header, *blocks])
 
 
 def _core_md(store: ScopeStore | None) -> str:
     if store is None:
         return ""
     content = _safe_call(store.read_core_md, default="")
-    return content.strip() if isinstance(content, str) else ""
+    if not isinstance(content, str):
+        return ""
+    kept: list[str] = []
+    for raw_line in content.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("#"):
+            continue
+        if stripped.startswith("<!--") and stripped.endswith("-->"):
+            continue
+        kept.append(raw_line.rstrip())
+    return "\n".join(kept).strip()
 
 
 def _latest_working_state(store: ScopeStore | None) -> SessionWorkingState | None:
@@ -768,10 +807,21 @@ def build_session_start_bundle(
         if len(open_loops) >= 3 or store is None:
             break
         state = _latest_working_state(store)
-        for loop in state.open_loops if state else []:
-            loop = str(loop).strip()
-            if loop and loop not in open_loops:
-                open_loops.append(loop)
+        for raw_loop in state.open_loops if state else []:
+            s = str(raw_loop).strip()
+            candidates_loops: list[str] = [s]
+            if s.startswith("[") and s.endswith("]"):
+                import json as _json
+
+                try:
+                    parsed_loops = _json.loads(s)
+                    if isinstance(parsed_loops, list):
+                        candidates_loops = [str(x).strip() for x in parsed_loops if str(x).strip()]
+                except Exception:
+                    pass
+            for loop in candidates_loops:
+                if loop and loop not in open_loops:
+                    open_loops.append(loop)
         if len(open_loops) >= 3:
             break
     if len(open_loops) < 3 and project_store is not None:

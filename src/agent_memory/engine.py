@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
@@ -152,13 +153,30 @@ class MemoryEngine:
             for rel in store.get_related_entities([entity], limit=10):
                 if rel not in related and rel != entity:
                     related.append(rel)
+        repo_root = resolve_project_root(self.cwd) or self.cwd
+        stale_warnings: list[dict[str, Any]] = []
+        formatted_blocks: list[str] = []
+        for r in records[:limit]:
+            line = r.format_for_injection(self.config.project_name)
+            info = check_record_staleness(r, repo_root)
+            if info["stale"]:
+                stale_warnings.append(
+                    {
+                        "id": r.id,
+                        "summary": r.summary,
+                        "missing_paths": info["missing_paths"],
+                        "modified_paths": info["modified_paths"],
+                        "reason": info["reason"],
+                    }
+                )
+                line = f"{line} [STALE FILE WARNING: {info['reason']}]"
+            formatted_blocks.append(line)
         return {
             "entity": entity,
             "related_entities": related[:10],
             "records": records[:limit],
-            "formatted": "\n\n".join(
-                r.format_for_injection(self.config.project_name) for r in records[:limit]
-            ),
+            "stale_warnings": stale_warnings,
+            "formatted": "\n\n".join(formatted_blocks),
         }
 
     def add(
@@ -182,15 +200,10 @@ class MemoryEngine:
         merged_entities = list(dict.fromkeys([*(entities or []), *auto_entities]))
 
         if type == "procedural":
-            slug = summary.lower().replace(" ", "-")[:40]
-            # Pass provenance through to the skill-capture path. Its signature
-            # is being extended by the lifecycle worker; fall back to the
-            # provenance-free call (raised as TypeError at the call boundary,
-            # before any side effects) if the new parameters have not landed.
             try:
                 return create_skill(
                     store=store,
-                    name=slug,
+                    name=summary,
                     steps_markdown=content,
                     trigger=trigger or {},
                     confidence=confidence,
@@ -201,7 +214,7 @@ class MemoryEngine:
             except TypeError:
                 return create_skill(
                     store=store,
-                    name=slug,
+                    name=summary,
                     steps_markdown=content,
                     trigger=trigger or {},
                     confidence=confidence,
@@ -211,6 +224,21 @@ class MemoryEngine:
         status: MemoryStatus = (
             "verified" if confidence in ("user-stated", "verified") else "provisional"
         )
+        extra_prov: list[dict[str, Any]] = []
+        if store.scope == "project":
+            repo_root = store.scope_dir.parent
+            for ent in merged_entities:
+                ent_str = str(ent).strip()
+                if ent_str.lower().startswith("path:"):
+                    rel_val = ent_str[5:].strip()
+                    if rel_val and not Path(rel_val).is_absolute():
+                        target_file = repo_root / rel_val
+                        if target_file.is_file():
+                            try:
+                                digest = hashlib.sha256(target_file.read_bytes()).hexdigest()
+                                extra_prov.append({"imported_from": rel_val, "file_sha256": digest})
+                            except OSError:
+                                pass
         rec = MemoryRecord(
             id=generate_memory_id(),
             type=type,
@@ -226,6 +254,7 @@ class MemoryEngine:
                 turn=turn,
                 confidence=confidence,
             ),
+            extra_provenance=extra_prov,
         )
         vec = None
         if self.embedding_provider is not None:
@@ -369,6 +398,7 @@ class MemoryEngine:
                     cur = prev.supersedes if prev else None
                 return {
                     "id": rec.id,
+                    "summary": rec.summary,
                     "type": rec.type,
                     "level": rec.level,
                     "status": rec.status,

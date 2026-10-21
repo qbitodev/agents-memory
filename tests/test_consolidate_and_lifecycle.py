@@ -30,6 +30,7 @@ from agent_memory.models import (
 from agent_memory.skills import (
     auto_evolve_skills_from_turns,
     create_skill,
+    evolve_skill,
     match_skills,
     record_skill_outcome,
 )
@@ -466,4 +467,107 @@ def test_self_healing_skill_evolution_and_memoryos_l3_heat_swap(tmp_path: Path) 
     assert len(_core_content_lines(core_after)) <= 20
     assert hot.summary in core_after
 
+    assert_all_invariants(store)
+
+
+def test_multi_agent_skill_collision_and_staged_approval_invariants(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    s1 = create_skill(
+        store,
+        name="Deploy script: run ./scripts/deploy.sh --env staging",
+        steps_markdown="Deploy script: run ./scripts/deploy.sh --env staging\n1. Check env",
+        trigger={"tool": "bash"},
+        verified=True,
+        agent="omp",
+        session_id="s_omp",
+    )
+    s2 = create_skill(
+        store,
+        name="Deploy script: run ./scripts/deploy.sh --env staging",
+        steps_markdown="Deploy script: run ./scripts/deploy.sh --env staging\n1. Check env\n2. Run script",
+        trigger={"tool": "bash"},
+        verified=True,
+        agent="kimi",
+        session_id="s_kimi",
+    )
+    assert s2.id == s1.id
+    assert s2.version == 2
+    assert s2.summary == "Deploy script: run ./scripts/deploy.sh --env staging"
+    assert_all_invariants(store)
+
+    patch1 = evolve_skill(
+        store,
+        skill_id_or_name=s1.id,
+        pitfall_note="Always run ./scripts/validate-env.sh first",
+        session_id="s_omp",
+        auto_approve=False,
+    )
+    assert patch1 is not None
+    assert patch1.status == "staged"
+    assert patch1.rel_path.endswith("-v3/SKILL.md")
+    assert_all_invariants(store)
+
+    # Calling evolve_skill again while staged reuses the staged patch ID and deduplicates provenance
+    patch2 = evolve_skill(
+        store,
+        skill_id_or_name=s1.id,
+        pitfall_note="Always run ./scripts/validate-env.sh first",
+        session_id="s_omp",
+        auto_approve=False,
+    )
+    assert patch2 is not None and patch2.id == patch1.id
+    assert_all_invariants(store)
+
+    # Approving the staged skill archives the superseded v2 skill and promotes v3 to canonical SKILL.md
+    res = review_staging(store, action="approve", memory_id=patch1.id)
+    assert res["ok"] is True
+    old_rec = store.get_record(s1.id)
+    new_rec = store.get_record(patch1.id)
+    assert old_rec is not None and old_rec.status == "archived"
+    assert old_rec.superseded_by == patch1.id
+    assert new_rec is not None and new_rec.status == "verified"
+    assert new_rec.rel_path == s1.rel_path
+    assert (store.scope_dir / new_rec.rel_path).is_file()
+    assert_all_invariants(store)
+
+
+def test_atoms_json_transcript_anchor_and_zero_based_drill_down(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    sid = "sess_raw_zero"
+    raw_path = store.scope_dir / "transcripts" / f"{sid}.jsonl"
+    raw_path.parent.mkdir(parents=True, exist_ok=True)
+    raw_lines = [
+        {"role": "user", "content": "Why did SQLite lock during migration?"},
+        {"role": "assistant", "content": "Because WAL busy_timeout was 0ms; set it to 5000ms."},
+        {"role": "user", "content": "Thanks, verified."},
+    ]
+    raw_path.write_text("\n".join(json.dumps(x) for x in raw_lines) + "\n", encoding="utf-8")
+
+    ingested = ingest_extracted_atoms(
+        store,
+        session_id=sid,
+        atoms=[
+            {
+                "type": "episodic",
+                "summary": "Fixed SQLite migration lock by setting WAL busy_timeout=5000ms",
+                "confidence": "verified",
+                "transcript_anchor": "turns_0_1",
+            }
+        ],
+        open_loops=['["Run benchmarks after Redis deployment"]'],
+        agent="kimi",
+    )
+    rec_id = ingested["created"][0]
+    rec = store.get_record(rec_id)
+    assert rec is not None
+    assert rec.source.transcript_anchor == "turns_0_1"
+
+    dd = drill_down_transcript(store, rec_id, context_turns=0)
+    assert dd is not None
+    assert dd["turn_range"] == [0, 1]
+    assert len(dd["turns"]) == 2
+
+    ws = store.load_working_state(sid)
+    assert ws is not None
+    assert ws.open_loops == ["Run benchmarks after Redis deployment"]
     assert_all_invariants(store)

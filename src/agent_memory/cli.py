@@ -18,6 +18,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="memory",
         description="Local-first SQLite + Markdown memory system for coding agents",
     )
+    parser.add_argument("-V", "--version", action="version", version="%(prog)s 0.1.0")
     parser.add_argument("--cwd", type=str, default=None, help="Working directory override")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
 
@@ -263,19 +264,34 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main_impl(argv)
+    except BrokenPipeError:
+        try:
+            sys.stdout.close()
+        except Exception:
+            pass
+        return 0
+
+
+def _main_impl(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     eng = MemoryEngine(cwd=args.cwd)
 
     if args.command == "search":
-        results = eng.search(
-            query=args.query,
-            type_filter=args.type,
-            scope=args.scope,
-            limit=args.limit,
-            as_of=args.as_of,
-            include_archived=args.include_archived,
-        )
+        try:
+            results = eng.search(
+                query=args.query,
+                type_filter=args.type,
+                scope=args.scope,
+                limit=args.limit,
+                as_of=args.as_of,
+                include_archived=args.include_archived,
+            )
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}, indent=2), file=sys.stderr)
+            return 2
         if args.json:
             print(
                 json.dumps(
@@ -315,6 +331,7 @@ def main(argv: list[str] | None = None) -> int:
                     {
                         "entity": res["entity"],
                         "related_entities": res["related_entities"],
+                        "stale_warnings": res.get("stale_warnings", []),
                         "records": [
                             r.to_frontmatter_dict() | {"summary": r.summary, "body": r.body}
                             for r in res["records"]
@@ -438,7 +455,7 @@ def main(argv: list[str] | None = None) -> int:
             scope=args.scope,
         )
         print(json.dumps(res, indent=2, default=str))
-        return 0
+        return 0 if res.get("ok", True) else 1
 
     if args.command == "sync":
         res = eng.sync(rebuild=args.rebuild)
