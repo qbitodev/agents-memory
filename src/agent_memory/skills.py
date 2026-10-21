@@ -36,13 +36,54 @@ FINGERPRINT_KEYS = ("tool", "error_class", "os", "path_glob")
 EMA_ALPHA = 0.3
 
 _WORD_RE = re.compile(r"[a-z0-9]+")
-_STOPWORDS = frozenset({
-    "the", "and", "for", "are", "was", "were", "with", "when", "that", "this",
-    "from", "into", "how", "why", "not", "you", "your", "our", "use", "used",
-    "using", "via", "after", "before", "then", "than", "has", "have", "had",
-    "all", "any", "can", "could", "should", "would", "get", "got", "set",
-    "new", "one", "two", "its", "his", "her",
-})
+_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "are",
+        "was",
+        "were",
+        "with",
+        "when",
+        "that",
+        "this",
+        "from",
+        "into",
+        "how",
+        "why",
+        "not",
+        "you",
+        "your",
+        "our",
+        "use",
+        "used",
+        "using",
+        "via",
+        "after",
+        "before",
+        "then",
+        "than",
+        "has",
+        "have",
+        "had",
+        "all",
+        "any",
+        "can",
+        "could",
+        "should",
+        "would",
+        "get",
+        "got",
+        "set",
+        "new",
+        "one",
+        "two",
+        "its",
+        "his",
+        "her",
+    }
+)
 _OS_ALIASES = {"macos": "darwin", "mac": "darwin", "win": "windows", "win32": "windows"}
 
 
@@ -93,7 +134,8 @@ def _first_text_line(steps_markdown: str) -> str:
             return text
     return ""
 
-def _store_scope(store: "ScopeStore") -> str:
+
+def _store_scope(store: ScopeStore) -> str:
     return str(getattr(store, "scope", "project") or "project")
 
 
@@ -168,7 +210,7 @@ def _render_skill_md(record: MemoryRecord, display_name: str) -> str:
 
 
 def create_skill(
-    store: "ScopeStore",
+    store: ScopeStore,
     name: str,
     steps_markdown: str,
     trigger: dict[str, Any],
@@ -274,7 +316,7 @@ def _rank_key(item: tuple[int, MemoryRecord]) -> tuple[int, float, int]:
 
 def match_skills(
     query: str,
-    stores: list["ScopeStore"],
+    stores: list[ScopeStore],
     context: dict[str, Any] | None = None,
     limit: int = 2,
 ) -> list[MemoryRecord]:
@@ -313,7 +355,9 @@ def match_skills(
             emitted.add(record.id)
             ordered.append(record)
     return ordered[: max(0, limit)]
-def _resolve_skill(store: "ScopeStore", skill_id_or_name: str) -> MemoryRecord | None:
+
+
+def _resolve_skill(store: ScopeStore, skill_id_or_name: str) -> MemoryRecord | None:
     key = str(skill_id_or_name).strip()
     if not key:
         return None
@@ -345,7 +389,7 @@ def _skill_slug(record: MemoryRecord) -> str:
     return _slugify(record.summary)
 
 
-def _skill_md_candidates(store: "ScopeStore", record: MemoryRecord) -> list[Path]:
+def _skill_md_candidates(store: ScopeStore, record: MemoryRecord) -> list[Path]:
     """All on-disk SKILL.md paths that may hold this skill (existing files only)."""
     scope_dir = Path(store.scope_dir)
     slug = _skill_slug(record)
@@ -365,7 +409,7 @@ def _skill_md_candidates(store: "ScopeStore", record: MemoryRecord) -> list[Path
 
 
 def record_skill_outcome(
-    store: "ScopeStore",
+    store: ScopeStore,
     skill_id_or_name: str,
     succeeded: bool,
 ) -> MemoryRecord | None:

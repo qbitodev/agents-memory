@@ -12,7 +12,7 @@ import json
 import shutil
 import tempfile
 import time
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +22,7 @@ from .config import RetrievalConfig
 from .embeddings import EmbeddingProvider, get_embedding_provider
 from .models import MemoryRecord, MemorySource
 from .retrieval import hybrid_search
+from .store import ScopeStore
 
 DEFAULT_FIXTURES: list[dict[str, Any]] = [
     # --- semantic ---
@@ -121,64 +122,149 @@ DEFAULT_FIXTURES: list[dict[str, Any]] = [
 # matched against this corpus (case-insensitive substring over summary+body).
 # ``distractor: True`` marks off-topic records that must NOT rank in the top-5.
 FIXTURE_RECORDS: list[dict[str, Any]] = [
-    {"type": "semantic", "summary": "agent-memory persists every memory as markdown plus a SQLite index",
-     "body": "Durability model: every MemoryRecord is written as markdown under memories/ and indexed in SQLite (FTS5 plus vectors)."},
-    {"type": "semantic", "summary": "memory records are written as markdown files with YAML frontmatter",
-     "body": "The canonical serialization is YAML frontmatter plus a markdown header and body."},
-    {"type": "semantic", "summary": "memories follow an L1 raw observation, L2 merged, L3 core promotion hierarchy",
-     "body": "L1 atoms are extracted per turn, L2 merges duplicate observations, L3 is hand-curated core memory."},
-    {"type": "semantic", "summary": "L1 atoms are extracted per turn and promoted to L2 by lazy merge",
-     "body": "Lazy merge triggers when cosine similarity or jaccard similarity crosses the configured threshold."},
-    {"type": "semantic", "summary": "project scope lives in .agent-memory while global scope lives in ~/.agent-memory",
-     "body": "Scope separation keeps project-specific knowledge out of the global scope."},
-    {"type": "semantic", "summary": "project memories are boosted over global memories during hybrid search",
-     "body": "Hybrid search applies a 1.15x scope boost to project-scope stores."},
-    {"type": "episodic", "summary": "fixed sqlite WAL checkpoint deadlock by setting busy_timeout",
-     "body": "The checkpoint deadlock appeared under concurrent writers; busy_timeout plus synchronous=NORMAL resolved it.",
-     "days_ago": 1},
-    {"type": "episodic", "summary": "the deadlock came from concurrent checkpoint threads",
-     "body": "Two checkpoint threads raced on the same WAL file.", "days_ago": 1},
-    {"type": "episodic", "summary": "deploy failed because the migrations job ran out of disk space",
-     "body": "The migrations job filled the disk; clearing old dumps let the deploy complete.", "days_ago": 2},
-    {"type": "episodic", "summary": "cleared the migrations job disk and re-ran the deploy successfully",
-     "body": "After clearing stale dumps the migrations job completed.", "days_ago": 2},
-    {"type": "episodic", "summary": "reviewed the authentication module and flagged token refresh handling",
-     "body": "The review flagged the refresh token rotation logic as fragile.", "days_ago": 3},
-    {"type": "episodic", "summary": "the auth module review flagged the refresh token rotation logic",
-     "body": "Refresh tokens were not rotated on use, which was filed as a follow-up.", "days_ago": 3},
-    {"type": "episodic", "summary": "profiling revealed an N+1 query in the project list endpoint",
-     "body": "The profiler showed the project list endpoint issuing one query per row.", "days_ago": 5},
-    {"type": "episodic", "summary": "the N+1 query was fixed by adding a join fetch",
-     "body": "A single join fetch replaced the per-row lookups.", "days_ago": 5},
-    {"type": "procedural", "summary": "run the memory tests with pytest tests/test_retrieval_and_eval.py",
-     "body": "Execute the retrieval and eval tests with the project venv pytest."},
-    {"type": "procedural", "summary": "run pytest from the repository root with the src path configured",
-     "body": "pyproject configures pythonpath=src so imports resolve from the repo root."},
-    {"type": "procedural", "summary": "add a memory with memory add --summary and --type",
-     "body": "The CLI add subcommand accepts a summary, type, and optional body."},
-    {"type": "procedural", "summary": "use the memory add subcommand to store a new record",
-     "body": "Records added via CLI start as provisional L1 memories."},
-    {"type": "procedural", "summary": "secrets are redacted by redact_secrets before upserting a record",
-     "body": "redact_secrets strips api keys, bearer tokens, and private key blocks."},
-    {"type": "procedural", "summary": "redaction strips api keys and bearer tokens before storage",
-     "body": "Any sk- or Bearer token is replaced with [REDACTED] before indexing."},
-    {"type": "procedural", "summary": "run memory consolidate to extract atoms from the session transcript",
-     "body": "Consolidation reads the session transcript and extracts candidate atoms."},
-    {"type": "procedural", "summary": "consolidation extracts atoms and applies the L1 to L3 gates",
-     "body": "The L1 to L3 gates include lazy merge, contradiction handling, and L3 promotion."},
+    {
+        "type": "semantic",
+        "summary": "agent-memory persists every memory as markdown plus a SQLite index",
+        "body": "Durability model: every MemoryRecord is written as markdown under memories/ and indexed in SQLite (FTS5 plus vectors).",
+    },
+    {
+        "type": "semantic",
+        "summary": "memory records are written as markdown files with YAML frontmatter",
+        "body": "The canonical serialization is YAML frontmatter plus a markdown header and body.",
+    },
+    {
+        "type": "semantic",
+        "summary": "memories follow an L1 raw observation, L2 merged, L3 core promotion hierarchy",
+        "body": "L1 atoms are extracted per turn, L2 merges duplicate observations, L3 is hand-curated core memory.",
+    },
+    {
+        "type": "semantic",
+        "summary": "L1 atoms are extracted per turn and promoted to L2 by lazy merge",
+        "body": "Lazy merge triggers when cosine similarity or jaccard similarity crosses the configured threshold.",
+    },
+    {
+        "type": "semantic",
+        "summary": "project scope lives in .agent-memory while global scope lives in ~/.agent-memory",
+        "body": "Scope separation keeps project-specific knowledge out of the global scope.",
+    },
+    {
+        "type": "semantic",
+        "summary": "project memories are boosted over global memories during hybrid search",
+        "body": "Hybrid search applies a 1.15x scope boost to project-scope stores.",
+    },
+    {
+        "type": "episodic",
+        "summary": "fixed sqlite WAL checkpoint deadlock by setting busy_timeout",
+        "body": "The checkpoint deadlock appeared under concurrent writers; busy_timeout plus synchronous=NORMAL resolved it.",
+        "days_ago": 1,
+    },
+    {
+        "type": "episodic",
+        "summary": "the deadlock came from concurrent checkpoint threads",
+        "body": "Two checkpoint threads raced on the same WAL file.",
+        "days_ago": 1,
+    },
+    {
+        "type": "episodic",
+        "summary": "deploy failed because the migrations job ran out of disk space",
+        "body": "The migrations job filled the disk; clearing old dumps let the deploy complete.",
+        "days_ago": 2,
+    },
+    {
+        "type": "episodic",
+        "summary": "cleared the migrations job disk and re-ran the deploy successfully",
+        "body": "After clearing stale dumps the migrations job completed.",
+        "days_ago": 2,
+    },
+    {
+        "type": "episodic",
+        "summary": "reviewed the authentication module and flagged token refresh handling",
+        "body": "The review flagged the refresh token rotation logic as fragile.",
+        "days_ago": 3,
+    },
+    {
+        "type": "episodic",
+        "summary": "the auth module review flagged the refresh token rotation logic",
+        "body": "Refresh tokens were not rotated on use, which was filed as a follow-up.",
+        "days_ago": 3,
+    },
+    {
+        "type": "episodic",
+        "summary": "profiling revealed an N+1 query in the project list endpoint",
+        "body": "The profiler showed the project list endpoint issuing one query per row.",
+        "days_ago": 5,
+    },
+    {
+        "type": "episodic",
+        "summary": "the N+1 query was fixed by adding a join fetch",
+        "body": "A single join fetch replaced the per-row lookups.",
+        "days_ago": 5,
+    },
+    {
+        "type": "procedural",
+        "summary": "run the memory tests with pytest tests/test_retrieval_and_eval.py",
+        "body": "Execute the retrieval and eval tests with the project venv pytest.",
+    },
+    {
+        "type": "procedural",
+        "summary": "run pytest from the repository root with the src path configured",
+        "body": "pyproject configures pythonpath=src so imports resolve from the repo root.",
+    },
+    {
+        "type": "procedural",
+        "summary": "add a memory with memory add --summary and --type",
+        "body": "The CLI add subcommand accepts a summary, type, and optional body.",
+    },
+    {
+        "type": "procedural",
+        "summary": "use the memory add subcommand to store a new record",
+        "body": "Records added via CLI start as provisional L1 memories.",
+    },
+    {
+        "type": "procedural",
+        "summary": "secrets are redacted by redact_secrets before upserting a record",
+        "body": "redact_secrets strips api keys, bearer tokens, and private key blocks.",
+    },
+    {
+        "type": "procedural",
+        "summary": "redaction strips api keys and bearer tokens before storage",
+        "body": "Any sk- or Bearer token is replaced with [REDACTED] before indexing.",
+    },
+    {
+        "type": "procedural",
+        "summary": "run memory consolidate to extract atoms from the session transcript",
+        "body": "Consolidation reads the session transcript and extracts candidate atoms.",
+    },
+    {
+        "type": "procedural",
+        "summary": "consolidation extracts atoms and applies the L1 to L3 gates",
+        "body": "The L1 to L3 gates include lazy merge, contradiction handling, and L3 promotion.",
+    },
     # Off-topic distractors that must not rank in the top-5.
-    {"type": "semantic", "summary": "the office coffee machine needs descaling every three months",
-     "body": "Facilities note about the shared kitchen appliance.", "distractor": True},
-    {"type": "episodic", "summary": "team offsite featured a long discussion about brand colors",
-     "body": "The offsite agenda was dominated by the brand palette discussion.",
-     "days_ago": 30, "distractor": True},
-    {"type": "procedural", "summary": "renew the domain registration before it lapses next quarter",
-     "body": "Administrative reminder about the annual domain renewal.", "distractor": True},
+    {
+        "type": "semantic",
+        "summary": "the office coffee machine needs descaling every three months",
+        "body": "Facilities note about the shared kitchen appliance.",
+        "distractor": True,
+    },
+    {
+        "type": "episodic",
+        "summary": "team offsite featured a long discussion about brand colors",
+        "body": "The offsite agenda was dominated by the brand palette discussion.",
+        "days_ago": 30,
+        "distractor": True,
+    },
+    {
+        "type": "procedural",
+        "summary": "renew the domain registration before it lapses next quarter",
+        "body": "Administrative reminder about the annual domain renewal.",
+        "distractor": True,
+    },
 ]
 
 
 def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _load_fixture_file(path: Path | str) -> list[dict[str, Any]]:
@@ -234,7 +320,10 @@ def _seed_store(
         if spec.get("distractor"):
             days_ago = 400
         created = (
-            (now - timedelta(days=days_ago)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            (now - timedelta(days=days_ago))
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z")
         )
         record = MemoryRecord(
             id=spec.get("id") or f"fx_{index:03d}",
@@ -275,8 +364,9 @@ def _matches_any_expected(record: MemoryRecord, expected: list[str]) -> bool:
     return any(phrase.lower().strip() in haystack for phrase in expected if phrase.strip())
 
 
-def _is_relevant(result_record: MemoryRecord, expected: list[str], intent: str,
-                 distractor_ids: set[str]) -> bool:
+def _is_relevant(
+    result_record: MemoryRecord, expected: list[str], intent: str, distractor_ids: set[str]
+) -> bool:
     if _matches_any_expected(result_record, expected):
         return True
     if result_record.id in distractor_ids:
@@ -335,7 +425,8 @@ def run_eval(
 
     owns_stores = stores is None
     cleanup_root: Path | None = None
-    if owns_stores:
+    active_stores: list[ScopeStore]
+    if stores is None:
         cleanup_root = (
             Path(tmp_root) if tmp_root else Path(tempfile.mkdtemp(prefix="agent-memory-eval-"))
         )
@@ -346,7 +437,9 @@ def run_eval(
         except Exception:
             shutil.rmtree(cleanup_root, ignore_errors=True)
             raise
-        stores = [project_store]
+        active_stores = [project_store]
+    else:
+        active_stores = list(stores)
 
     latencies: list[float] = []
     per_turn: list[dict[str, Any]] = []
@@ -365,7 +458,7 @@ def run_eval(
             time.sleep(0.0)
             try:
                 results = hybrid_search(
-                    query, stores, config=cfg, embedding_provider=provider, limit=limit
+                    query, active_stores, config=cfg, embedding_provider=provider, limit=limit
                 )
             finally:
                 latencies.append((time.perf_counter() - started) * 1000.0)

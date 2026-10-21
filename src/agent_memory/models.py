@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
-from typing import Any, Literal
 import uuid
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Literal
+
 import yaml
 
 MemoryType = Literal["semantic", "episodic", "procedural"]
@@ -19,12 +20,12 @@ TelemetryLabel = Literal["used", "ignored", "harmful"]
 
 def utc_now_iso() -> str:
     """Return current UTC timestamp in ISO-8601 format (Z suffix)."""
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def generate_memory_id(prefix: str = "mem") -> str:
     """Generate a sortable, collision-resistant memory identifier."""
-    ts = int(datetime.now(timezone.utc).timestamp() * 1000)
+    ts = int(datetime.now(UTC).timestamp() * 1000)
     rand = uuid.uuid4().hex[:8]
     return f"{prefix}_{ts:012x}_{rand}"
 
@@ -195,7 +196,9 @@ class MemoryRecord:
             superseded_by=meta.get("superseded_by"),
             ttl_policy=meta.get("ttl_policy", "permanent"),
             trigger=meta.get("trigger"),
-            success_rate=float(meta["success_rate"]) if meta.get("success_rate") is not None else None,
+            success_rate=float(meta["success_rate"])
+            if meta.get("success_rate") is not None
+            else None,
             version=int(meta.get("version", 1)),
             extra_provenance=list(meta.get("extra_provenance") or []),
             rel_path=rel_path,
@@ -203,13 +206,17 @@ class MemoryRecord:
 
     def format_for_injection(self, project_name: str | None = None) -> str:
         """Serialize record in the compact injection wire format from Section 8."""
-        scope_tag = f"project:{project_name}" if (self.scope == "project" and project_name) else self.scope
+        scope_tag = (
+            f"project:{project_name}" if (self.scope == "project" and project_name) else self.scope
+        )
         date_str = self.created_at[:10] if self.created_at else "unknown"
         header = (
             f"[memory:{self.type} | status:{self.status} | {scope_tag} | "
             f"recalled {self.recall_count}x | {date_str}]"
         )
-        prov = f"(provenance: session {self.source.session_id} turn {self.source.turn} id:{self.id})"
+        prov = (
+            f"(provenance: session {self.source.session_id} turn {self.source.turn} id:{self.id})"
+        )
         return f"{header}\n{self.content}\n{prov}"
 
 

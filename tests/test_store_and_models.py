@@ -15,18 +15,13 @@ retention guarantees called out in the Crew Fix & Review task:
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 import pytest
 import yaml
 
 from agent_memory.config import (
-    EmbeddingConfig,
-    ExtractorConfig,
     MemoryConfig,
-    RetrievalConfig,
-    ensure_scope_layout,
     load_config,
 )
 from agent_memory.models import (
@@ -38,7 +33,6 @@ from agent_memory.models import (
 )
 from agent_memory.redaction import contains_secret, redact_secrets
 from agent_memory.store import ScopeStore, tokenize_entities_and_terms
-
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -107,24 +101,38 @@ def test_upsert_writes_file_and_populates_all_indexes(store: ScopeStore, scope_d
     assert (scope_dir / rec.rel_path).is_file()
     # memories, memories_fts, file_index, vector_embeddings — every table
     # that claims to track this record has at least one row for it.
-    assert store.conn.execute(
-        "SELECT COUNT(*) AS c FROM memories WHERE id = ?", (rec.id,)
-    ).fetchone()["c"] == 1
-    assert store.conn.execute(
-        "SELECT COUNT(*) AS c FROM memories_fts WHERE id = ?", (rec.id,)
-    ).fetchone()["c"] == 1
-    assert store.conn.execute(
-        "SELECT COUNT(*) AS c FROM file_index WHERE memory_id = ?", (rec.id,)
-    ).fetchone()["c"] == 1
-    assert store.conn.execute(
-        "SELECT COUNT(*) AS c FROM vector_embeddings WHERE memory_id = ?", (rec.id,)
-    ).fetchone()["c"] == 1
+    assert (
+        store.conn.execute("SELECT COUNT(*) AS c FROM memories WHERE id = ?", (rec.id,)).fetchone()[
+            "c"
+        ]
+        == 1
+    )
+    assert (
+        store.conn.execute(
+            "SELECT COUNT(*) AS c FROM memories_fts WHERE id = ?", (rec.id,)
+        ).fetchone()["c"]
+        == 1
+    )
+    assert (
+        store.conn.execute(
+            "SELECT COUNT(*) AS c FROM file_index WHERE memory_id = ?", (rec.id,)
+        ).fetchone()["c"]
+        == 1
+    )
+    assert (
+        store.conn.execute(
+            "SELECT COUNT(*) AS c FROM vector_embeddings WHERE memory_id = ?", (rec.id,)
+        ).fetchone()["c"]
+        == 1
+    )
     # Total row counts stay in lock-step.
     assert _row_count(store, "vector_embeddings") == _row_count(store, "memories")
 
 
 def test_upsert_redacts_summary_and_body(store: ScopeStore, scope_dir: Path) -> None:
-    rec = _make_record(summary="Bearer abcdefghijklmnopqrst token", body="api_key=abcdefghijklmnopqrst env")
+    rec = _make_record(
+        summary="Bearer abcdefghijklmnopqrst token", body="api_key=abcdefghijklmnopqrst env"
+    )
     store.upsert_record(rec)
     md = (scope_dir / rec.rel_path).read_text(encoding="utf-8")
     assert "abcdefghijklmnopqrst" not in md
@@ -138,11 +146,17 @@ def test_upsert_redacts_secrets_inside_entities(store: ScopeStore, scope_dir: Pa
     md = (scope_dir / rec.rel_path).read_text(encoding="utf-8")
     assert secret not in md
     assert "[REDACTED]" in md
-    ents = json.loads(store.conn.execute("SELECT entities FROM memories WHERE id = ?", (rec.id,)).fetchone()["entities"])
+    ents = json.loads(
+        store.conn.execute("SELECT entities FROM memories WHERE id = ?", (rec.id,)).fetchone()[
+            "entities"
+        ]
+    )
     assert secret not in " ".join(ents)
 
 
-def test_status_archived_moves_file_and_preserves_record(store: ScopeStore, scope_dir: Path) -> None:
+def test_status_archived_moves_file_and_preserves_record(
+    store: ScopeStore, scope_dir: Path
+) -> None:
     rec = _make_record()
     store.upsert_record(rec)
     before_path = scope_dir / rec.rel_path
@@ -189,11 +203,15 @@ def test_sync_added_updated_removed(store: ScopeStore, scope_dir: Path) -> None:
     assert store.get_record(rec2.id) is None
 
 
-def test_sync_redacts_secrets_in_entities_for_external_files(store: ScopeStore, scope_dir: Path) -> None:
+def test_sync_redacts_secrets_in_entities_for_external_files(
+    store: ScopeStore, scope_dir: Path
+) -> None:
     """Markdown written by another tool may carry unredacted entities;
     sync() must scrub them before they reach the index."""
     secret = "sk-" + "abcdef0123456789abcdef01"
-    rec = _make_record(summary="sync-redact", body="", entities=[f"path:src/leak-{secret}.py", "topic:auth"])
+    rec = _make_record(
+        summary="sync-redact", body="", entities=[f"path:src/leak-{secret}.py", "topic:auth"]
+    )
     rec.rel_path = store.target_rel_path(rec)
     target = _write_record_markdown(scope_dir, rec)
     md = target.read_text(encoding="utf-8")
@@ -202,12 +220,18 @@ def test_sync_redacts_secrets_in_entities_for_external_files(store: ScopeStore, 
         target.write_text(md, encoding="utf-8")
 
     store.sync()
-    ents = json.loads(store.conn.execute("SELECT entities FROM memories WHERE id = ?", (rec.id,)).fetchone()["entities"])
+    ents = json.loads(
+        store.conn.execute("SELECT entities FROM memories WHERE id = ?", (rec.id,)).fetchone()[
+            "entities"
+        ]
+    )
     assert secret not in " ".join(ents)
     assert "[REDACTED]" in " ".join(ents)
 
 
-def test_sync_creates_vector_embeddings_row_for_external_file(store: ScopeStore, scope_dir: Path) -> None:
+def test_sync_creates_vector_embeddings_row_for_external_file(
+    store: ScopeStore, scope_dir: Path
+) -> None:
     rec = _make_record(summary="vector-coverage")
     rec.rel_path = store.target_rel_path(rec)
     _write_record_markdown(scope_dir, rec)
@@ -215,7 +239,9 @@ def test_sync_creates_vector_embeddings_row_for_external_file(store: ScopeStore,
     store.sync()
     after = _row_count(store, "vector_embeddings")
     assert after - before == 1
-    row = store.conn.execute("SELECT dim FROM vector_embeddings WHERE memory_id = ?", (rec.id,)).fetchone()
+    row = store.conn.execute(
+        "SELECT dim FROM vector_embeddings WHERE memory_id = ?", (rec.id,)
+    ).fetchone()
     assert row is not None and row["dim"] == 384
 
 
@@ -231,7 +257,11 @@ def test_upsert_preserves_real_embedding(store: ScopeStore) -> None:
     store.upsert_record(rec, embedding=real)
     rec.body = "still alive"
     store.upsert_record(rec)  # no embedding passed
-    stored = json.loads(store.conn.execute("SELECT vector_json FROM vector_embeddings WHERE memory_id = ?", (rec.id,)).fetchone()["vector_json"])
+    stored = json.loads(
+        store.conn.execute(
+            "SELECT vector_json FROM vector_embeddings WHERE memory_id = ?", (rec.id,)
+        ).fetchone()["vector_json"]
+    )
     assert stored == real
 
 
@@ -239,7 +269,12 @@ def test_delete_removes_vector_row(store: ScopeStore) -> None:
     rec = _make_record(summary="to-delete")
     store.upsert_record(rec)
     store.delete_record(rec.id)
-    assert store.conn.execute("SELECT COUNT(*) AS c FROM vector_embeddings WHERE memory_id = ?", (rec.id,)).fetchone()["c"] == 0
+    assert (
+        store.conn.execute(
+            "SELECT COUNT(*) AS c FROM vector_embeddings WHERE memory_id = ?", (rec.id,)
+        ).fetchone()["c"]
+        == 0
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -284,7 +319,9 @@ def test_entity_graph_weights_decrement_on_delete(store: ScopeStore) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_config_defaults_when_only_home_config_exists(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_config_defaults_when_only_home_config_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     home = tmp_path / "home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
@@ -311,10 +348,14 @@ def test_config_global_overrides_defaults(tmp_path: Path, monkeypatch: pytest.Mo
 def test_config_project_overrides_global(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gdir = tmp_path / "global-am"
     gdir.mkdir()
-    (gdir / "config.yaml").write_text(yaml.safe_dump({"embedding": {"dimension": 256}}), encoding="utf-8")
+    (gdir / "config.yaml").write_text(
+        yaml.safe_dump({"embedding": {"dimension": 256}}), encoding="utf-8"
+    )
     pdir = tmp_path / "project-am"
     pdir.mkdir()
-    (pdir / "config.yaml").write_text(yaml.safe_dump({"embedding": {"dimension": 128}}), encoding="utf-8")
+    (pdir / "config.yaml").write_text(
+        yaml.safe_dump({"embedding": {"dimension": 128}}), encoding="utf-8"
+    )
     monkeypatch.delenv("AGENT_MEMORY_PROJECT_DIR", raising=False)
     cfg = load_config(cwd=tmp_path, global_dir=gdir, project_dir=pdir)
     assert cfg.embedding.dimension == 128
@@ -327,11 +368,14 @@ def test_config_env_overrides_file(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     # to the same configuration the explicit-arg path does.
     gdir = tmp_path / "global-am"
     gdir.mkdir()
-    (gdir / "config.yaml").write_text(yaml.safe_dump({"embedding": {"dimension": 192}}), encoding="utf-8")
+    (gdir / "config.yaml").write_text(
+        yaml.safe_dump({"embedding": {"dimension": 192}}), encoding="utf-8"
+    )
     monkeypatch.setenv("AGENT_MEMORY_GLOBAL_DIR", str(gdir))
     monkeypatch.delenv("AGENT_MEMORY_PROJECT_DIR", raising=False)
     cfg = load_config(cwd=tmp_path)
     assert cfg.embedding.dimension == 192
+
 
 # ---------------------------------------------------------------------------
 # Secret patterns: every contract-required class is redacted
@@ -346,8 +390,14 @@ SECRET_CASES = [
     ("Slack " + "xoxb-" + "123456789012-123456789012-abcdefghijklmnop", "xoxb-"),
     ("Slack user " + "xoxp-" + "123456789012-123456789012-abcdefghijklmn", "xoxp-"),
     ("AWS " + "AKIA" + "IOSFODNN7EXAMPLE was leaked", "AKIA"),
-    ("-----BEGIN RSA " + "PRIVATE KEY-----\nABC\n-----END RSA " + "PRIVATE KEY-----", "PRIVATE KEY"),
-    ("-----BEGIN OPENSSH " + "PRIVATE KEY-----\nXYZ\n-----END OPENSSH " + "PRIVATE KEY-----", "OPENSSH"),
+    (
+        "-----BEGIN RSA " + "PRIVATE KEY-----\nABC\n-----END RSA " + "PRIVATE KEY-----",
+        "PRIVATE KEY",
+    ),
+    (
+        "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nXYZ\n-----END OPENSSH " + "PRIVATE KEY-----",
+        "OPENSSH",
+    ),
     ("Authorization: Bearer " + "abcdefghijklmnopqrstuv", "Bearer abc"),
     ("user provided api_key=" + "abcdefghijklmnopqrst", "abcdefghijklmnopqrst"),
     ("configured password: " + "abcdefghijklmnopqrst", "abcdefghijklmnopqrst"),
@@ -387,9 +437,12 @@ def test_redaction_is_idempotent_and_prefix_specific() -> None:
 def test_contains_secret_classifies_text() -> None:
     assert contains_secret("sk-" + "abcdefghijklmnopqrst1234") is True
     assert contains_secret("password: " + "abcdefghijklmnopqrst") is True
-    assert contains_secret(
-        "-----BEGIN RSA " + "PRIVATE KEY-----\nABC\n-----END RSA " + "PRIVATE KEY-----"
-    ) is True
+    assert (
+        contains_secret(
+            "-----BEGIN RSA " + "PRIVATE KEY-----\nABC\n-----END RSA " + "PRIVATE KEY-----"
+        )
+        is True
+    )
     assert contains_secret("clean prose") is False
     assert contains_secret("") is False
 
@@ -397,6 +450,7 @@ def test_contains_secret_classifies_text() -> None:
 # ---------------------------------------------------------------------------
 # Core memory file (core.md) read/write
 # ---------------------------------------------------------------------------
+
 
 def test_core_md_write_and_read_round_trip(store: ScopeStore) -> None:
     assert "Core Memory" in store.read_core_md()  # default template exists
@@ -410,6 +464,7 @@ def test_core_md_write_and_read_round_trip(store: ScopeStore) -> None:
 # ---------------------------------------------------------------------------
 # Working state persistence (working/<session_id>.json)
 # ---------------------------------------------------------------------------
+
 
 def _state(session_id: str = "ses_one") -> SessionWorkingState:
     return SessionWorkingState(
@@ -449,13 +504,12 @@ def test_working_state_missing_and_timestamped(store: ScopeStore) -> None:
 # Recall events + recent-ignored novelty filter
 # ---------------------------------------------------------------------------
 
+
 def test_log_recall_event_persists(store: ScopeStore) -> None:
     rid = generate_memory_id()
     store.upsert_record(_make_record(rid=rid))
     store.log_recall_event("ses_1", rid, "used", reason="matched query")
-    row = store.conn.execute(
-        "SELECT * FROM recall_events WHERE memory_id = ?", (rid,)
-    ).fetchone()
+    row = store.conn.execute("SELECT * FROM recall_events WHERE memory_id = ?", (rid,)).fetchone()
     assert row is not None
     assert row["label"] == "used"
     assert row["reason"] == "matched query"
@@ -486,6 +540,7 @@ def test_get_recent_ignored_ids_empty_and_zero_window(store: ScopeStore) -> None
 # Tokenizer: structured entities + normalized terms
 # ---------------------------------------------------------------------------
 
+
 def test_tokenize_extracts_structured_entities_and_tools() -> None:
     text = "Errors in path:src/foo.py relate to symbol:auth_login and error:ErrAuth"
     entities, _terms = tokenize_entities_and_terms(text)
@@ -501,3 +556,55 @@ def test_tokenize_normalizes_terms_and_filters_stop_words() -> None:
     assert terms.count("auth") == 1 and terms.count("token") == 1
     assert tokenize_entities_and_terms("") == ([], [])
     assert tokenize_entities_and_terms("the and or with by is are")[1] == []
+
+
+def test_n_plus_one_query_counter_feature_flags_and_observability(
+    store: ScopeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_memory.config import FeatureFlags
+    from agent_memory.logging import (
+        capture_exception,
+        evaluate_alerts,
+        get_analytics_summary,
+        get_breadcrumbs,
+        get_trace_id,
+        record_analytics_event,
+        trace_context,
+    )
+
+    # 1. SQLite query budget + N+1 query detection
+    rec = _make_record(summary="Batch query check")
+    store.upsert_record(rec)
+    with store.count_queries(max_queries=5, max_n_plus_one=3) as qc:
+        rows = store.list_records()
+        assert len(rows) == 1
+    assert qc.count >= 1
+    assert qc.n_plus_one_patterns == {}
+
+    with pytest.raises(AssertionError, match="N\\+1 SQLite query pattern"):
+        with store.count_queries(max_n_plus_one=2):
+            for _ in range(4):
+                store.get_record(rec.id)
+
+    # 2. FeatureFlags + env overrides
+    flags = FeatureFlags(custom={"beta_reranker": False})
+    assert flags.is_enabled("hybrid_rrf") is True
+    assert flags.is_enabled("beta_reranker") is False
+    monkeypatch.setenv("AGENT_MEMORY_FLAGS", "beta_reranker=true,!hybrid_rrf")
+    assert flags.is_enabled("beta_reranker") is True
+    assert flags.is_enabled("hybrid_rrf") is False
+
+    # 3. Distributed tracing, breadcrumbs, error capture, alerts, and analytics
+    with trace_context("test.operation", session_id="ses_obs") as tid:
+        assert tid.startswith("tr_")
+        assert get_trace_id() == tid
+        record_analytics_event("test.event", {"scope": "project"})
+    assert get_analytics_summary().get("test.event", 0) >= 1
+    assert any(b["message"] == "test.operation" for b in get_breadcrumbs())
+
+    err_report = capture_exception(
+        ValueError("bad token sk-" + "abcdef0123456789abcdef01"), "test.op"
+    )
+    assert "[REDACTED]" in err_report["error_message"]
+    alerts = evaluate_alerts({"p95_latency_ms": 210.0, "overall_recall_at_5": 0.95})
+    assert len(alerts) == 1 and alerts[0]["alert"] == "high_search_latency_p95"

@@ -10,7 +10,8 @@ import shutil
 import subprocess
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -51,8 +52,6 @@ def _iso_to_datetime(value: str | None) -> datetime | None:
         return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return None
-
-
 
 
 def _turn_text(turn: dict[str, Any]) -> str:
@@ -218,8 +217,8 @@ def get_extraction_prompt_and_schema(
         "3. Atom types: `semantic` (facts/conventions/preferences), `episodic`\n"
         "   (what happened in this session, error/resolution pairs), `procedural`\n"
         "   (repeating how-to that could become a skill; include a `trigger` fingerprint).\n"
-        "4. Set `confidence: \"user-stated\"` only when the human said it directly; use\n"
-        "   `\"agent-inferred\"` otherwise. Never invent `verified`.\n"
+        '4. Set `confidence: "user-stated"` only when the human said it directly; use\n'
+        '   `"agent-inferred"` otherwise. Never invent `verified`.\n'
         "5. Use structured entities (`repo:<name>`, `path:<path>`, `symbol:<name>`,\n"
         "   `error:<message>`, `tool:<name>`, `topic:<name>`).\n"
         "6. If an atom contradicts a memory that was injected this session, set `contradicts_id`\n"
@@ -249,6 +248,7 @@ def get_extraction_prompt_and_schema(
 
 
 def _coerce_atoms(parsed: Any) -> list[CandidateAtom]:
+    items: Any
     if isinstance(parsed, list):
         items = parsed
     elif isinstance(parsed, dict):
@@ -306,7 +306,6 @@ def _extract_cli(command: str, prompt: str) -> dict[str, Any] | None:
     if completed.returncode != 0:
         return None
     return _safe_json(completed.stdout)
-
 
 
 def _extract_api(config: ExtractorConfig, prompt: str) -> dict[str, Any] | None:
@@ -384,9 +383,7 @@ _PREFERENCE_RE = re.compile(
 _NEGATED_PREFERENCE_RE = re.compile(
     r"\b(?:don'?t|do not|never)\s+(?:prefer|use|like|want)\b", flags=re.IGNORECASE
 )
-_TODO_RE = re.compile(
-    r"\b(TODO|FIXME|XXX|HACK)\b[:\s(]", flags=re.IGNORECASE
-)
+_TODO_RE = re.compile(r"\b(TODO|FIXME|XXX|HACK)\b[:\s(]", flags=re.IGNORECASE)
 _ERROR_RE = re.compile(
     r"(?:(?:^|\n)\s*(?:error|traceback|exception|failure)[:\s].{0,200})"
     r"|(?:error:[^\n]{0,200})",
@@ -397,8 +394,12 @@ _DECISION_RE = re.compile(
     r"going\s+with|ruling\s+out|settled\s+on)\b",
     flags=re.IGNORECASE,
 )
-_CODE_ENTITY_RE = re.compile(r"(?:^|[\s(\"'`])(repo:[A-Za-z0-9_.\-/]+|path:[A-Za-z0-9_./\-]+|symbol:[A-Za-z0-9_.\-]+|error:[A-Za-z0-9_.\- ]{1,80}|tool:[A-Za-z0-9_.\-]+|topic:[A-Za-z0-9_.\- ]{1,60})", flags=re.IGNORECASE)
+_CODE_ENTITY_RE = re.compile(
+    r"(?:^|[\s(\"'`])(repo:[A-Za-z0-9_.\-/]+|path:[A-Za-z0-9_./\-]+|symbol:[A-Za-z0-9_.\-]+|error:[A-Za-z0-9_.\- ]{1,80}|tool:[A-Za-z0-9_.\-]+|topic:[A-Za-z0-9_.\- ]{1,60})",
+    flags=re.IGNORECASE,
+)
 _COMMAND_ENTITY_RE = re.compile(r"`([a-z][a-z0-9_\-]{1,30}(?:\s+[a-z0-9_\-]{1,20})?)`")
+
 
 def _entities_from_text(text: str) -> list[str]:
     found = [m.strip().lower() for m in _CODE_ENTITY_RE.findall(text)]
@@ -564,9 +565,7 @@ def _coerce_result(parsed: dict[str, Any] | None) -> dict[str, Any] | None:
     """Normalize a parsed external response; None if it carries no usable atoms."""
     if not isinstance(parsed, dict):
         return None
-    if not isinstance(parsed.get("atoms"), list) and not isinstance(
-        parsed.get("open_loops"), list
-    ):
+    if not isinstance(parsed.get("atoms"), list) and not isinstance(parsed.get("open_loops"), list):
         return None
     open_loops = parsed.get("open_loops")
     if open_loops is None:
@@ -610,7 +609,10 @@ def _thresholds(config: RetrievalConfig | None) -> MergeThresholds:
     if config is not None:
         cosine = getattr(config, "l2_merge_cosine_threshold", None)
         jaccard = getattr(config, "l2_merge_jaccard_threshold", None)
-        return (float(cosine) if cosine is not None else 0.88, float(jaccard) if jaccard is not None else 0.75)
+        return (
+            float(cosine) if cosine is not None else 0.88,
+            float(jaccard) if jaccard is not None else 0.75,
+        )
     return (0.88, 0.75)
 
 
@@ -674,7 +676,11 @@ def _stage_l3_candidate(
     try:
         existing_staged = store.list_records(status="staged", include_archived=True)
         for cand in existing_staged or []:
-            if cand.level == "L3" and cand.supersedes == record.id:
+            if (
+                isinstance(cand, MemoryRecord)
+                and cand.level == "L3"
+                and cand.supersedes == record.id
+            ):
                 return cand
     except Exception:
         pass
@@ -695,7 +701,10 @@ def _stage_l3_candidate(
         ttl_policy="permanent",
     )
     try:
-        return store.upsert_record(promoted, embedding=_maybe_embedding(embedding_provider, promoted.content))
+        saved = store.upsert_record(
+            promoted, embedding=_maybe_embedding(embedding_provider, promoted.content)
+        )
+        return saved if isinstance(saved, MemoryRecord) else promoted
     except Exception:
         return None
 
@@ -727,7 +736,7 @@ def _find_duplicate(
             embedded = None
         if embedded:
             texts = [atom_text] + [r.content for r in candidates or []]
-            for text, vector in zip(texts, embedded):
+            for text, vector in zip(texts, embedded, strict=False):
                 if isinstance(vector, (list, tuple)) and vector:
                     vectors[text] = [float(x) for x in vector]
     best: tuple[float, MemoryRecord] | None = None
@@ -784,15 +793,16 @@ def _merge_atom_into_record(
             combined_body = f"- {addition}"
         target.body = combined_body
     vector = _first_vector(embedding_provider, [target.content]) if embedding_provider else None
-    return store.upsert_record(target, embedding=vector)
+    saved = store.upsert_record(target, embedding=vector)
+    return saved if isinstance(saved, MemoryRecord) else target
 
 
 def ingest_extracted_atoms(
     store: Any,
     session_id: str,
-    atoms: list[CandidateAtom | dict[str, Any]],
+    atoms: Sequence[CandidateAtom | dict[str, Any]],
     open_loops: list[str] | None = None,
-    telemetry: list[TelemetryItem | dict[str, Any]] | None = None,
+    telemetry: Sequence[TelemetryItem | dict[str, Any]] | None = None,
     config: RetrievalConfig | None = None,
     embedding_provider: Any = None,
     agent: str = "cli",
@@ -809,9 +819,7 @@ def ingest_extracted_atoms(
     skipped: list[str] = []
     threshold = _thresholds(config)
     promotion_threshold = (
-        int(getattr(config, "l3_promotion_recall_threshold", 3))
-        if config is not None
-        else 3
+        int(getattr(config, "l3_promotion_recall_threshold", 3)) if config is not None else 3
     )
 
     normalized_atoms: list[CandidateAtom] = []
@@ -831,9 +839,11 @@ def ingest_extracted_atoms(
             _get_active(store, atom.contradicts_id) if atom.contradicts_id else None
         )
         if contradiction_target is not None:
-            outcome = _handle_contradiction(store, contradiction_target, atom, session_id, agent=agent)
+            outcome = _handle_contradiction(
+                store, contradiction_target, atom, session_id, agent=agent
+            )
             if outcome is None:
-                skipped.append(atom.contradicts_id)
+                skipped.append(atom.contradicts_id or "contradiction")
             else:
                 saved, action = outcome
                 if action == "supersede":
@@ -895,10 +905,7 @@ def _apply_status_gate(record: MemoryRecord) -> str:
     if record.type == "procedural":
         record.status = "staged"
         return "staged"
-    if record.source.confidence == "user-stated" or (
-        isinstance(getattr(record, "trigger", None), dict)
-        and record.type == "procedural"
-    ):
+    if record.source.confidence == "user-stated":
         record.status = "verified"
         return "verified_core" if _is_foundational(record) else "verified"
     record.status = "provisional"
@@ -974,9 +981,11 @@ def _summary_in_core_md(store: Any, summary: str) -> bool:
             return True
     return False
 
+
 def _get_active(store: Any, memory_id: str) -> MemoryRecord | None:
     try:
-        return store.get_record(memory_id)
+        rec = store.get_record(memory_id)
+        return rec if isinstance(rec, MemoryRecord) else None
     except Exception:
         return None
 
@@ -991,8 +1000,12 @@ def _contradicts(atom: CandidateAtom, record: MemoryRecord) -> bool:
     if not shared:
         return False
     atom_negative = bool(re.search(r"\b(?:never|don'?t|do not|avoid|stop)\b", atom.summary, re.I))
-    record_negative = bool(re.search(r"\b(?:never|don'?t|do not|avoid|stop)\b", record.summary, re.I))
+    record_negative = bool(
+        re.search(r"\b(?:never|don'?t|do not|avoid|stop)\b", record.summary, re.I)
+    )
     return atom_negative != record_negative and bool(shared)
+
+
 def _handle_contradiction(
     store: Any,
     target: MemoryRecord,
@@ -1031,7 +1044,9 @@ def _handle_contradiction(
         except Exception:
             return None
         try:
-            store.log_recall_event(session_id, saved.id, "harmful", "contradicts verified " + target.id)
+            store.log_recall_event(
+                session_id, saved.id, "harmful", "contradicts verified " + target.id
+            )
         except Exception:
             pass
         return saved, "stage"
@@ -1091,6 +1106,8 @@ def _find_session_summary(store: Any, session_id: str) -> MemoryRecord | None:
     except Exception:
         return None
     for record in records or []:
+        if not isinstance(record, MemoryRecord):
+            continue
         if session_id in (record.summary or ""):
             return record
         if record.source is not None and getattr(record.source, "session_id", "") == session_id:
@@ -1106,7 +1123,7 @@ def _find_session_summary(store: Any, session_id: str) -> MemoryRecord | None:
 
 def apply_telemetry(
     store: Any,
-    telemetry: list[TelemetryItem | dict[str, Any]],
+    telemetry: Sequence[TelemetryItem | dict[str, Any]],
     session_id: str = "manual",
     config: RetrievalConfig | None = None,
     embedding_provider: Any = None,
@@ -1231,7 +1248,8 @@ def dispute_memory(
     except Exception:
         pass
     try:
-        return store.upsert_record(record)
+        saved = store.upsert_record(record)
+        return saved if isinstance(saved, MemoryRecord) else record
     except Exception:
         return record
 
@@ -1340,7 +1358,7 @@ def run_gc(store: Any, archive_days: int = 90) -> dict[str, int]:
     except Exception:
         records = []
 
-    cutoff = datetime.now(timezone.utc) - timedelta(days=int(archive_days))
+    cutoff = datetime.now(UTC) - timedelta(days=int(archive_days))
     active = [
         record
         for record in records or []
@@ -1422,7 +1440,9 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> int:
                         }
                     ]
                     if (victim.body or "").strip() and victim.summary not in (keeper.body or ""):
-                        keeper.body = (keeper.body or "").strip() + "\n" + (victim.body or "").strip()
+                        keeper.body = (
+                            (keeper.body or "").strip() + "\n" + (victim.body or "").strip()
+                        )
                     try:
                         store.upsert_record(keeper)
                         store.archive_record(victim.id, superseded_by=keeper.id)
@@ -1449,7 +1469,7 @@ def _rotate_transcripts(scope_dir: Path, cutoff: datetime) -> int:
     for entry in sorted(transcripts_dir.iterdir()):
         if not entry.is_file() or entry.suffix != ".jsonl":
             continue
-        mtime = datetime.fromtimestamp(entry.stat().st_mtime, tz=timezone.utc)
+        mtime = datetime.fromtimestamp(entry.stat().st_mtime, tz=UTC)
         if mtime < cutoff:
             archive_dir.mkdir(parents=True, exist_ok=True)
             target = archive_dir / entry.name
@@ -1538,7 +1558,6 @@ def _summarize_doc(text: str, rel: str) -> tuple[str, str, str]:
         (line.lstrip("#").strip() for line in lines if line.strip().startswith("#")),
         "",
     )
-    prose = "\n".join(line for line in lines if not line.strip().startswith("<!--"))
     if not title:
         title = Path(rel).stem.replace("_", " ").replace("-", " ").strip() or rel
     summary = f"Project doc ({rel}): {title}".strip()
@@ -1546,7 +1565,9 @@ def _summarize_doc(text: str, rel: str) -> tuple[str, str, str]:
         (index for index, line in enumerate(lines) if line.strip().startswith("#")),
         0,
     )
-    body_lines = [line for line in lines[first_heading_index + 1 :] if not line.strip().startswith("<!--")]
+    body_lines = [
+        line for line in lines[first_heading_index + 1 :] if not line.strip().startswith("<!--")
+    ]
     body = "\n".join(body_lines).strip()
     if not body:
         body = title

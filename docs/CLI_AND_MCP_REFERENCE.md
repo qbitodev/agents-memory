@@ -1,0 +1,36 @@
+# CLI & MCP Reference (Auto-Generated)
+
+> Generated automatically by `scripts/generate_docs.py` from `agent_memory.cli` and `agent_memory.mcp_server`.
+
+## `memory` CLI Subcommands
+
+| Subcommand | Description |
+| --- | --- |
+| `memory adapter-config` | usage: memory adapter-config [-h] {claude-code,droid,amp,opencode} |
+| `memory add` | usage: memory add [-h] [--type {semantic,episodic,procedural}] |
+| `memory consolidate` | usage: memory consolidate [-h] [--session-id SESSION_ID] [--agent AGENT] |
+| `memory dispute` | usage: memory dispute [-h] [--id FLAG_ID] [--reason FLAG_REASON] [id] [reason] |
+| `memory eval` | usage: memory eval [-h] [--fixtures FIXTURES] |
+| `memory explain` | usage: memory explain [-h] [--id FLAG_ID] [id] |
+| `memory forget` | usage: memory forget [-h] [--id FLAG_ID] [id] |
+| `memory gc` | usage: memory gc [-h] [--days DAYS] |
+| `memory hook` | usage: memory hook [-h] [--payload-json PAYLOAD_JSON] |
+| `memory import-docs` | usage: memory import-docs [-h] [--repo REPO] |
+| `memory recall` | usage: memory recall [-h] [--limit LIMIT] entity |
+| `memory review` | usage: memory review [-h] [--action {list,approve,reject}] [--id FLAG_ID] |
+| `memory search` | usage: memory search [-h] [--type {semantic,episodic,procedural}] |
+| `memory session-start` | usage: memory session-start [-h] [--file FILES] [--task TASK] |
+| `memory sync` | usage: memory sync [-h] [--rebuild] |
+| `memory telemetry` | usage: memory telemetry [-h] [--session-id SESSION_ID] |
+
+## `agent-memory` MCP Tools
+
+| Tool Name | Summary |
+| --- | --- |
+| `memory_add` | Explicitly store a memory record (user-stated indexes as verified; agent-inferred indexes as provisional or stages skills). |
+| `memory_consolidate` | Dual-mode L1 session consolidation. Call with no atoms to receive the extraction schema/prompt, or pass extracted atoms + telemetry to ingest them. |
+| `memory_dispute` | Challenge an inaccurate or harmful memory -> demotes it immediately to staging for human review. |
+| `memory_forget` | Delete a memory record by ID from both the markdown store and SQLite index. |
+| `memory_recall` | Retrieve all active memories and 1-hop related entities for an entity (e.g. path:src/auth.py, topic:auth). |
+| `memory_review` | List, approve, or reject pending candidate memories in staging/. |
+| `memory_search` | Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). |

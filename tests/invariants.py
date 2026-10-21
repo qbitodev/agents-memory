@@ -33,7 +33,6 @@ staged L3 clone next to its own source record.
 from __future__ import annotations
 
 import json
-import sqlite3
 from pathlib import Path
 from typing import Any
 
@@ -72,7 +71,9 @@ def _scope_violations(
 
     # --- Law 1: Markdown <-> SQLite bijection ----------------------------
     indexed = q("SELECT id, rel_path, status FROM memories")
-    file_index = {row[0]: row[3] for row in q("SELECT rel_path, mtime_ns, sha256, memory_id FROM file_index")}
+    file_index = {
+        row[0]: row[3] for row in q("SELECT rel_path, mtime_ns, sha256, memory_id FROM file_index")
+    }
     for memory_id, rel_path, _status in indexed:
         if not rel_path:
             out.append(f"L1: {memory_id} has no rel_path")
@@ -82,9 +83,7 @@ def _scope_violations(
         if rel_path not in file_index:
             out.append(f"L1: {memory_id} -> no file_index row for {rel_path}")
         elif file_index[rel_path] != memory_id:
-            out.append(
-                f"L1: {memory_id} -> file_index maps {rel_path} to {file_index[rel_path]}"
-            )
+            out.append(f"L1: {memory_id} -> file_index maps {rel_path} to {file_index[rel_path]}")
 
     # --- Law 2: index parity ---------------------------------------------
     non_archived = [row[0] for row in q("SELECT id FROM memories WHERE status != 'archived'")]
@@ -112,9 +111,7 @@ def _scope_violations(
             continue
         if redact_secrets(text) != text:
             out.append(f"L3: unredacted secret in {path.relative_to(root)}")
-    for memory_id, summary, body, entities in q(
-        "SELECT id, summary, body, entities FROM memories"
-    ):
+    for memory_id, summary, body, entities in q("SELECT id, summary, body, entities FROM memories"):
         for field, value in (("summary", summary), ("body", body), ("entities", entities)):
             if value and redact_secrets(value) != value:
                 out.append(f"L3: unredacted secret in memories.{field} of {memory_id}")
@@ -185,8 +182,7 @@ def _retrieval_violations(engine: MemoryEngine) -> list[str]:
             out.append(f"L5: search returned archived record {record.id}")
         if record.status == "staged" and record.level == "L3" and record.supersedes:
             out.append(
-                f"L5: search returned staged L3 clone {record.id} "
-                f"(supersedes {record.supersedes})"
+                f"L5: search returned staged L3 clone {record.id} (supersedes {record.supersedes})"
             )
     return out
 
@@ -226,11 +222,7 @@ def assert_memory_invariants(
     Raises:
         AssertionError: with every violation collected, not just the first.
     """
-    violations = collect_violations(
-        engine, check_vector_parity=check_vector_parity
-    )
+    violations = collect_violations(engine, check_vector_parity=check_vector_parity)
     if violations:
         listing = "\n".join(f"  - {item}" for item in violations)
-        raise AssertionError(
-            f"{len(violations)} invariant violation(s):\n{listing}"
-        )
+        raise AssertionError(f"{len(violations)} invariant violation(s):\n{listing}")

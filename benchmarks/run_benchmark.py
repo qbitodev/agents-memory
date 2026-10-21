@@ -18,6 +18,7 @@ import argparse
 import json
 import sys
 import tempfile
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -95,7 +96,9 @@ def _pack_stores(fixtures_path: Path, tmp_root: Path | None) -> list[Any] | None
     from agent_memory.eval_harness import make_eval_store
 
     provider = get_embedding_provider()
-    root = tmp_root if tmp_root is not None else Path(tempfile.mkdtemp(prefix="agent-memory-bench-"))
+    root = (
+        tmp_root if tmp_root is not None else Path(tempfile.mkdtemp(prefix="agent-memory-bench-"))
+    )
     store = make_eval_store(root / "pack-project", provider)
     _seed_pack_records(store, loaded["records"], provider)
     return [store]
@@ -111,15 +114,18 @@ def _load_pack(fixtures_path: Path) -> Any:
 
 def _seed_pack_records(store: Any, records: list[dict[str, Any]], provider: Any) -> None:
     """Seed a pack's own corpus into an eval store, mirroring the harness seeding."""
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for index, spec in enumerate(records):
         days_ago = int(spec.get("days_ago", index % 7))
         if spec.get("distractor"):
             days_ago = 400
         created = (
-            (now - timedelta(days=days_ago)).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+            (now - timedelta(days=days_ago))
+            .replace(microsecond=0)
+            .isoformat()
+            .replace("+00:00", "Z")
         )
         record = MemoryRecord(
             id=str(spec.get("id") or f"pack_{index:03d}"),
@@ -171,9 +177,7 @@ def evaluate(
             default_eval["recall_at_5_procedural"], pack_eval["recall_at_5_procedural"]
         ),
         "precision_at_5": min(default_eval["precision_at_5"], pack_eval["precision_at_5"]),
-        "p95_latency_ms": max(
-            default_eval["p95_latency_ms"], pack_eval["p95_latency_ms"]
-        ),
+        "p95_latency_ms": max(default_eval["p95_latency_ms"], pack_eval["p95_latency_ms"]),
     }
     metrics.update(
         {
@@ -266,9 +270,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        metrics = run_benchmark(
-            fixtures_path=args.fixtures, output_json=args.json_out
-        )
+        metrics = run_benchmark(fixtures_path=args.fixtures, output_json=args.json_out)
     except (FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

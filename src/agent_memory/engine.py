@@ -2,31 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
-import json
 from typing import Any, Literal
 
 from agent_memory.config import MemoryConfig, load_config, resolve_project_root
-from agent_memory.models import (
-    CandidateAtom,
-    ConfidenceType,
-    MemoryRecord,
-    MemoryScope,
-    MemorySource,
-    MemoryType,
-    SearchResult,
-    TelemetryItem,
-    generate_memory_id,
-)
-from agent_memory.store import ScopeStore, tokenize_entities_and_terms
-from agent_memory.embeddings import get_embedding_provider
-from agent_memory.retrieval import (
-    build_session_start_bundle,
-    format_results_within_budget,
-    hybrid_search,
-)
 from agent_memory.consolidate import (
-    append_transcript,
     dispute_memory,
     extract_atoms_fallback,
     get_extraction_prompt_and_schema,
@@ -36,8 +17,27 @@ from agent_memory.consolidate import (
     review_staging,
     run_gc,
 )
-from agent_memory.skills import create_skill, match_skills, record_skill_outcome
-from agent_memory.eval_harness import run_eval
+from agent_memory.embeddings import get_embedding_provider
+from agent_memory.logging import record_analytics_event, trace_context
+from agent_memory.models import (
+    CandidateAtom,
+    ConfidenceType,
+    MemoryRecord,
+    MemoryScope,
+    MemorySource,
+    MemoryStatus,
+    MemoryType,
+    SearchResult,
+    TelemetryItem,
+    generate_memory_id,
+)
+from agent_memory.retrieval import (
+    build_session_start_bundle,
+    format_results_within_budget,
+    hybrid_search,
+)
+from agent_memory.skills import create_skill
+from agent_memory.store import ScopeStore, tokenize_entities_and_terms
 
 
 class MemoryEngine:
@@ -94,15 +94,17 @@ class MemoryEngine:
         scope: MemoryScope | Literal["all"] | None = None,
         limit: int = 10,
     ) -> list[SearchResult]:
-        stores = self.active_stores(scope=scope)
-        return hybrid_search(
-            query=query,
-            stores=stores,
-            config=self.config.retrieval,
-            embedding_provider=self.embedding_provider,
-            type_filter=type_filter,
-            limit=limit,
-        )
+        with trace_context("engine.search", query_len=len(query), scope=scope or "all"):
+            record_analytics_event("memory.search", {"scope": scope or "all", "type": type_filter})
+            stores = self.active_stores(scope=scope)
+            return hybrid_search(
+                query=query,
+                stores=stores,
+                config=self.config.retrieval,
+                embedding_provider=self.embedding_provider,
+                type_filter=type_filter,
+                limit=limit,
+            )
 
     def search_formatted(
         self,
@@ -189,7 +191,9 @@ class MemoryEngine:
                     verified=(confidence in ("user-stated", "verified")),
                 )
 
-        status = "verified" if confidence in ("user-stated", "verified") else "provisional"
+        status: MemoryStatus = (
+            "verified" if confidence in ("user-stated", "verified") else "provisional"
+        )
         rec = MemoryRecord(
             id=generate_memory_id(),
             type=type,
@@ -209,6 +213,7 @@ class MemoryEngine:
         vec = None
         if self.embedding_provider is not None:
             vec = self.embedding_provider.embed_query(rec.summary)
+        record_analytics_event("memory.add", {"type": type, "scope": store.scope})
         return store.upsert_record(rec, embedding=vec)
 
     def forget(self, memory_id: str) -> bool:
@@ -217,18 +222,22 @@ class MemoryEngine:
                 return True
         return False
 
-    def dispute(self, memory_id: str, reason: str, session_id: str = "manual") -> MemoryRecord | None:
+    def dispute(
+        self, memory_id: str, reason: str, session_id: str = "manual"
+    ) -> MemoryRecord | None:
         for store in self.active_stores():
             rec = store.get_record(memory_id)
             if rec is not None:
-                return dispute_memory(store, memory_id=memory_id, reason=reason, session_id=session_id)
+                return dispute_memory(
+                    store, memory_id=memory_id, reason=reason, session_id=session_id
+                )
         return None
 
     def consolidate(
         self,
         session_id: str = "default",
-        atoms: list[CandidateAtom | dict[str, Any]] | None = None,
-        telemetry: list[TelemetryItem | dict[str, Any]] | None = None,
+        atoms: Sequence[CandidateAtom | dict[str, Any]] | None = None,
+        telemetry: Sequence[TelemetryItem | dict[str, Any]] | None = None,
         open_loops: list[str] | None = None,
         scope: MemoryScope = "project",
         agent: str = "unknown",

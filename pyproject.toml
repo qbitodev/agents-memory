@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "agent-memory"
 version = "0.1.0"
 description = "Local-first, SQLite + Markdown memory system for coding agents"
-readme = "plan.md"
+readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "pyyaml>=6.0",
@@ -20,6 +20,14 @@ vectors = [
 ]
 dev = [
     "pytest>=8.0.0",
+    "pytest-cov>=5.0.0",
+    "pytest-rerunfailures>=14.0",
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+    "types-PyYAML>=6.0.0",
+    "vulture>=2.11",
+    "deptry>=0.20.0",
+    "pre-commit>=4.0.0",
 ]
 
 [project.scripts]
@@ -33,3 +41,87 @@ packages = ["src/agent_memory"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+addopts = "--cov=agent_memory --cov-fail-under=65"
+
+[tool.coverage.run]
+source = ["agent_memory"]
+branch = false
+
+[tool.coverage.report]
+fail_under = 65
+show_missing = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests", "benchmarks", "examples", "scripts"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "W",
+    "I",
+    "UP",
+    "B",
+    "C901",
+    "N",
+    "FIX",
+    "TD",
+]
+ignore = [
+    "E501",
+    "C901",
+    "N802",
+    "N803",
+    "N806",
+]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 25
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.black]
+line-length = 100
+target-version = ["py311"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src/agent_memory"]
+warn_return_any = true
+warn_unused_configs = true
+
+[tool.vulture]
+paths = ["src/agent_memory"]
+min_confidence = 80
+
+[tool.deptry]
+extend_exclude = ["tests", "benchmarks", "examples", "scripts"]
+
+[tool.deptry.per_rule_ignores]
+DEP002 = [
+    "pytest",
+    "pytest-cov",
+    "pytest-rerunfailures",
+    "ruff",
+    "mypy",
+    "types-PyYAML",
+    "vulture",
+    "deptry",
+    "pre-commit",
+    "sqlite-vec",
+    "fastembed",
+]
+
+[tool.pylint.main]
+max-module-lines = 1800
+
+[tool.pylint.similarities]
+min-similarity-lines = 10
+ignore-comments = true
+ignore-docstrings = true
+ignore-imports = true

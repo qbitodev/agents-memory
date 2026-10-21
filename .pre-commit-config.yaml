@@ -1,0 +1,48 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-added-large-files
+        args: ["--maxkb=600"]
+      - id: detect-private-key
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff lint
+        entry: .venv/bin/ruff check
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff format check
+        entry: .venv/bin/ruff format --check
+        language: system
+        types: [python]
+      - id: mypy-strict
+        name: mypy strict typecheck
+        entry: .venv/bin/mypy --strict src/agent_memory
+        language: system
+        pass_filenames: false
+      - id: vulture-dead-code
+        name: vulture dead code check
+        entry: .venv/bin/vulture src/agent_memory --min-confidence 80
+        language: system
+        pass_filenames: false
+      - id: deptry-unused-deps
+        name: deptry unused dependencies check
+        entry: .venv/bin/deptry src
+        language: system
+        pass_filenames: false
+      - id: validate-docs-and-agents-md
+        name: validate AGENTS.md, file size, tech debt & DRY
+        entry: .venv/bin/python scripts/validate_docs.py
+        language: system
+        pass_filenames: false
+      - id: check-generated-docs
+        name: verify generated CLI & MCP docs
+        entry: .venv/bin/python scripts/generate_docs.py --check
+        language: system
+        pass_filenames: false

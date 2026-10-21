@@ -1,12 +1,44 @@
+# Byte-compiled / cache / build artifacts
 __pycache__/
 *.py[cod]
 *$py.class
 *.egg-info/
 .venv/
+venv/
+ENV/
 build/
 dist/
+target/
+.gradle/
+*.class
+node_modules/
+
+# Test, lint, type-check & coverage caches
 .pytest_cache/
 .ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# Environment & secrets (keep .env.example tracked)
+.env
+.env.*
+!.env.example
+
+# IDE & OS files
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# Ephemeral Agent Memory SQLite WAL & working state
+.agent-memory/memory.db
+.agent-memory/memory.db-shm
+.agent-memory/memory.db-wal
 .agent-memory/memory.db*
 .agent-memory/working/
 .agent-memory/transcripts/

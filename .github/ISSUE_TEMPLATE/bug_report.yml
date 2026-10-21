@@ -1,0 +1,25 @@
+name: Bug Report
+description: Report a bug or invariant violation in agent-memory
+title: "[Bug]: "
+labels: ["type:bug", "priority:P2"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Clear description of the bug or invariant failure.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction Steps
+      description: Exact CLI (`memory ...`) or MCP tool call to reproduce the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs Actual Behavior
+    validations:
+      required: true

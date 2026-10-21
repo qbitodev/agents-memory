@@ -1,0 +1,65 @@
+# Operational Runbooks & Observability Guide (`agent-memory`)
+
+This document provides incident response playbooks, health-check procedures, and deployment/runtime observability guidance for `agent-memory`.
+
+---
+
+## 1. Observability, Tracing & Alerting Overview
+
+- **Structured Logging**: Set `AGENT_MEMORY_LOG_JSON=1` and `AGENT_MEMORY_LOG_LEVEL=INFO` to emit JSON logs with correlated `trace_id` and `span_id` fields (`src/agent_memory/logging.py`). All log messages and exception breadcrumbs pass through `redact_secrets()`.
+- **Error Tracking & Breadcrumbs**: Set `SENTRY_DSN`, `SENTRY_ORG`, and `SENTRY_PROJECT` (see `.env.example`) to attach organization/project metadata to structured error payloads produced by `capture_exception()`.
+- **Alert Thresholds (`DEFAULT_ALERT_RULES`)**:
+  - `high_search_latency_p95`: Fires `critical` if warm search p95 latency exceeds `150.0 ms`.
+  - `low_retrieval_recall`: Fires `warning` if `overall_recall_at_5` drops below `0.80`.
+  - `excessive_staged_backlog`: Fires `warning` if unreviewed `staging/` records exceed `25`.
+- **Deployment & Release Impact Verification**:
+  - After every release or merge to `master`, run `.venv/bin/pre-commit run --all-files` and `.venv/bin/memory eval` locally to compare Recall@5 and p95 latency against baseline (no GitHub Actions minutes required).
+
+---
+
+## 2. Incident Playbooks
+
+### High Search Latency
+**Symptom**: `high_search_latency_p95` alert triggers (`p95_latency_ms > 150ms` in `memory eval`).
+1. Check SQLite WAL size: `ls -lh .agent-memory/memory.db*`.
+2. Run garbage collection to archive expired episodic memories (>90 days):
+   ```bash
+   .venv/bin/memory gc --archive-days 90
+   ```
+3. Rebuild and compact the SQLite index from canonical Markdown:
+   ```bash
+   .venv/bin/memory sync --rebuild
+   ```
+4. Re-verify latency with `.venv/bin/memory eval`.
+
+### FTS5 or Vector Index Drift
+**Symptom**: `low_retrieval_recall` alert triggers or `memory search` misses records present on disk under `.agent-memory/memories/`.
+1. Markdown files are the canonical source of truth; `.agent-memory/memory.db` is strictly a derived cache.
+2. Force a clean rebuild of `memories`, `memories_fts`, `file_index`, `entity_graph`, and `vector_embeddings`:
+   ```bash
+   .venv/bin/memory sync --rebuild
+   ```
+3. Inspect a specific record's provenance and channel scores:
+   ```bash
+   .venv/bin/memory explain <memory_id>
+   ```
+
+### Staging Backlog Overflow
+**Symptom**: `excessive_staged_backlog` alert triggers (`staged_count > 25`), or disputed/procedural memories accumulate in `.agent-memory/memories/staging/`.
+1. List all pending staged candidates:
+   ```bash
+   .venv/bin/memory review list
+   ```
+2. Approve validated memories (optionally promoting foundational rules to `core.md`) or reject noisy candidates:
+   ```bash
+   .venv/bin/memory review approve <memory_id>
+   .venv/bin/memory review reject <memory_id>
+   ```
+
+### Secret Leakage Remediation
+**Symptom**: A secret pattern is reported in a memory file or transcript.
+1. Delete the offending memory from both Markdown and SQLite immediately:
+   ```bash
+   .venv/bin/memory forget <memory_id>
+   ```
+2. Rotate the credential immediately and verify redaction rules in `src/agent_memory/redaction.py`.

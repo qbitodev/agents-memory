@@ -22,8 +22,9 @@ import os
 import re
 import sqlite3
 import tempfile
+from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any
 
 from .config import ensure_scope_layout
 from .models import (
@@ -84,7 +85,7 @@ def _fallback_embedding(record: MemoryRecord) -> list[float]:
         if len(token) >= 4:
             tri = f"<{token}>"
             for i in range(len(tri) - 2):
-                gram = f"c:{tri[i:i + 3]}"
+                gram = f"c:{tri[i : i + 3]}"
                 vec[_hash_index(gram, dim)] += _hash_sign(gram) * 0.5
     for i in range(len(tokens) - 1):
         bigram = f"b:{tokens[i]}:{tokens[i + 1]}"
@@ -110,7 +111,7 @@ _PATH_PATTERN: re.Pattern[str] = re.compile(
     r"(?:"
     r"(?:~|\.{1,2})?/(?:[\w.\-]+/)+[\w.\-]+\.[A-Za-z]{1,5}"  # /-anchored paths
     r"|"
-    r"(?<![\w/])(?:[\w.\-]+/)+[\w.\-]+\.[A-Za-z]{1,5}"       # relative/dotted paths
+    r"(?<![\w/])(?:[\w.\-]+/)+[\w.\-]+\.[A-Za-z]{1,5}"  # relative/dotted paths
     r")"
 )
 
@@ -128,46 +129,204 @@ _ERROR_PATTERN: re.Pattern[str] = re.compile(
 # Shell / dev tool names commonly referenced in coding-agent transcripts.
 # Sorted longest-first so the alternation prefers "docker compose" over
 # "docker", "apt-get" over "apt", etc.
-_TOOL_NAMES: tuple[str, ...] = tuple(sorted(
-    {
-        "git", "gh", "pytest", "unittest", "npm", "npx", "pnpm", "yarn", "pnpx",
-        "docker", "docker-compose", "docker compose", "make", "cmake",
-        "cargo", "go", "rustc",
-        "python", "python3", "node", "deno", "bun",
-        "bash", "sh", "zsh", "fish", "powershell",
-        "curl", "wget", "ssh", "scp", "rsync", "tar",
-        "kubectl", "helm", "terraform", "ansible",
-        "systemctl", "journalctl",
-        "apt", "apt-get", "brew", "yum", "dnf", "pacman",
-        "pip", "uv", "poetry", "pipx",
-        "ruff", "black", "mypy", "eslint", "prettier", "jest", "vitest",
-        "ls", "cat", "grep", "rg", "fd", "find", "sed", "awk", "jq",
-        "tmux", "screen", "htop", "top", "ps",
-        "memory", "pytest",
-        "docker compose",
-    },
-    key=len,
-    reverse=True,
-))
+_TOOL_NAMES: tuple[str, ...] = tuple(
+    sorted(
+        {
+            "git",
+            "gh",
+            "pytest",
+            "unittest",
+            "npm",
+            "npx",
+            "pnpm",
+            "yarn",
+            "pnpx",
+            "docker",
+            "docker-compose",
+            "docker compose",
+            "make",
+            "cmake",
+            "cargo",
+            "go",
+            "rustc",
+            "python",
+            "python3",
+            "node",
+            "deno",
+            "bun",
+            "bash",
+            "sh",
+            "zsh",
+            "fish",
+            "powershell",
+            "curl",
+            "wget",
+            "ssh",
+            "scp",
+            "rsync",
+            "tar",
+            "kubectl",
+            "helm",
+            "terraform",
+            "ansible",
+            "systemctl",
+            "journalctl",
+            "apt",
+            "apt-get",
+            "brew",
+            "yum",
+            "dnf",
+            "pacman",
+            "pip",
+            "uv",
+            "poetry",
+            "pipx",
+            "ruff",
+            "black",
+            "mypy",
+            "eslint",
+            "prettier",
+            "jest",
+            "vitest",
+            "ls",
+            "cat",
+            "grep",
+            "rg",
+            "fd",
+            "find",
+            "sed",
+            "awk",
+            "jq",
+            "tmux",
+            "screen",
+            "htop",
+            "top",
+            "ps",
+            "memory",
+        },
+        key=len,
+        reverse=True,
+    )
+)
 _TOOL_PATTERN: re.Pattern[str] = re.compile(
     r"(?<![\w\-./])(" + "|".join(re.escape(t) for t in _TOOL_NAMES) + r")(?![\w\-./])"
 )
 
-_STOP_WORDS: frozenset[str] = frozenset({
-    "the", "and", "or", "a", "an", "of", "to", "for", "in", "on", "at", "by",
-    "is", "are", "was", "were", "be", "been", "being", "as", "with", "from",
-    "this", "that", "it", "its", "i", "you", "we", "they", "he", "she",
-    "do", "does", "did", "have", "has", "had", "but", "if", "so", "not",
-    "no", "yes", "can", "could", "should", "would", "will", "shall", "may",
-    "might", "must", "than", "then", "there", "here", "what", "when",
-    "where", "why", "how", "who", "which", "these", "those", "such",
-    "into", "also", "any", "all", "each", "every", "some", "most", "more",
-    "less", "much", "many", "few", "other", "another", "same", "about",
-    "above", "below", "after", "before", "during", "until", "while",
-    "between", "through", "use", "used", "using", "uses", "just", "only",
-    "even", "still", "again", "once", "your", "our", "their", "his",
-    "her", "make", "makes", "made",
-})
+_STOP_WORDS: frozenset[str] = frozenset(
+    {
+        "the",
+        "and",
+        "or",
+        "a",
+        "an",
+        "of",
+        "to",
+        "for",
+        "in",
+        "on",
+        "at",
+        "by",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "being",
+        "as",
+        "with",
+        "from",
+        "this",
+        "that",
+        "it",
+        "its",
+        "i",
+        "you",
+        "we",
+        "they",
+        "he",
+        "she",
+        "do",
+        "does",
+        "did",
+        "have",
+        "has",
+        "had",
+        "but",
+        "if",
+        "so",
+        "not",
+        "no",
+        "yes",
+        "can",
+        "could",
+        "should",
+        "would",
+        "will",
+        "shall",
+        "may",
+        "might",
+        "must",
+        "than",
+        "then",
+        "there",
+        "here",
+        "what",
+        "when",
+        "where",
+        "why",
+        "how",
+        "who",
+        "which",
+        "these",
+        "those",
+        "such",
+        "into",
+        "also",
+        "any",
+        "all",
+        "each",
+        "every",
+        "some",
+        "most",
+        "more",
+        "less",
+        "much",
+        "many",
+        "few",
+        "other",
+        "another",
+        "same",
+        "about",
+        "above",
+        "below",
+        "after",
+        "before",
+        "during",
+        "until",
+        "while",
+        "between",
+        "through",
+        "use",
+        "used",
+        "using",
+        "uses",
+        "just",
+        "only",
+        "even",
+        "still",
+        "again",
+        "once",
+        "your",
+        "our",
+        "their",
+        "his",
+        "her",
+        "make",
+        "makes",
+        "made",
+    }
+)
 
 
 def tokenize_entities_and_terms(text: str) -> tuple[list[str], list[str]]:
@@ -312,12 +471,58 @@ def _cosine(a: list[float], b: list[float]) -> float:
         return 0.0
     from operator import mul
 
-    dot = sum(map(mul, a, b))
-    norm_a = sum(map(mul, a, a))
-    norm_b = sum(map(mul, b, b))
+    dot = float(sum(map(mul, a, b)))
+    norm_a = float(sum(map(mul, a, a)))
+    norm_b = float(sum(map(mul, b, b)))
     if norm_a <= 0.0 or norm_b <= 0.0:
         return 0.0
-    return dot / ((norm_a ** 0.5) * (norm_b ** 0.5))
+    return float(dot / ((norm_a**0.5) * (norm_b**0.5)))
+
+
+class QueryCounter:
+    """SQLite query profiler and N+1 query detector via ``set_trace_callback``."""
+
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        max_queries: int | None = None,
+        max_n_plus_one: int = 10,
+    ) -> None:
+        self.conn = conn
+        self.max_queries = max_queries
+        self.max_n_plus_one = max_n_plus_one
+        self.statements: list[str] = []
+        self.pattern_counts: dict[str, int] = {}
+
+    def _on_sql(self, sql: str) -> None:
+        cleaned = " ".join(sql.strip().split())
+        if not cleaned or cleaned.upper().startswith(("BEGIN", "COMMIT", "ROLLBACK", "PRAGMA")):
+            return
+        self.statements.append(cleaned)
+        normalized = re.sub(r"'[^']*'|\"[^\"]*\"|\b\d+\b", "?", cleaned)
+        self.pattern_counts[normalized] = self.pattern_counts.get(normalized, 0) + 1
+
+    @property
+    def count(self) -> int:
+        return len(self.statements)
+
+    @property
+    def n_plus_one_patterns(self) -> dict[str, int]:
+        return {pat: cnt for pat, cnt in self.pattern_counts.items() if cnt > self.max_n_plus_one}
+
+    def __enter__(self) -> QueryCounter:
+        self.conn.set_trace_callback(self._on_sql)
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        self.conn.set_trace_callback(None)
+        if exc[0] is not None:
+            return
+        if self.max_queries is not None and self.count > self.max_queries:
+            raise AssertionError(f"SQLite query budget exceeded: {self.count} > {self.max_queries}")
+        offenders = self.n_plus_one_patterns
+        if offenders:
+            raise AssertionError(f"Detected N+1 SQLite query pattern: {offenders}")
 
 
 # ============================================================================
@@ -367,7 +572,7 @@ class ScopeStore:
         self.conn.row_factory = sqlite3.Row
         self._configure_connection()
         self._vec_available = self._attempt_sqlite_vec()
-        self._vector_cache: dict[str, tuple[list[float], float]] = {}
+        self._vector_cache: dict[str, tuple[str, list[float], float]] = {}
         self._init_schema()
 
     # ------------------------------------------------------------------ setup
@@ -481,8 +686,8 @@ class ScopeStore:
                 try:
                     dim = 384
                     self.conn.execute(
-                        "CREATE VIRTUAL TABLE IF NOT EXISTS vec_memories USING vec0("
-                        "memory_id TEXT PRIMARY KEY, embedding float[%d])" % dim
+                        f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_memories USING vec0("
+                        f"memory_id TEXT PRIMARY KEY, embedding float[{dim}])"
                     )
                 except sqlite3.OperationalError:
                     # Extension loaded but the vec0 module name is not
@@ -491,14 +696,26 @@ class ScopeStore:
 
     # ----------------------------------------------------------------- lifecycle
 
+    def count_queries(
+        self,
+        max_queries: int | None = None,
+        max_n_plus_one: int = 10,
+    ) -> QueryCounter:
+        """Context manager that counts executed SQL queries and detects N+1 loops."""
+        return QueryCounter(
+            self.conn,
+            max_queries=max_queries,
+            max_n_plus_one=max_n_plus_one,
+        )
+
     def close(self) -> None:
-        if self.conn is not None:
+        if getattr(self, "conn", None) is not None:
             try:
                 self.conn.close()
-            finally:
-                self.conn = None
+            except sqlite3.Error:
+                pass
 
-    def __enter__(self) -> "ScopeStore":
+    def __enter__(self) -> ScopeStore:
         return self
 
     def __exit__(self, *exc: Any) -> None:
@@ -542,8 +759,7 @@ class ScopeStore:
         procedural record uses the flat ``<id>.md`` layout.
         """
         return any(
-            str(entity).strip().lower().startswith("skill:")
-            for entity in (record.entities or [])
+            str(entity).strip().lower().startswith("skill:") for entity in (record.entities or [])
         )
 
     @staticmethod
@@ -625,9 +841,7 @@ class ScopeStore:
         # at the (now gone) old path and purge the live memory row.
         if previous_rel and previous_rel != new_rel:
             with self.conn:
-                self.conn.execute(
-                    "DELETE FROM file_index WHERE rel_path = ?", (previous_rel,)
-                )
+                self.conn.execute("DELETE FROM file_index WHERE rel_path = ?", (previous_rel,))
         self._replace_file_index_row(record, target_abs)
         self._update_entity_graph(record.entities)
 
@@ -660,9 +874,7 @@ class ScopeStore:
         return record
 
     def get_record(self, memory_id: str) -> MemoryRecord | None:
-        row = self.conn.execute(
-            "SELECT * FROM memories WHERE id = ?", (memory_id,)
-        ).fetchone()
+        row = self.conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
         return self._row_to_record(row) if row else None
 
     def list_records(
@@ -827,23 +1039,18 @@ class ScopeStore:
             ).fetchone()
             current_rel = current["rel_path"] if current is not None else None
             other_refs = self.conn.execute(
-                "SELECT COUNT(*) AS n FROM file_index "
-                "WHERE memory_id = ? AND rel_path != ?",
+                "SELECT COUNT(*) AS n FROM file_index WHERE memory_id = ? AND rel_path != ?",
                 (memory_id, rel),
             ).fetchone()["n"]
             with self.conn:
                 if current_rel == rel or other_refs == 0:
                     self.conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
-                    self.conn.execute(
-                        "DELETE FROM memories_fts WHERE id = ?", (memory_id,)
-                    )
+                    self.conn.execute("DELETE FROM memories_fts WHERE id = ?", (memory_id,))
                     self.conn.execute(
                         "DELETE FROM vector_embeddings WHERE memory_id = ?", (memory_id,)
                     )
                     removed += 1
-                self.conn.execute(
-                    "DELETE FROM file_index WHERE rel_path = ?", (rel,)
-                )
+                self.conn.execute("DELETE FROM file_index WHERE rel_path = ?", (rel,))
 
         return {"added": added, "updated": updated, "removed": removed}
 
@@ -1023,21 +1230,19 @@ class ScopeStore:
                 vec, norm_b = cached[1], cached[2]
             else:
                 try:
-                    vec = json.loads(vjson)
+                    loaded_vec = json.loads(vjson)
+                    vec = [float(x) for x in loaded_vec] if isinstance(loaded_vec, list) else []
                 except (TypeError, ValueError):
                     continue
-                norm_b = sum(map(mul, vec, vec)) ** 0.5 if vec else 0.0
+                norm_b = float(sum(map(mul, vec, vec)) ** 0.5) if vec else 0.0
                 self._vector_cache[mem_id] = (vjson, vec, norm_b)
             if not vec or len(vec) != qlen or norm_b <= 0.0:
                 score = 0.0
             else:
-                score = sum(map(mul, query_vector, vec)) / (norm_a * norm_b)
+                score = float(sum(map(mul, query_vector, vec)) / (norm_a * norm_b))
             raw_scored.append((row, score))
         raw_scored.sort(key=lambda pair: pair[1], reverse=True)
-        return [
-            (self._row_to_record(row), score)
-            for row, score in raw_scored[: int(limit)]
-        ]
+        return [(self._row_to_record(row), score) for row, score in raw_scored[: int(limit)]]
 
     # ------------------------------------------------------------------ core
 
@@ -1074,9 +1279,7 @@ class ScopeStore:
         _atomic_write_text(path, json.dumps(state.to_dict(), indent=2, sort_keys=False))
         return path
 
-    def load_working_state(
-        self, session_id: str = "latest"
-    ) -> SessionWorkingState | None:
+    def load_working_state(self, session_id: str = "latest") -> SessionWorkingState | None:
         """Load a session's working state.
 
         ``session_id="latest"`` resolves to the most-recently-modified
@@ -1374,9 +1577,7 @@ class ScopeStore:
         # Re-tokenise if ``record.entities`` is empty so FTS5 has something to
         # search; otherwise trust the persisted frontmatter.
         if not record.entities:
-            auto_entities, _ = tokenize_entities_and_terms(
-                f"{record.summary}\n{record.body}"
-            )
+            auto_entities, _ = tokenize_entities_and_terms(f"{record.summary}\n{record.body}")
             record.entities = auto_entities
         self._replace_db_row(record)
         self._replace_fts_row(record)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from .config import RetrievalConfig
@@ -26,34 +26,74 @@ ENTITY_TAG_RE = re.compile(
 )
 PATH_HINT_RE = re.compile(r"(?:^|[\s'\"])([\w./-]+(?:/[A-Za-z0-9_.-]+)+)(?:[\s'\"]|$)")
 QUOTED_RE = re.compile(r'"([^"]+)"|\'([^\']+)\'')
-ERROR_CODE_RE = re.compile(
-    r"\b([A-Z][A-Za-z]+(?:Error|Exception|Warning))\b|\b(E[A-Z0-9]{3,})\b"
-)
+ERROR_CODE_RE = re.compile(r"\b([A-Z][A-Za-z]+(?:Error|Exception|Warning))\b|\b(E[A-Z0-9]{3,})\b")
 
 _INTENT_RULES: list[tuple[str, list[str]]] = [
     (
         "procedural",
         [
-            "how do i", "how to", "how can i", "what's the command", "steps",
-            "run the", "deploy", "install", "configure", "set up", "setup",
-            "fix the", "debug", "debugging", "build the", "test the", "invoke",
-            "execute", "restart", "rollback", "migrate", "cli command",
+            "how do i",
+            "how to",
+            "how can i",
+            "what's the command",
+            "steps",
+            "run the",
+            "deploy",
+            "install",
+            "configure",
+            "set up",
+            "setup",
+            "fix the",
+            "debug",
+            "debugging",
+            "build the",
+            "test the",
+            "invoke",
+            "execute",
+            "restart",
+            "rollback",
+            "migrate",
+            "cli command",
         ],
     ),
     (
         "episodic",
         [
-            "yesterday", "last week", "last time", "last session", "previously",
-            "earlier", "recently", "when did", "what did i", "remember when",
-            "last month", "ago", "in the meeting", "earlier today", "history",
+            "yesterday",
+            "last week",
+            "last time",
+            "last session",
+            "previously",
+            "earlier",
+            "recently",
+            "when did",
+            "what did i",
+            "remember when",
+            "last month",
+            "ago",
+            "in the meeting",
+            "earlier today",
+            "history",
         ],
     ),
     (
         "semantic",
         [
-            "what is", "what are", "what does", "why does", "why is", "why do",
-            "explain", "difference between", "describe", "architecture of",
-            "does the", "definition", "overview of", "how does", "who owns",
+            "what is",
+            "what are",
+            "what does",
+            "why does",
+            "why is",
+            "why do",
+            "explain",
+            "difference between",
+            "describe",
+            "architecture of",
+            "does the",
+            "definition",
+            "overview of",
+            "how does",
+            "who owns",
         ],
     ),
 ]
@@ -84,7 +124,7 @@ STOPWORDS = frozenset(
 
 
 def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _parse_iso(value: str | None) -> datetime | None:
@@ -98,7 +138,7 @@ def _parse_iso(value: str | None) -> datetime | None:
     except (ValueError, TypeError):
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     return parsed
 
 
@@ -253,14 +293,7 @@ def _final_score(
     recency_decay = math.exp(-_days_since(record.created_at, now) / RECENCY_LAMBDA_DAYS)
     recall_factor = 1.0 + 0.25 * math.log1p(max(0, record.recall_count))
     ignore_factor = 0.85 ** max(0, record.ignored_count)
-    return (
-        rrf_score
-        * type_prior
-        * status_weight
-        * recency_decay
-        * recall_factor
-        * ignore_factor
-    )
+    return rrf_score * type_prior * status_weight * recency_decay * recall_factor * ignore_factor
 
 
 def _safe_call(func: Any, *args: Any, default: Any = None, **kwargs: Any) -> Any:
@@ -401,10 +434,15 @@ def hybrid_search(
         )
 
     results = _dedupe_results(results)
+
+    def _ts(iso_val: str) -> float:
+        parsed = _parse_iso(iso_val)
+        return parsed.timestamp() if parsed is not None else 0.0
+
     results.sort(
         key=lambda r: (
             -r.score,
-            -(_parse_iso(r.record.created_at).timestamp() if _parse_iso(r.record.created_at) else 0.0),
+            -_ts(r.record.created_at),
             r.record.id,
         )
     )
@@ -515,7 +553,7 @@ def build_session_start_bundle(
         if len(open_loops) >= 3 or store is None:
             break
         state = _latest_working_state(store)
-        for loop in (state.open_loops if state else []):
+        for loop in state.open_loops if state else []:
             loop = str(loop).strip()
             if loop and loop not in open_loops:
                 open_loops.append(loop)
@@ -543,7 +581,8 @@ def build_session_start_bundle(
             scored.append((_match_score(record, files), record.created_at, record))
 
         def _created_key(item: tuple[int, str, MemoryRecord]) -> float:
-            return _parse_iso(item[1]).timestamp() if _parse_iso(item[1]) else 0.0
+            parsed = _parse_iso(item[1])
+            return parsed.timestamp() if parsed is not None else 0.0
 
         scored.sort(key=lambda item: (-item[0], -_created_key(item), item[2].id))
         for score, _created, record in scored:
@@ -571,7 +610,9 @@ def build_session_start_bundle(
                 others.append(entry)
 
         def _sort_key(item: tuple[int, str, MemoryRecord]) -> tuple[int, float, str]:
-            return (item[0], -(_parse_iso(item[1]).timestamp() if _parse_iso(item[1]) else 0.0), item[2].id)
+            parsed = _parse_iso(item[1])
+            ts = parsed.timestamp() if parsed is not None else 0.0
+            return (item[0], -ts, item[2].id)
 
         pool = sorted(preference_records, key=_sort_key) + sorted(others, key=_sort_key)
         for _recall, _created, record in pool:

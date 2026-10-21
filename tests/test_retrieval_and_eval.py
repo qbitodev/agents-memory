@@ -17,16 +17,15 @@ from __future__ import annotations
 import json
 import math
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 import yaml
 
-from agent_memory.config import RetrievalConfig
 from agent_memory.embeddings import HashEmbeddingProvider, cosine_similarity, get_embedding_provider
-from agent_memory.eval_harness import DEFAULT_FIXTURES, FIXTURE_RECORDS, run_eval
-from agent_memory.models import MemoryRecord, MemorySource, SearchResult, SessionWorkingState
+from agent_memory.eval_harness import run_eval
+from agent_memory.models import MemoryRecord, MemorySource, SearchResult
 from agent_memory.retrieval import (
     build_session_start_bundle,
     estimate_tokens,
@@ -46,17 +45,38 @@ DATASET = BENCHMARKS / "eval_dataset.json"
 PROVIDER = HashEmbeddingProvider()
 
 
-def _record(summary, *, rtype="semantic", body="", status="verified", scope="project",
-            rid=None, created_at=None, recall_count=0, ignored_count=0,
-            superseded_by=None, supersedes=None, level="L1", entities=None):
+def _record(
+    summary,
+    *,
+    rtype="semantic",
+    body="",
+    status="verified",
+    scope="project",
+    rid=None,
+    created_at=None,
+    recall_count=0,
+    ignored_count=0,
+    superseded_by=None,
+    supersedes=None,
+    level="L1",
+    entities=None,
+):
     import re as _re
 
     slug = _re.sub(r"[^a-z0-9]+", "_", summary.lower()).strip("_")[:56] or "memory"
     return MemoryRecord(
-        id=rid or f"rec_{slug}", type=rtype, summary=summary,
-        body=body, status=status, scope=scope, level=level,
-        entities=entities or [], recall_count=recall_count, ignored_count=ignored_count,
-        supersedes=supersedes, superseded_by=superseded_by,
+        id=rid or f"rec_{slug}",
+        type=rtype,
+        summary=summary,
+        body=body,
+        status=status,
+        scope=scope,
+        level=level,
+        entities=entities or [],
+        recall_count=recall_count,
+        ignored_count=ignored_count,
+        supersedes=supersedes,
+        superseded_by=superseded_by,
         source=MemorySource(agent="test", session_id="retrieval-omp", turn=1),
         created_at=created_at or "2026-01-15T10:00:00Z",
     )
@@ -73,19 +93,28 @@ def _seed(tmp_path, records, with_vectors=True):
 
 
 def _iso(days_ago):
-    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).replace(
-        microsecond=0).isoformat().replace("+00:00", "Z")
+    return (
+        (datetime.now(UTC) - timedelta(days=days_ago))
+        .replace(microsecond=0)
+        .isoformat()
+        .replace("+00:00", "Z")
+    )
 
 
 # --- hybrid RRF: 3 channels, scope boost, status weighting, decay --------
 
 
 def test_hybrid_search_fuses_all_three_channels_with_rrf(tmp_path: Path):
-    store = _seed(tmp_path, [
-        _record("sqlite wal checkpoint deadlock fixed with busy_timeout",
-                entities=["error:DatabaseLocked", "path:src/store.py"]),
-        _record("office espresso machine needs descaling weekly"),
-    ])
+    store = _seed(
+        tmp_path,
+        [
+            _record(
+                "sqlite wal checkpoint deadlock fixed with busy_timeout",
+                entities=["error:DatabaseLocked", "path:src/store.py"],
+            ),
+            _record("office espresso machine needs descaling weekly"),
+        ],
+    )
     results = hybrid_search("sqlite checkpoint deadlock busy_timeout", [store], limit=2)
     assert results[0].record.summary.startswith("sqlite wal checkpoint")
     # FTS matched the terms; the entity channel surfaced via  expansion; the
@@ -100,14 +129,18 @@ def test_hybrid_search_project_scope_boost_and_recency_decay(tmp_path: Path):
     from agent_memory.store import ScopeStore
 
     global_store = ScopeStore(tmp_path / "g", scope="global", is_project=False)
-    global_store.upsert_record(_record("identical sqlite wal notes", scope="global"),
-                               embedding=PROVIDER.embed_texts(["identical sqlite wal notes"])[0])
-    project_store = _seed(tmp_path / "p", [
-        _record("identical sqlite wal notes", rid="fresh", created_at=_iso(0)),
-        _record("identical sqlite wal notes", rid="stale", created_at=_iso(400)),
-    ])
-    results = hybrid_search("identical sqlite wal notes",
-                            [global_store, project_store], limit=3)
+    global_store.upsert_record(
+        _record("identical sqlite wal notes", scope="global"),
+        embedding=PROVIDER.embed_texts(["identical sqlite wal notes"])[0],
+    )
+    project_store = _seed(
+        tmp_path / "p",
+        [
+            _record("identical sqlite wal notes", rid="fresh", created_at=_iso(0)),
+            _record("identical sqlite wal notes", rid="stale", created_at=_iso(400)),
+        ],
+    )
+    results = hybrid_search("identical sqlite wal notes", [global_store, project_store], limit=3)
     # 1.15x project boost: the global record must never outrank both project
     # records, and recency decay must rank the fresh record above the stale one.
     assert results[0].record.scope == "project"
@@ -119,18 +152,23 @@ def test_hybrid_search_project_scope_boost_and_recency_decay(tmp_path: Path):
 
 
 def test_hybrid_search_status_weighting_and_filters(tmp_path: Path):
-    store = _seed(tmp_path, [
-        _record("live sqlite index memory", recall_count=4),
-        _record("staged sqlite index memory", status="staged"),
-        _record("archived sqlite index memory", status="archived"),
-        _record("superseded sqlite index memory", superseded_by="rec_new"),
-        _record("unrecalled sqlite index memory", ignored_count=6),
-    ])
+    store = _seed(
+        tmp_path,
+        [
+            _record("live sqlite index memory", recall_count=4),
+            _record("staged sqlite index memory", status="staged"),
+            _record("archived sqlite index memory", status="archived"),
+            _record("superseded sqlite index memory", superseded_by="rec_new"),
+            _record("unrecalled sqlite index memory", ignored_count=6),
+        ],
+    )
     results = hybrid_search("sqlite index memory", [store], limit=10)
     ids = [r.record.id for r in results]
     assert ids[0] == "rec_live_sqlite_index_memory"
-    assert not any(i.startswith("rec_staged") or i.startswith("rec_archived")
-                   or i.startswith("rec_superseded") for i in ids)
+    assert not any(
+        i.startswith("rec_staged") or i.startswith("rec_archived") or i.startswith("rec_superseded")
+        for i in ids
+    )
     unrecalled = next(r for r in results if r.record.id == "rec_unrecalled_sqlite_index_memory")
     live = next(r for r in results if r.record.id == "rec_live_sqlite_index_memory")
     assert live.score > unrecalled.score  # (1+0.25*log1p(4)) vs 0.85**6
@@ -140,30 +178,51 @@ def test_hybrid_search_status_weighting_and_filters(tmp_path: Path):
 
 
 def test_staged_l3_core_clones_do_not_crowd_out_active_memories(tmp_path: Path):
-    store = _seed(tmp_path, [
-        _record("hybrid search fuses fts5 and vector channels via rrf",
-                rid="src"),
-        _record("hybrid search fuses fts5 and vector channels via rrf",
-                rid="core_clone_a", status="staged", level="L3", supersedes="src"),
-        _record("hybrid search fuses fts5 and vector channels via rrf",
-                rid="core_clone_b", status="staged", level="L3", supersedes="src"),
-        _record("standalone pytest collection playbook"),
-    ])
+    store = _seed(
+        tmp_path,
+        [
+            _record("hybrid search fuses fts5 and vector channels via rrf", rid="src"),
+            _record(
+                "hybrid search fuses fts5 and vector channels via rrf",
+                rid="core_clone_a",
+                status="staged",
+                level="L3",
+                supersedes="src",
+            ),
+            _record(
+                "hybrid search fuses fts5 and vector channels via rrf",
+                rid="core_clone_b",
+                status="staged",
+                level="L3",
+                supersedes="src",
+            ),
+            _record("standalone pytest collection playbook"),
+        ],
+    )
     results = hybrid_search("hybrid search rrf", [store], limit=5)
     ids = [r.record.id for r in results]
     assert "core_clone_a" not in ids and "core_clone_b" not in ids
     assert "src" in " ".join(ids) or any(
-        r.record.id.endswith("hybrid search fuses fts5") for r in results)
+        r.record.id.endswith("hybrid search fuses fts5") for r in results
+    )
 
 
 def test_post_promotion_supersedes_dedup_in_search_and_bundle(tmp_path: Path):
-    store = _seed(tmp_path, [
-        _record("prefer pytest over unittest for new tests", rid="mem_src"),
-        # a stale clone of the SAME content keeps its sibling dedup'd out
-        _record("prefer pytest over unittest for new tests", rid="core_promoted",
-                status="verified", level="L3", supersedes="mem_src"),
-        _record("distinct deploy playbooks memory"),
-    ])
+    store = _seed(
+        tmp_path,
+        [
+            _record("prefer pytest over unittest for new tests", rid="mem_src"),
+            # a stale clone of the SAME content keeps its sibling dedup'd out
+            _record(
+                "prefer pytest over unittest for new tests",
+                rid="core_promoted",
+                status="verified",
+                level="L3",
+                supersedes="mem_src",
+            ),
+            _record("distinct deploy playbooks memory"),
+        ],
+    )
     results = hybrid_search("pytest unittest preference", [store], limit=5)
     ids = [r.record.id for r in results]
     assert not ({ids[0], ids[1]} == {"mem_src", "core_promoted"}), ids
@@ -201,12 +260,14 @@ def _write_eval_dataset(tmp_path: Path) -> Path:
     pack = yaml.safe_load(PACK.read_text(encoding="utf-8"))
     dataset = {
         "records": [
-            {k: v for k, v in spec.items() if k != "distractor"}
-            for spec in pack["records"]
+            {k: v for k, v in spec.items() if k != "distractor"} for spec in pack["records"]
         ],
         "turns": [
-            {"query": case["query"], "intent": case["intent"],
-             "expected_summaries": case["expected_summaries"]}
+            {
+                "query": case["query"],
+                "intent": case["intent"],
+                "expected_summaries": case["expected_summaries"],
+            }
             for case in pack["cases"]
         ],
     }
@@ -232,7 +293,8 @@ def test_eval_dataset_end_to_end_meets_quality_targets(tmp_path: Path):
 
     metrics = run_benchmark(fixtures_path=PACK, tmp_root=tmp_path / "bench")
     recall = min(
-        metrics["recall_at_5_semantic"], metrics["recall_at_5_episodic"],
+        metrics["recall_at_5_semantic"],
+        metrics["recall_at_5_episodic"],
         metrics["recall_at_5_procedural"],
     )
     assert recall >= 0.75, metrics
@@ -251,15 +313,26 @@ def test_eval_dataset_end_to_end_meets_quality_targets(tmp_path: Path):
     # Hybrid RRF must beat each single-channel baseline over the same pool.
     store = _seed(
         tmp_path / "corpus",
-        [_record(spec["summary"], rtype=spec["type"], body=spec.get("body", ""),
-                 rid=spec["id"], created_at=_iso(0))
-         for spec in yaml.safe_load(PACK.read_text(encoding="utf-8"))["records"]],
+        [
+            _record(
+                spec["summary"],
+                rtype=spec["type"],
+                body=spec.get("body", ""),
+                rid=spec["id"],
+                created_at=_iso(0),
+            )
+            for spec in yaml.safe_load(PACK.read_text(encoding="utf-8"))["records"]
+        ],
     )
-    fts = [pair[0].id for pair in
-           sorted(store.search_fts("sqlite wal deadlock pytest deploy", limit=5),
-                  key=lambda pair: pair[1])]
-    hybrid = [r.record.id for r in
-              hybrid_search("sqlite wal deadlock pytest deploy", [store], limit=5)]
+    fts = [
+        pair[0].id
+        for pair in sorted(
+            store.search_fts("sqlite wal deadlock pytest deploy", limit=5), key=lambda pair: pair[1]
+        )
+    ]
+    hybrid = [
+        r.record.id for r in hybrid_search("sqlite wal deadlock pytest deploy", [store], limit=5)
+    ]
     hybrid_rrf = sum(1.0 / (60 + i) for i, _ in enumerate(hybrid))
     fts_rrf = sum(1.0 / (60 + i) for i, _ in enumerate(fts))
     assert hybrid_rrf >= fts_rrf, (hybrid, fts)

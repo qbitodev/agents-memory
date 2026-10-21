@@ -1,0 +1,61 @@
+# AGENTS.md — Autonomous Agent Instructions for `agents-memory`
+
+## 1. Project Overview
+`agent-memory` is a local-first, human-inspectable, SQLite + Markdown memory system for coding agents (`Claude Code`, `Factory Droid`, `Cursor`, `Codex`, `Kimi`, `OpenCode`).
+- **Source of Truth**: Plain Markdown files with YAML frontmatter under `.agent-memory/memories/` (`semantic/`, `episodic/`, `skills/`, `staging/`, `archive/`, and `core.md`).
+- **Derived Index**: Rebuildable SQLite WAL database (`.agent-memory/memory.db`) providing FTS5 BM25 lexical search, 384-dim cosine vector search, and a 1-hop entity co-occurrence graph fused via Reciprocal Rank Fusion (RRF).
+
+## 2. Environment & Setup Commands
+Use the repository's virtual environment (`.venv`) or `uv`:
+```bash
+# Install editable package + dev quality suite
+uv pip install -e ".[dev]"
+
+# Generate pinned lockfile
+uv lock
+
+# Regenerate CLI & MCP reference documentation
+.venv/bin/python scripts/generate_docs.py
+
+# Validate AGENTS.md freshness, file sizes, TODO linkage, and DRY checks
+.venv/bin/python scripts/validate_docs.py
+```
+
+## 3. Quality, Linting, Type-Checking & Test Commands
+Run all checks before committing:
+```bash
+# 1. Lint & formatting check
+.venv/bin/ruff check src tests benchmarks examples scripts
+.venv/bin/ruff format --check src tests benchmarks examples scripts
+
+# 2. Strict static type checking
+.venv/bin/mypy --strict src/agent_memory
+
+# 3. Dead code & unused dependency detection
+.venv/bin/vulture src/agent_memory --min-confidence 80
+.venv/bin/deptry src
+
+# 4. Full test suite with coverage gate (>=65%) and invariant oracle
+.venv/bin/python -m pytest
+```
+
+## 4. CLI (`memory`) & MCP Server (`agent-memory`) Surface
+- `memory add`, `memory search`, `memory recall`, `memory forget`, `memory dispute`
+- `memory consolidate`, `memory telemetry`, `memory review`, `memory session-start`
+- `memory sync`, `memory explain`, `memory gc`, `memory import`, `memory eval`
+- `memory hook`, `memory config-snippet`, `memory create-skill`
+- MCP stdio server: `.venv/bin/agent-memory` (or `.venv/bin/agent-memory-mcp`)
+- Auto-generated reference: `docs/CLI_AND_MCP_REFERENCE.md`
+- Operational runbooks: `docs/RUNBOOKS.md`
+
+## 5. Coding & Naming Conventions
+- **Python Version**: Python `>=3.11` with `from __future__ import annotations` in every module.
+- **Naming Conventions**:
+  - `snake_case` for functions, methods, variables, and module filenames (`src/agent_memory/*.py`).
+  - `PascalCase` for classes and dataclasses (`MemoryRecord`, `ScopeStore`, `MemoryEngine`, `FeatureFlags`).
+  - `UPPER_SNAKE_CASE` for module-level constants (`SCHEMA_SQL`, `DEFAULT_FIXTURES`).
+- **Test Suite Architecture**:
+  - Tests in `tests/test_*.py` must remain **flat** (`def test_*` functions only, zero `class Test*` wrappers) and verify state transitions through `tests/invariants.py` (`assert_all_invariants`).
+  - Use `store.count_queries(max_queries=..., max_n_plus_one=...)` to guard against N+1 SQLite query regressions.
+- **Technical Debt Markers**: Any `TODO` or `FIXME` comment must link an issue identifier, e.g. `TODO(#12): description`.
+- **Dependency Policy**: New third-party releases must satisfy a minimum release age of **3 days** (`minimumReleaseAge: "3 days"` in `renovate.json`) before adoption.

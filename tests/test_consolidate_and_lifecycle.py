@@ -3,12 +3,9 @@
 from __future__ import annotations
 
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-import pytest
-
-from agent_memory.config import RetrievalConfig
 from agent_memory.consolidate import (
     _stage_l3_candidate,
     apply_telemetry,
@@ -46,13 +43,16 @@ def _add(store: ScopeStore, memory_id: str, summary: str, **kwargs) -> MemoryRec
 
 def _recall_labels(store: ScopeStore, memory_id: str) -> list[str]:
     with sqlite3.connect(Path(store.scope_dir) / "memory.db") as conn:
-        return [row[0] for row in conn.execute(
-            "SELECT label FROM recall_events WHERE memory_id = ?", (memory_id,)
-        )]
+        return [
+            row[0]
+            for row in conn.execute(
+                "SELECT label FROM recall_events WHERE memory_id = ?", (memory_id,)
+            )
+        ]
 
 
 def _old(days: int) -> str:
-    return (datetime.now(timezone.utc) - timedelta(days=days)).isoformat().replace("+00:00", "Z")
+    return (datetime.now(UTC) - timedelta(days=days)).isoformat().replace("+00:00", "Z")
 
 
 # --- Tier 1 extraction prompt + parse ---
@@ -63,16 +63,27 @@ def test_extraction_prompt_and_schema_shape():
     assert "JSON" in bundle["instructions"] and "mem_a" in bundle["instructions"]
     schema = bundle["schema"]["properties"]
     assert schema["atoms"]["maxItems"] == 10
-    assert set(schema["telemetry"]["items"]["properties"]["label"]["enum"]) == {"used", "ignored", "harmful"}
+    assert set(schema["telemetry"]["items"]["properties"]["label"]["enum"]) == {
+        "used",
+        "ignored",
+        "harmful",
+    }
 
 
 def test_ingest_gate_order_provenance(tmp_path: Path):
     store = _store(tmp_path)
     _add(store, "old", "Use npm here", status="provisional")
     result = ingest_extracted_atoms(
-        store, "sx",
-        [CandidateAtom(type="semantic", summary="Use pnpm instead of npm",
-                       confidence="user-stated", contradicts_id="old")],
+        store,
+        "sx",
+        [
+            CandidateAtom(
+                type="semantic",
+                summary="Use pnpm instead of npm",
+                confidence="user-stated",
+                contradicts_id="old",
+            )
+        ],
         agent="omp",
     )
     assert result["superseded"] == ["old"] and result["created"]
@@ -82,16 +93,30 @@ def test_ingest_gate_order_provenance(tmp_path: Path):
 
 def test_ingest_l2_merge_then_status_gate(tmp_path: Path):
     store = _store(tmp_path)
-    first = ingest_extracted_atoms(store, "s1", [
-        CandidateAtom(type="semantic", summary="We use pnpm", confidence="user-stated")])
-    second = ingest_extracted_atoms(store, "s2", [
-        CandidateAtom(type="semantic", summary="We use pnpm", confidence="user-stated")])
+    first = ingest_extracted_atoms(
+        store,
+        "s1",
+        [CandidateAtom(type="semantic", summary="We use pnpm", confidence="user-stated")],
+    )
+    second = ingest_extracted_atoms(
+        store,
+        "s2",
+        [CandidateAtom(type="semantic", summary="We use pnpm", confidence="user-stated")],
+    )
     assert second["merged"] == first["created"] and not second["created"]
     merged = store.get_record(first["created"][0])
     assert merged.level == "L2" and merged.recall_count == 1
-    inferred = ingest_extracted_atoms(store, "s3", [
-        CandidateAtom(type="semantic", summary="A totally unrelated observation",
-                      confidence="agent-inferred")])
+    inferred = ingest_extracted_atoms(
+        store,
+        "s3",
+        [
+            CandidateAtom(
+                type="semantic",
+                summary="A totally unrelated observation",
+                confidence="agent-inferred",
+            )
+        ],
+    )
     assert store.get_record(inferred["created"][0]).status == "provisional"
 
 
@@ -110,10 +135,14 @@ def test_apply_telemetry_label_and_outcome(tmp_path: Path):
     store = _store(tmp_path)
     _add(store, "m1", "fact one")
     _add(store, "m2", "fact two")
-    result = apply_telemetry(store, [
-        {"memory_id": "m1", "outcome": "used", "reason": "cited"},   # outcome alias
-        {"memory_id": "m2", "label": "ignored"},                     # label key
-    ], session_id="sx")
+    result = apply_telemetry(
+        store,
+        [
+            {"memory_id": "m1", "outcome": "used", "reason": "cited"},  # outcome alias
+            {"memory_id": "m2", "label": "ignored"},  # label key
+        ],
+        session_id="sx",
+    )
     assert result["used"] == ["m1"] and result["ignored"] == ["m2"]
     assert _recall_labels(store, "m1") == ["used"] and _recall_labels(store, "m2") == ["ignored"]
     assert store.get_record("m1").recall_count == 1
@@ -187,8 +216,14 @@ def test_review_requires_staged_record(tmp_path: Path):
 
 def test_create_skill_generates_mem_id_and_title(tmp_path: Path):
     store = _store(tmp_path)
-    record = create_skill(store, "use-pnpm", "Always use pnpm.\n1. pnpm install", {"tool": "pnpm"},
-                          agent="omp", session_id="sx")
+    record = create_skill(
+        store,
+        "use-pnpm",
+        "Always use pnpm.\n1. pnpm install",
+        {"tool": "pnpm"},
+        agent="omp",
+        session_id="sx",
+    )
     assert record.id.startswith("mem_")
     assert record.summary == "Always use pnpm."
     assert record.source.agent == "omp" and record.source.session_id == "sx"
@@ -199,8 +234,9 @@ def test_create_skill_generates_mem_id_and_title(tmp_path: Path):
 
 def test_create_skill_slug_dir_and_explicit_id(tmp_path: Path):
     store = _store(tmp_path)
-    record = create_skill(store, "Resolving Contradicting Memories", "1. Check status", {},
-                          record_id="mem_explicit_1")
+    record = create_skill(
+        store, "Resolving Contradicting Memories", "1. Check status", {}, record_id="mem_explicit_1"
+    )
     assert record.id == "mem_explicit_1"
     assert "resolving-contradicting-memories" in str(record.rel_path)
     # slug-named skills stay resolvable by name for outcome telemetry
@@ -213,12 +249,20 @@ def test_create_skill_slug_dir_and_explicit_id(tmp_path: Path):
 
 def test_gc_archives_decayed_and_protects_verified_l3(tmp_path: Path):
     store = _store(tmp_path)
-    _add(store, "stale", "old episodic note", type="episodic", status="provisional",
-         source=MemorySource(session_id="old"))
+    _add(
+        store,
+        "stale",
+        "old episodic note",
+        type="episodic",
+        status="provisional",
+        source=MemorySource(session_id="old"),
+    )
     _add(store, "fresh", "recent episodic note", type="episodic")
     _add(store, "l3", "promoted rule", level="L3")
     _add(store, "verified", "user preference")
-    Path(store.scope_dir / "memories" / "episodic" / "2026" / "01").mkdir(parents=True, exist_ok=True)
+    Path(store.scope_dir / "memories" / "episodic" / "2026" / "01").mkdir(
+        parents=True, exist_ok=True
+    )
     stale = store.get_record("stale")
     stale.created_at = _old(200)
     store.upsert_record(stale)

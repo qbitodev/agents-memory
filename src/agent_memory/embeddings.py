@@ -215,10 +215,12 @@ def get_embedding_provider(config: EmbeddingConfig | None = None) -> EmbeddingPr
 
     try:
         import fastembed  # noqa: F401  # type: ignore[import-not-found]
-    except Exception:
-        fastembed = None  # type: ignore[assignment]
 
-    if fastembed is None:
+        has_fastembed = True
+    except Exception:
+        has_fastembed = False
+
+    if not has_fastembed:
         return HashEmbeddingProvider(dim=dim)
 
     provider = FastEmbeddingProvider(model_name=model_name, dim=dim)

@@ -28,9 +28,7 @@ _PEM_PRIVATE_KEY: Final[re.Pattern[str]] = re.compile(
 
 # Bearer <token>. The word "Bearer" itself is preserved to keep authentication
 # framing clear; only the token value is nulled.
-_BEARER_TOKEN: Final[re.Pattern[str]] = re.compile(
-    r"(?i)\b(Bearer)(\s+)([A-Za-z0-9_\-=+./]{16,})"
-)
+_BEARER_TOKEN: Final[re.Pattern[str]] = re.compile(r"(?i)\b(Bearer)(\s+)([A-Za-z0-9_\-=+./]{16,})")
 
 # JSON Web Tokens: header.payload.signature, each segment base64url. The
 # header and (for JSON claims) the payload both begin with "eyJ".
@@ -40,9 +38,7 @@ _JWT: Final[re.Pattern[str]] = re.compile(
 
 # Credentials embedded in a URL (``https://user:password@host``). The user
 # name and host are preserved; only the password is nulled.
-_BASIC_AUTH_URL: Final[re.Pattern[str]] = re.compile(
-    r"(https?://[^/\s:@]+:)([^@\s/]{4,})(@)"
-)
+_BASIC_AUTH_URL: Final[re.Pattern[str]] = re.compile(r"(https?://[^/\s:@]+:)([^@\s/]{4,})(@)")
 
 # Provider-specific prefixes. Order: more specific (longer prefix) before generic.
 _ANTHROPIC_KEY: Final[re.Pattern[str]] = re.compile(r"\bsk-ant-[A-Za-z0-9\-]{16,}\b")

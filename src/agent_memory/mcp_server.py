@@ -6,10 +6,7 @@ import json
 import os
 from typing import Any, Literal
 
-try:
-    from mcp.server.mcpserver import MCPServer as _MCPServerClass
-except ImportError:
-    from mcp.server.fastmcp import FastMCP as _MCPServerClass
+from mcp.server.mcpserver import MCPServer as _MCPServerClass
 
 from agent_memory.engine import MemoryEngine
 
@@ -22,10 +19,7 @@ def _engine() -> MemoryEngine:
 
 
 def format_search_output(eng: MemoryEngine, results: list[Any]) -> str:
-    blocks = [
-        r.record.format_for_injection(eng.config.project_name)
-        for r in results
-    ]
+    blocks = [r.record.format_for_injection(eng.config.project_name) for r in results]
     return "\n\n".join(blocks)
 
 

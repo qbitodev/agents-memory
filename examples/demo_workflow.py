@@ -36,8 +36,7 @@ def _seed_repo(repo_root: Path) -> Path:
         encoding="utf-8",
     )
     (repo_root / "CONTRIBUTING.md").write_text(
-        "# Contributing\n\n"
-        "Always run `make lint` before opening a pull request.\n",
+        "# Contributing\n\nAlways run `make lint` before opening a pull request.\n",
         encoding="utf-8",
     )
     adr_dir = repo_root / "docs" / "adr"
@@ -89,24 +88,21 @@ def run_demo(tmp_root: Path | None = None) -> dict[str, Any]:
         added_ids: list[str] = []
         added_ids.append(
             engine.add(
-                content="# Always use type hints\n"
-                "Type hints keep the agent's recall sharper.",
+                content="# Always use type hints\nType hints keep the agent's recall sharper.",
                 scope="global",
                 type="semantic",
             ).id
         )
         added_ids.append(
             engine.add(
-                content="# Prefer pytest\n"
-                "Use pytest, with parametrize, for table-driven cases.",
+                content="# Prefer pytest\nUse pytest, with parametrize, for table-driven cases.",
                 scope="global",
                 type="semantic",
             ).id
         )
         added_ids.append(
             engine.add(
-                content="# Run make lint before opening a PR\n"
-                "Skip the slow CI feedback loop.",
+                content="# Run make lint before opening a PR\nSkip the slow CI feedback loop.",
                 scope="project",
                 type="semantic",
             ).id
