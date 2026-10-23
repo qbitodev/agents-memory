@@ -6,10 +6,43 @@ Agent Memory integrates with coding agents through three paths:
 2. **Hooks** — `SessionStart` / `Stop` (and `pre-prompt` / `post-response`) run the `memory hook <event>` command, giving session-start injection, skill matching, working-state mirroring, and consolidation triggers.
 3. **Transcript watcher (universal fallback)** — `TranscriptWatcher` polls a directory of `.jsonl` transcripts, ingests new turns, and triggers consolidation for completed sessions. Any agent that writes transcripts works with zero hook support.
 
+## Install into every agent at once
+
+`memory install` wires the MCP server and the `SessionStart` / `Stop` hooks into every coding
+agent it finds on the machine, using each agent's own file and dialect:
+
+```bash
+memory install --dry-run   # preview
+memory install             # apply
+```
+
+It is idempotent, backs every file up to `<name>.agent-memory.bak` first, and leaves every
+other MCP server and hook untouched. Use `--agents` to target specific agents, `--no-hooks` for
+MCP only, `--include-missing` to also configure agents that are not installed, and
+`--project-dir` to pin `AGENT_MEMORY_PROJECT_DIR` instead of resolving it per working directory.
+
+## Where each agent keeps its configuration
+
+| Agent | MCP servers | Hooks | Hook surface |
+|---|---|---|---|
+| Claude Code | `~/.claude.json` → `mcpServers` | `~/.claude/settings.json` → `hooks` | `SessionStart`, `Stop` |
+| OpenAI Codex | `~/.codex/config.toml` → `[mcp_servers.agent-memory]` | `~/.codex/hooks.json` → `hooks` | `SessionStart`, `Stop` |
+| Factory Droid | `~/.factory/mcp.json` → `mcpServers` | `~/.factory/settings.json` → `hooks` | `SessionStart`, `Stop` |
+| Kimi CLI | `~/.kimi-code/mcp.json` → `mcpServers` | `~/.kimi-code/config.toml` → `[[hooks]]` | `SessionStart`, `Stop` |
+| MiniMax Code / Mavis | `~/.minimax/mcp.json` → `mcpServers` | — | MCP only |
+| Devin | `~/.config/devin/mcp_config.json` → `mcpServers` | `~/.config/devin/config.json` → `hooks` | `SessionStart`, `Stop` |
+| OMP (Tern omp) | `~/.omp/agent/mcp.json` → `mcpServers` | — | MCP only |
+| OpenCode | `~/.config/opencode/opencode.json` → `mcp` | same file → `hooks` | `SessionStart`, `Stop` |
+| Amp | `~/.config/amp/settings.json` → `amp.mcpServers` | same file → `amp.hooks` | `SessionStart`, `Stop` |
+| ZCode | plugin package `.mcp.json` | — | MCP via plugins only |
+
+On Windows, Devin's user config lives under `%APPDATA%\devin` rather than `~/.config/devin`;
+the installer resolves it automatically.
+
 Generate the exact config snippets for a supported agent with:
 
 ```bash
-memory adapter-config claude-code   # or: droid | amp | opencode
+memory adapter-config claude-code   # or: codex | kimi | devin | omp | droid | amp | opencode
 ```
 
 Every snippet sets `AGENT_MEMORY_PROJECT_DIR` to `<repo>/.agent-memory` so the agent's project scope resolves to the current repository.

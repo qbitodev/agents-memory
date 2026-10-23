@@ -27,8 +27,10 @@ import pytest
 from agent_memory.cli import build_parser
 
 REPO = Path(__file__).resolve().parents[1]
-MEMORY = REPO / ".venv" / "bin" / "memory"
-MCP_SERVER = REPO / ".venv" / "bin" / "agent-memory"
+VENV_BIN = REPO / ".venv" / ("Scripts" if os.name == "nt" else "bin")
+EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+MEMORY = VENV_BIN / f"memory{EXE_SUFFIX}"
+MCP_SERVER = VENV_BIN / f"agent-memory{EXE_SUFFIX}"
 README = (REPO / "README.md").read_text(encoding="utf-8")
 MCP_TOOLS = {
     "memory_search",
@@ -128,6 +130,21 @@ def _mcp_tool(call, name: str, arguments: dict) -> str:
     result = call("tools/call", {"name": name, "arguments": arguments})
     assert not result.get("isError"), f"{name} failed: {result}"
     return result["content"][0]["text"]
+
+
+def _bash_path_candidates(path: Path) -> list[str]:
+    """Path forms the bash on PATH may accept for a file.
+
+    On Windows the bash on PATH is usually WSL, which mounts the drive under
+    ``/mnt/<drive>`` and does not understand ``C:\\...`` or ``C:/...``.
+    """
+    forms = [str(path)]
+    if os.name == "nt":
+        drive = path.drive.rstrip(":\\").lower()
+        rest = path.as_posix()[len(path.drive) :].lstrip("/")
+        if drive and rest:
+            forms.append(f"/mnt/{drive}/{rest}")
+    return forms
 
 
 def test_cli_workflow_end_to_end(wire: dict) -> None:
@@ -382,7 +399,13 @@ def test_wire_docs_and_bash_contract(wire: dict) -> None:
     scripts = sorted((REPO / "examples" / "hooks").glob("*.sh"))
     assert scripts, "examples/hooks/*.sh example scripts are missing"
     for script in scripts:
-        check = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
-        assert check.returncode == 0, f"{script.name}: invalid bash: {check.stderr}"
+        check = None
+        for candidate in _bash_path_candidates(script):
+            check = subprocess.run(["bash", "-n", candidate], capture_output=True, text=True)
+            if check.returncode == 0:
+                break
+        assert check is not None and check.returncode == 0, (
+            f"{script.name}: invalid bash: {check.stderr if check else 'bash not available'}"
+        )
         assert "memory hook" in script.read_text(encoding="utf-8")
     assert {p.stem.replace("_", "-") for p in scripts} == HOOK_EVENTS

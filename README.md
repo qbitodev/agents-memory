@@ -1,6 +1,6 @@
 # Agent Memory
 
-Local-first, cross-session, cross-agent memory system for coding agents (`claude`, `droid`, `omp`, `amp`, `opencode`), built on canonical Markdown files and a rebuildable per-scope SQLite index (FTS5 + entity co-occurrence graph + local embeddings).
+Local-first, cross-session, cross-agent memory system for coding agents (`claude`, `codex`, `droid`, `omp`, `amp`, `opencode`, `kimi`, `devin`, MiniMax Code), built on canonical Markdown files and a rebuildable per-scope SQLite index (FTS5 + entity co-occurrence graph + local embeddings).
 
 - **Markdown is the source of truth; SQLite is a derived, rebuildable index.** Every memory is a human-readable `.md` file you can `cat`, `grep`, and review with `git diff`.
 - **No daemon, no Docker, no dedicated memory LLM.** One local process per agent session; consolidation rides on the agent you already run.
@@ -23,7 +23,10 @@ memory search "package manager preference"
 memory session-start --task "Add rate limiting to the auth API"
 
 # 5. Wire your agent in (MCP server + SessionStart/Stop hooks)
-memory adapter-config claude-code   # or: droid | amp | opencode
+memory adapter-config claude-code   # or: codex | kimi | devin | omp | droid | amp | opencode
+
+# 5b. Or wire every agent installed on this machine in one step
+memory install
 ```
 
 Global vs. project scope: project memories live in `<repo>/.agent-memory/` (committable via git), global memories in `~/.agent-memory/`. The same commands work against both; `--scope` selects the target for writes, and reads always cover both.
@@ -93,7 +96,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full data model, scorin
 
 Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
-The CLI has exactly 16 subcommands:
+The CLI has exactly 20 subcommands:
 
 | # | Subcommand | Purpose |
 |---|---|---|
@@ -116,6 +119,7 @@ The CLI has exactly 16 subcommands:
 | 17 | `memory drill-down <id>` | Drill down from an L1/L2 memory into raw L0 transcript turns |
 | 18 | `memory evolve-skill <skill>` | Stage or apply a self-healing v+1 skill patch with pitfalls |
 | 19 | `memory import-transcripts [paths ...]` | Cold-start import historical coding-agent JSONL session transcripts |
+| 20 | `memory install` | Wire the MCP server and lifecycle hooks into every detected agent config |
 
 ### `memory search <query>`
 
@@ -307,12 +311,39 @@ Print the exact MCP server entry and `SessionStart`/`Stop` hook config snippets 
 
 ```bash
 memory adapter-config claude-code
+memory adapter-config codex
+memory adapter-config kimi
+memory adapter-config devin
+memory adapter-config omp
 memory adapter-config droid
 memory adapter-config amp
 memory adapter-config opencode
 ```
 
-Agents: `claude-code`, `droid`, `amp`, `opencode`. See [docs/ADAPTERS.md](docs/ADAPTERS.md).
+Agents: `claude-code`, `codex`, `devin`, `droid`, `kimi`, `minimax`, `omp`, `opencode`, `amp`.
+See [docs/ADAPTERS.md](docs/ADAPTERS.md).
+
+### `memory install`
+
+Wire the Agent Memory MCP server and lifecycle hooks into every coding agent found on this
+machine. This is the recommended way to activate Agent Memory — it writes the right file
+and the right dialect for each agent instead of hand-editing configs.
+
+```bash
+memory install                 # install into every detected agent
+memory install --dry-run       # report what would change, write nothing
+memory install --agents claude-code,codex
+memory install --no-hooks      # MCP server only, no SessionStart/Stop hooks
+memory install --project-dir /path/to/repo   # pin AGENT_MEMORY_PROJECT_DIR
+```
+
+Options: `--agents <ids>` (comma-separated), `--mcp-command <path>`, `--cli-command <path>`,
+`--project-dir <path>`, `--no-hooks`, `--include-missing` (also configure agents that are not
+installed), `--dry-run`.
+
+The installer is idempotent: re-running it replaces only the Agent Memory entries and leaves
+every other MCP server and hook untouched. Each file is backed up to `<name>.agent-memory.bak`
+before the first write.
 
 ### `memory hook <event>`
 
@@ -325,7 +356,9 @@ memory hook post-response --payload-json '{"session_id":"ses_1","plan":"ship it"
 memory hook stop --payload-json '{"session_id":"ses_1"}'
 ```
 
-Events: `session-start`, `pre-prompt`, `post-response`, `stop`. Options: `--payload-json JSON` (default `{}`).
+Events: `session-start`, `pre-prompt`, `post-response`, `stop`. Options: `--payload-json JSON`
+(default: read the payload from stdin, which is how agents deliver it), `--text` (print the
+session-start bundle as plain text for context injection).
 
 There are exactly four hook events. There is no `session-end` event — the session-end hook is `stop`, which saves the final working state and marks the session `pending_consolidation` for the next `memory consolidate` or `memory_consolidate` call.
 
@@ -437,9 +470,25 @@ List, approve, or reject pending candidate memories in `staging/`.
 | Factory Droid | MCP server + hooks (`memory hook ...`) |
 | Amp | MCP tools + hooks |
 | OpenCode | MCP server + hooks |
-| Anything else (omp/Pi, Kimi, Cursor, Codex, …) | MCP stdio server, or the `TranscriptWatcher` universal fallback |
+| OpenAI Codex | MCP server (`~/.codex/config.toml`) + hooks (`~/.codex/hooks.json`) |
+| Kimi CLI | MCP server (`~/.kimi-code/mcp.json`) + hooks (`~/.kimi-code/config.toml`) |
+| MiniMax Code / Mavis | MCP server (`~/.minimax/mcp.json`) |
+| Devin | MCP server (`mcp_config.json`) + hooks (`config.json`) |
+| OMP (Tern omp) | MCP server (`~/.omp/agent/mcp.json`) |
+| Anything else | MCP stdio server, or the `TranscriptWatcher` universal fallback |
 
-Generate the exact config snippets with `memory adapter-config <agent>` — see [docs/ADAPTERS.md](docs/ADAPTERS.md) for copy-paste setup per agent.
+Generate the exact config snippets with `memory adapter-config <agent>` — see
+[docs/ADAPTERS.md](docs/ADAPTERS.md) for copy-paste setup per agent.
+
+To activate Agent Memory across every agent on the machine in one step:
+
+```bash
+memory install
+```
+
+The installer writes the MCP server entry and the `SessionStart` / `Stop` hooks into each
+agent's own configuration file and dialect, is idempotent, and backs every file up first.
+Use `memory install --dry-run` to preview the changes.
 
 ## Evaluation
 

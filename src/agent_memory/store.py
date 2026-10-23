@@ -587,7 +587,7 @@ class ScopeStore:
     def _attempt_sqlite_vec(self) -> bool:
         """Try to load the ``sqlite-vec`` extension. Falls back cleanly."""
         try:
-            import sqlite_vec  # type: ignore[import-not-found]
+            import sqlite_vec
 
             self.conn.enable_load_extension(True)
             sqlite_vec.load(self.conn)
@@ -1530,7 +1530,11 @@ class ScopeStore:
             for path in sorted(folder.rglob("*.md")):
                 if path.name == "core.md":
                     continue
-                rel = str(path.relative_to(self.scope_dir))
+                # Normalize to POSIX separators: `target_rel_path` and every
+                # `rel_path` stored in the index use forward slashes, so a
+                # native Windows path would never match and sync() would treat
+                # every existing record as deleted.
+                rel = path.relative_to(self.scope_dir).as_posix()
                 yield path, rel
 
     def _is_duplicate_of_indexed_record(self, abs_path: Path, rel: str) -> bool:

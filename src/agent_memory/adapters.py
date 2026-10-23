@@ -17,12 +17,29 @@ if TYPE_CHECKING:
 MCP_SERVER_COMMAND = "agent-memory-mcp"
 CLI_COMMAND = "memory"
 
+#: Agents with a first-class adapter snippet. `memory install` wires the same
+#: shapes into the real configuration files (see agent_memory.install).
+SUPPORTED_ADAPTERS = (
+    "claude-code",
+    "codex",
+    "devin",
+    "droid",
+    "kimi",
+    "minimax",
+    "omp",
+    "opencode",
+    "amp",
+)
+
 
 def generate_agent_config(
-    agent: Literal["claude-code", "droid", "amp", "opencode"], project_root: Path | None = None
+    agent: Literal[
+        "claude-code", "codex", "devin", "droid", "kimi", "minimax", "omp", "opencode", "amp"
+    ],
+    project_root: Path | None = None,
 ) -> dict[str, Any]:
     """Exact MCP server entry plus SessionStart/Stop hook snippets for the given agent."""
-    if agent not in ("claude-code", "droid", "amp", "opencode"):
+    if agent not in SUPPORTED_ADAPTERS:
         raise ValueError(f"unsupported agent: {agent!r}")
     env = (
         {"AGENT_MEMORY_PROJECT_DIR": str(Path(project_root) / ".agent-memory")}
@@ -40,9 +57,63 @@ def generate_agent_config(
             ".mcp.json": {"mcpServers": {"agent-memory": entry}},
             ".claude/settings.json": {"hooks": hooks},
         }
+    elif agent == "codex":
+        files = {
+            "~/.codex/config.toml": {
+                "[mcp_servers.agent-memory]": {
+                    "command": MCP_SERVER_COMMAND,
+                    "args": [],
+                    **({"env": env} if env else {}),
+                }
+            },
+            "~/.codex/hooks.json": {"hooks": hooks},
+        }
     elif agent == "droid":
         files = {
             "~/.factory/settings.json": {"mcpServers": {"agent-memory": entry}, "hooks": hooks}
+        }
+    elif agent == "kimi":
+        files = {
+            "~/.kimi-code/mcp.json": {"mcpServers": {"agent-memory": entry}},
+            "~/.kimi-code/config.toml": {"[[hooks]]": hooks},
+        }
+    elif agent == "minimax":
+        files = {
+            "~/.minimax/mcp.json": {
+                "mcpServers": {
+                    "agent-memory": {
+                        "type": "stdio",
+                        "enabled": True,
+                        "configured": True,
+                        "builtin": False,
+                        "command": MCP_SERVER_COMMAND,
+                        "args": [],
+                        **({"env": env} if env else {}),
+                    }
+                }
+            }
+        }
+    elif agent == "devin":
+        files = {
+            "~/.config/devin/mcp_config.json": {
+                "mcpServers": {
+                    "agent-memory": {"command": MCP_SERVER_COMMAND, "transport": "stdio"}
+                }
+            },
+            "~/.config/devin/config.json": {"hooks": hooks},
+        }
+    elif agent == "omp":
+        files = {
+            "~/.omp/agent/mcp.json": {
+                "mcpServers": {
+                    "agent-memory": {
+                        "type": "stdio",
+                        "command": MCP_SERVER_COMMAND,
+                        "args": [],
+                        **({"env": env} if env else {}),
+                    }
+                }
+            }
         }
     elif agent == "amp":
         files = {

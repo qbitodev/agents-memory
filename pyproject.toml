@@ -95,6 +95,12 @@ files = ["src/agent_memory"]
 warn_return_any = true
 warn_unused_configs = true
 
+# Optional extras ship no type stubs; whether they are installed must not
+# change the mypy result, so they are configured here rather than inline.
+[[tool.mypy.overrides]]
+module = ["sqlite_vec", "fastembed"]
+ignore_missing_imports = true
+
 [tool.vulture]
 paths = ["src/agent_memory"]
 min_confidence = 80

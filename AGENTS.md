@@ -1,7 +1,7 @@
 # AGENTS.md — Autonomous Agent Instructions for `agents-memory`
 
 ## 1. Project Overview
-`agent-memory` is a local-first, human-inspectable, SQLite + Markdown memory system for coding agents (`Claude Code`, `Factory Droid`, `Cursor`, `Codex`, `Kimi`, `OpenCode`).
+`agent-memory` is a local-first, human-inspectable, SQLite + Markdown memory system for coding agents (`Claude Code`, `OpenAI Codex`, `Factory Droid`, `Kimi CLI`, `Devin`, `OMP`, `MiniMax Code`, `OpenCode`, `Amp`).
 - **Source of Truth**: Plain Markdown files with YAML frontmatter under `.agent-memory/memories/` (`semantic/`, `episodic/`, `skills/`, `staging/`, `archive/`, and `core.md`).
 - **Derived Index**: Rebuildable SQLite WAL database (`.agent-memory/memory.db`) providing FTS5 BM25 lexical search, 384-dim cosine vector search, and a 1-hop entity co-occurrence graph fused via Reciprocal Rank Fusion (RRF).
 
@@ -44,6 +44,9 @@ Run all checks before committing:
 - `memory consolidate`, `memory telemetry`, `memory review`, `memory session-start`
 - `memory sync`, `memory explain`, `memory drill-down`, `memory gc`, `memory import`, `memory import-docs`, `memory import-transcripts`, `memory eval`
 - `memory hook`, `memory config-snippet`, `memory adapter-config`, `memory create-skill`, `memory evolve-skill`
+- `memory install` — wire the MCP server and the `SessionStart` / `Stop` hooks into every
+  coding agent found on the machine, using each agent's own config file and dialect
+  (idempotent, backs files up first; `--dry-run` previews the changes)
 - MCP stdio server: `.venv/bin/agent-memory` (or `.venv/bin/agent-memory-mcp`)
 - Auto-generated reference: `docs/CLI_AND_MCP_REFERENCE.md`
 - Operational runbooks: `docs/RUNBOOKS.md`

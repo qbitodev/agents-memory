@@ -109,8 +109,15 @@ def resolve_project_root(cwd: Path | str | None = None) -> Path | None:
     except (OSError, subprocess.SubprocessError):
         pass
 
-    # Fallback: walk up looking for .agent-memory or .git
+    # Fallback: walk up looking for .agent-memory or .git. The global scope lives
+    # in ~/.agent-memory, so a `.agent-memory` directory inside the home directory
+    # is the global scope and must not be mistaken for a project scope.
+    home = Path.home().resolve()
     for candidate in [start, *start.parents]:
+        if candidate == home:
+            if (candidate / ".git").exists():
+                return candidate
+            continue
         if (candidate / ".agent-memory").is_dir() or (candidate / ".git").exists():
             return candidate
     return start

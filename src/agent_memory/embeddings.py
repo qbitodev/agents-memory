@@ -86,6 +86,19 @@ class EmbeddingProvider:
         raise NotImplementedError
 
 
+def _normalize(vector: list[float]) -> list[float]:
+    """L2-normalize in float64.
+
+    Model backends often return float32 vectors, whose norm drifts from 1.0 by
+    ~1e-8. Normalizing in double precision keeps unit-length vectors exact and
+    makes cosine similarity equal to the dot product.
+    """
+    norm = math.sqrt(sum(float(v) * float(v) for v in vector))
+    if norm <= 0.0:
+        return vector
+    return [float(v) / norm for v in vector]
+
+
 class HashEmbeddingProvider(EmbeddingProvider):
     """Deterministic local feature-hashing embedding (dim=384).
 
@@ -141,8 +154,9 @@ class FastEmbeddingProvider(EmbeddingProvider):
         self.model_name = model_name
         self._model: Any | None = None
         self._fallback: HashEmbeddingProvider | None = None
+        self._TextEmbedding: Any = None
         try:  # pragma: no cover - exercised only when fastembed is installed
-            from fastembed import TextEmbedding  # type: ignore[import-not-found]
+            from fastembed import TextEmbedding
 
             self._TextEmbedding = TextEmbedding
         except Exception:
@@ -169,7 +183,7 @@ class FastEmbeddingProvider(EmbeddingProvider):
         if model is None or self._fallback is not None:
             return self._fallback.embed_texts(texts) if self._fallback else []
         try:  # pragma: no cover - requires network/model cache
-            return [list(map(float, vec)) for vec in model.embed(texts)]
+            return [_normalize([float(v) for v in vec]) for vec in model.embed(texts)]
         except Exception:  # pragma: no cover - network/model failure
             self._fallback = self._fallback or HashEmbeddingProvider()
             return self._fallback.embed_texts(texts)

@@ -8,9 +8,14 @@ import sys
 from pathlib import Path
 from typing import Any, Literal
 
-from agent_memory.adapters import generate_agent_config, handle_hook_event
+from agent_memory.adapters import (
+    SUPPORTED_ADAPTERS,
+    generate_agent_config,
+    handle_hook_event,
+)
 from agent_memory.engine import MemoryEngine
 from agent_memory.eval_harness import run_eval
+from agent_memory.install import install_all
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -250,17 +255,94 @@ def build_parser() -> argparse.ArgumentParser:
     # wired manually via the documented hook/MCP commands instead.
     p_ada.add_argument(
         "agent",
-        choices=["claude-code", "droid", "amp", "opencode"],
+        choices=sorted(SUPPORTED_ADAPTERS),
     )
+
+    # install
+    p_install = sub.add_parser(
+        "install",
+        parents=[sub_common],
+        help="Install the Agent Memory MCP server and hooks into detected agent configs",
+    )
+    p_install.add_argument(
+        "--agents",
+        type=str,
+        default=None,
+        help="Comma-separated agent ids to install (default: every detected agent)",
+    )
+    p_install.add_argument(
+        "--mcp-command",
+        type=str,
+        default=None,
+        help="Absolute path to the MCP server executable (default: resolved from PATH)",
+    )
+    p_install.add_argument(
+        "--cli-command",
+        type=str,
+        default=None,
+        help="Absolute path to the memory CLI executable (default: resolved from PATH)",
+    )
+    p_install.add_argument(
+        "--project-dir",
+        type=str,
+        default=None,
+        help="Pin AGENT_MEMORY_PROJECT_DIR for every agent (default: unset, resolved per cwd)",
+    )
+    p_install.add_argument("--no-hooks", action="store_true", help="Only install the MCP server")
+    p_install.add_argument(
+        "--include-missing",
+        action="store_true",
+        help="Also write configs for agents that are not detected on this machine",
+    )
+    p_install.add_argument("--dry-run", action="store_true", help="Report changes without writing")
 
     # hook
     p_hook = sub.add_parser(
         "hook", parents=[sub_common], help="Handle adapter lifecycle hook event"
     )
     p_hook.add_argument("event", choices=["session-start", "pre-prompt", "post-response", "stop"])
-    p_hook.add_argument("--payload-json", type=str, default="{}")
+    p_hook.add_argument(
+        "--payload-json",
+        type=str,
+        default=None,
+        help="Hook payload as JSON (default: read the payload from stdin when present)",
+    )
+    p_hook.add_argument(
+        "--text",
+        action="store_true",
+        help="Print the session-start bundle as plain text for context injection",
+    )
 
     return parser
+
+
+def _hook_payload(payload_json: str | None) -> dict[str, Any]:
+    """Resolve a hook payload from --payload-json, or from stdin when the agent pipes one."""
+    if payload_json:
+        try:
+            parsed = json.loads(payload_json)
+        except json.JSONDecodeError:
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
+    if sys.stdin is None or sys.stdin.isatty():
+        return {}
+    try:
+        raw = sys.stdin.read()
+    except (OSError, ValueError):
+        return {}
+    # A shell pipeline may prefix the payload with a byte-order mark (decoded as
+    # mojibake when stdin uses a non-UTF-8 codec), so parse from the first
+    # JSON delimiter instead of trusting the first character.
+    raw = raw.strip()
+    starts = [i for i in (raw.find("{"), raw.find("[")) if i >= 0]
+    if not starts:
+        return {}
+    raw = raw[min(starts) :]
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -553,14 +635,42 @@ def _main_impl(argv: list[str] | None = None) -> int:
         print(json.dumps(cfg, indent=2))
         return 0
 
+    if args.command == "install":
+        agents = [a.strip() for a in args.agents.split(",") if a.strip()] if args.agents else None
+        env: dict[str, str] = {}
+        if args.project_dir:
+            env["AGENT_MEMORY_PROJECT_DIR"] = str(Path(args.project_dir).resolve())
+        reports = install_all(
+            mcp_command=args.mcp_command,
+            cli_command=args.cli_command,
+            env=env,
+            agents=agents,
+            write_hooks=not args.no_hooks,
+            dry_run=args.dry_run,
+            include_missing=args.include_missing,
+        )
+        payload = {
+            "ok": True,
+            "dry_run": bool(args.dry_run),
+            "agents": [r.to_dict() for r in reports],
+            "installed": sum(1 for r in reports if r.mcp_written),
+            "hooks_installed": sum(1 for r in reports if r.hooks_written),
+        }
+        print(json.dumps(payload, indent=2))
+        return 0
+
     if args.command == "hook":
-        payload = json.loads(args.payload_json) if args.payload_json else {}
+        payload = _hook_payload(args.payload_json)
         res = handle_hook_event(
             args.event,
             payload=payload,
             project_store=eng.project_store,
             global_store=eng.global_store,
         )
+        if args.text and args.event == "session-start":
+            bundle = res.get("bundle") or {}
+            print(bundle.get("text", ""))
+            return 0
         print(json.dumps(res, indent=2, default=str))
         return 0
 

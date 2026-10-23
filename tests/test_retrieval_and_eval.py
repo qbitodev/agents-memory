@@ -374,7 +374,7 @@ def test_understand_query_surfaces_entities_and_intent():
 
 
 def test_embeddings_offline_determinism_and_similarity():
-    provider = get_embedding_provider()
+    provider = HashEmbeddingProvider()
     query = provider.embed_query("offline deterministic embedding")
     assert query is not None
     assert provider.embed_query("") is None
@@ -384,6 +384,14 @@ def test_embeddings_offline_determinism_and_similarity():
     assert cosine_similarity(query, vectors[0]) > cosine_similarity(
         query, provider.embed_texts(["office espresso machine"])[0]
     )
+
+
+def test_configured_embedding_provider_returns_unit_vectors():
+    """Whichever provider is active (fastembed or the offline hash), vectors are unit length."""
+    provider = get_embedding_provider()
+    vector = provider.embed_query("unit length check")
+    assert vector is not None
+    assert math.sqrt(sum(v * v for v in vector)) == pytest.approx(1.0, abs=1e-6)
 
 
 def assert_all_invariants(store: ScopeStore) -> None:
