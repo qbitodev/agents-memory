@@ -153,7 +153,8 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 **Owned files (ONLY create/edit these files):**
 - `src/agent_memory/skills.py`
 - `src/agent_memory/adapters.py`
-- `tests/test_skills_and_adapters.py`
+- `tests/test_install_adapters.py` (adapters, hooks, watcher, installer)
+- `tests/test_consolidate_and_lifecycle.py` (skill paths, shared)
 
 ### Contract for `src/agent_memory/skills.py`
 - `create_skill(store: ScopeStore, name: str, steps_markdown: str, trigger: dict[str, Any], confidence: ConfidenceType = "agent-inferred", check_script: str | None = None, verified: bool = False) -> MemoryRecord`:
@@ -164,9 +165,10 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
   - Updates `success_rate` (exponential moving average or count ratio) and `recall_count`.
 
 ### Contract for `src/agent_memory/adapters.py`
-- Thin adapter helpers (<=200 lines total):
-  - `generate_agent_config(agent: Literal["claude-code", "droid", "amp", "opencode"], project_root: Path | None = None) -> dict[str, Any]`:
-    - Returns the exact MCP server entry and `SessionStart` / `Stop` hook config snippets for the given coding agent.
+- Thin adapter helpers:
+  - `SUPPORTED_ADAPTERS`: tuple of supported agent ids (`claude-code`, `codex`, `devin`, `droid`, `kimi`, `minimax`, `omp`, `opencode`, `amp`).
+  - `generate_agent_config(agent: str, project_root: Path | None = None) -> dict[str, Any]`:
+    - Returns the exact MCP server entry and `SessionStart` / `Stop` hook config snippets for the given coding agent (must be in `SUPPORTED_ADAPTERS`).
   - `handle_hook_event(event: Literal["session-start", "pre-prompt", "post-response", "stop"], payload: dict[str, Any], project_store: ScopeStore | None, global_store: ScopeStore | None) -> dict[str, Any]`:
     - Unified hook entrypoint used by CLI/adapters.
   - `TranscriptWatcher`:
@@ -178,5 +180,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 **Owned files:**
 - `src/agent_memory/engine.py` (High-level `MemoryEngine` unifying `project_store` + `global_store` + all MCP/CLI operations + `explain(memory_id)`)
 - `src/agent_memory/mcp_server.py` (FastMCP / MCP stdio server exposing `memory_search`, `memory_recall`, `memory_add`, `memory_forget`, `memory_dispute`, `memory_consolidate`, `memory_review`)
-- `src/agent_memory/cli.py` (CLI `memory` with subcommands: `search`, `recall`, `add`, `forget`, `dispute`, `consolidate`, `review`, `sync`, `explain`, `gc`, `eval`, `init`, `import-docs`, `hook`)
-- `tests/test_engine_cli_mcp.py` (End-to-end integration tests)
+- `src/agent_memory/install.py` (Multi-agent installer behind `memory install`: per-agent MCP/hook dialects, detection, backups, dry-run)
+- `src/agent_memory/cli.py` (CLI `memory` with 21 subcommands: `search`, `recall`, `add`, `forget`, `dispute`, `consolidate`, `telemetry`, `review`, `sync`, `explain`, `drill-down`, `evolve-skill`, `session-start`, `gc`, `import-docs`, `import-transcripts`, `eval`, `adapter-config`, `install`, `hook`, `watch`)
+- `tests/test_surface_and_wire.py` (End-to-end integration tests)
+- `tests/test_install_adapters.py` (Installer + adapter dialect tests)
