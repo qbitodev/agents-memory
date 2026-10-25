@@ -17,7 +17,7 @@ from agent_memory.adapters import (
 )
 from agent_memory.engine import MemoryEngine
 from agent_memory.eval_harness import run_eval
-from agent_memory.install import install_all
+from agent_memory.install import check_all, install_all, uninstall_all
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -297,6 +297,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="Also write configs for agents that are not detected on this machine",
     )
     p_install.add_argument("--dry-run", action="store_true", help="Report changes without writing")
+    p_install.add_argument(
+        "--check",
+        action="store_true",
+        help="Report install status per agent (installed/partial/missing/broken) without writing",
+    )
+
+    # uninstall
+    p_uninstall = sub.add_parser(
+        "uninstall",
+        parents=[sub_common],
+        help="Remove Agent Memory MCP server and hooks from agent configs",
+    )
+    p_uninstall.add_argument(
+        "--agents",
+        type=str,
+        default=None,
+        help="Comma-separated agent ids to uninstall (default: every detected agent)",
+    )
+    p_uninstall.add_argument(
+        "--no-hooks", action="store_true", help="Only remove the MCP server entry"
+    )
+    p_uninstall.add_argument(
+        "--include-missing",
+        action="store_true",
+        help="Also process configs for agents that are not detected on this machine",
+    )
+    p_uninstall.add_argument(
+        "--dry-run", action="store_true", help="Report changes without writing"
+    )
 
     # hook
     p_hook = sub.add_parser(
@@ -667,6 +696,17 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
     if args.command == "install":
         agents = [a.strip() for a in args.agents.split(",") if a.strip()] if args.agents else None
+        if args.check:
+            checks = check_all(agents=agents, include_missing=args.include_missing)
+            payload = {
+                "ok": True,
+                "agents": checks,
+                "installed": sum(1 for c in checks if c["status"] == "installed"),
+                "partial": sum(1 for c in checks if c["status"] == "partial"),
+                "broken": sum(1 for c in checks if c["status"] == "broken"),
+            }
+            print(json.dumps(payload, indent=2))
+            return 0
         env: dict[str, str] = {}
         if args.project_dir:
             env["AGENT_MEMORY_PROJECT_DIR"] = str(Path(args.project_dir).resolve())
@@ -685,6 +725,24 @@ def _main_impl(argv: list[str] | None = None) -> int:
             "agents": [r.to_dict() for r in reports],
             "installed": sum(1 for r in reports if r.mcp_written),
             "hooks_installed": sum(1 for r in reports if r.hooks_written),
+        }
+        print(json.dumps(payload, indent=2))
+        return 0
+
+    if args.command == "uninstall":
+        agents = [a.strip() for a in args.agents.split(",") if a.strip()] if args.agents else None
+        reports = uninstall_all(
+            agents=agents,
+            write_hooks=not args.no_hooks,
+            dry_run=args.dry_run,
+            include_missing=args.include_missing,
+        )
+        payload = {
+            "ok": True,
+            "dry_run": bool(args.dry_run),
+            "agents": [r.to_dict() for r in reports],
+            "removed": sum(1 for r in reports if r.mcp_written),
+            "hooks_removed": sum(1 for r in reports if r.hooks_written),
         }
         print(json.dumps(payload, indent=2))
         return 0

@@ -96,7 +96,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full data model, scorin
 
 Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
-The CLI has exactly 21 subcommands:
+The CLI has exactly 22 subcommands:
 
 | # | Subcommand | Purpose |
 |---|---|---|
@@ -121,6 +121,7 @@ The CLI has exactly 21 subcommands:
 | 19 | `memory import-transcripts [paths ...]` | Cold-start import historical coding-agent JSONL session transcripts |
 | 20 | `memory install` | Wire the MCP server and lifecycle hooks into every detected agent config |
 | 21 | `memory watch <dir>` | Poll agent transcript files into memory (universal fallback) |
+| 22 | `memory uninstall` | Remove the MCP server and hooks from agent configs |
 
 ### `memory search <query>`
 
@@ -340,11 +341,30 @@ memory install --project-dir /path/to/repo   # pin AGENT_MEMORY_PROJECT_DIR
 
 Options: `--agents <ids>` (comma-separated), `--mcp-command <path>`, `--cli-command <path>`,
 `--project-dir <path>`, `--no-hooks`, `--include-missing` (also configure agents that are not
-installed), `--dry-run`.
+installed), `--dry-run`, `--check`.
 
 The installer is idempotent: re-running it replaces only the Agent Memory entries and leaves
 every other MCP server and hook untouched. Each file is backed up to `<name>.agent-memory.bak`
 before the first write.
+
+`memory install --check` reports per-agent status without writing: `installed`, `partial`
+(MCP present, hooks missing), `missing`, `broken` (the registered MCP command path no longer
+exists on disk), `not_detected`, or `unsupported`.
+
+### `memory uninstall`
+
+Remove the Agent Memory MCP server entry and lifecycle hooks from agent configs, preserving
+every other server and hook. Mirrors `memory install` flag-for-flag.
+
+```bash
+memory uninstall                 # remove from every detected agent
+memory uninstall --dry-run       # report what would change, write nothing
+memory uninstall --agents claude-code,codex
+memory uninstall --no-hooks      # MCP entry only, leave hooks in place
+```
+
+Options: `--agents <ids>`, `--no-hooks`, `--include-missing`, `--dry-run`. Files are backed up
+to `<name>.agent-memory.bak` before the first write, same as install.
 
 ### `memory hook <event>`
 

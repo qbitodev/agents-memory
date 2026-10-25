@@ -16,7 +16,7 @@ Agent Memory exposes two programmatic surfaces over the same `MemoryEngine`: a C
 
 ### CLI (`memory`)
 
-The `memory` console script (`agent_memory.cli:main`) has exactly 21 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
+The `memory` console script (`agent_memory.cli:main`) has exactly 22 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
 | Subcommand | Purpose | Key flags |
 |---|---|---|
@@ -38,7 +38,8 @@ The `memory` console script (`agent_memory.cli:main`) has exactly 21 subcommands
 | `import-transcripts` | Cold-start import of historical agent transcripts | `paths`, `--max-sessions`, `--scope` |
 | `eval` | Retrieval benchmark suite | `--fixtures` |
 | `adapter-config <agent>` | MCP and hook config for an agent | — |
-| `install` | Wire MCP server + hooks into every detected agent config | `--agents`, `--mcp-command`, `--cli-command`, `--project-dir`, `--no-hooks`, `--include-missing`, `--dry-run` |
+| `install` | Wire MCP server + hooks into every detected agent config | `--agents`, `--mcp-command`, `--cli-command`, `--project-dir`, `--no-hooks`, `--include-missing`, `--dry-run`, `--check` |
+| `uninstall` | Remove MCP server + hooks from agent configs | `--agents`, `--no-hooks`, `--include-missing`, `--dry-run` |
 | `hook <event>` | Handle an adapter lifecycle hook event | `--payload-json`, `--text` (payload defaults to stdin) |
 | `watch <dir>` | Poll agent `.jsonl` transcripts into memory (universal fallback) | `--interval`, `--once`, `--session-timeout`, `--state-file` |
 

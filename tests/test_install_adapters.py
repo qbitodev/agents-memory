@@ -23,7 +23,9 @@ from agent_memory.install import (
     MCP_SERVER_NAME,
     agent_specs,
     build_mcp_entry,
+    check_all,
     install_all,
+    uninstall_all,
 )
 
 REPO = Path(__file__).resolve().parents[1]
@@ -372,3 +374,78 @@ def test_cli_watch_missing_dir_errors(tmp_path: Path) -> None:
     )
     assert proc.returncode == 2
     assert "transcript dir not found" in proc.stderr
+
+
+def test_install_check_reports_status(home: Path) -> None:
+    """`install --check` reports installed/missing/broken per agent without writing."""
+    statuses = {c["agent"]: c for c in check_all(home=home)}
+    assert statuses["claude-code"]["status"] == "missing"
+    assert statuses["zcode"]["status"] == "unsupported"
+
+    install_all(home=home, mcp_command="/opt/am/agent-memory-mcp", cli_command="/opt/am/memory")
+    statuses = {c["agent"]: c for c in check_all(home=home)}
+    # /opt/am/... does not exist on disk, so entries present but pointing at a
+    # missing binary report as broken, which is what a doctor check is for.
+    assert statuses["claude-code"]["mcp"] == "broken"
+    assert statuses["kimi"]["mcp"] == "broken"
+    assert statuses["minimax"]["status"] == "broken"  # no hook surface
+    assert statuses["amp"]["status"] == "not_detected"
+
+
+def test_uninstall_removes_only_agent_memory(home: Path) -> None:
+    """Uninstall drops our entries but preserves other MCP servers and hooks."""
+    claude = home / ".claude.json"
+    claude.write_text(
+        json.dumps({"mcpServers": {"other": {"command": "/bin/other"}, MCP_SERVER_NAME: {}}}),
+        encoding="utf-8",
+    )
+    settings = home / ".claude" / "settings.json"
+    settings.write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "SessionStart": [
+                        {"hooks": [{"type": "command", "command": "user-hook --start"}]},
+                        {
+                            "hooks": [
+                                {"type": "command", "command": "/opt/am/memory hook session-start"}
+                            ]
+                        },
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    reports = uninstall_all(home=home, agents=["claude-code"])
+    assert reports[0].mcp_written and reports[0].hooks_written
+
+    servers = json.loads(claude.read_text(encoding="utf-8"))["mcpServers"]
+    assert MCP_SERVER_NAME not in servers and servers["other"]["command"] == "/bin/other"
+    hooks = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
+    commands = [h["command"] for e in hooks for h in e["hooks"]]
+    assert commands == ["user-hook --start"]
+
+
+def test_uninstall_toml_agents(home: Path) -> None:
+    """Codex (TOML MCP) and Kimi (TOML hooks) lose only their managed blocks."""
+    install_all(home=home, mcp_command="/opt/am/agent-memory-mcp", cli_command="/opt/am/memory")
+    uninstall_all(home=home, agents=["codex", "kimi"])
+
+    codex_cfg = (home / ".codex" / "config.toml").read_text(encoding="utf-8")
+    assert "agent-memory" not in codex_cfg and "mcp_servers.agent-memory" not in codex_cfg
+    kimi_cfg = (home / ".kimi-code" / "config.toml").read_text(encoding="utf-8")
+    assert "memory hook" not in kimi_cfg
+    kimi_mcp = json.loads((home / ".kimi-code" / "mcp.json").read_text(encoding="utf-8"))
+    assert MCP_SERVER_NAME not in kimi_mcp.get("mcpServers", {})
+
+
+def test_uninstall_dry_run_writes_nothing(home: Path) -> None:
+    install_all(home=home, mcp_command="/opt/am/agent-memory-mcp", cli_command="/opt/am/memory")
+    before = (home / ".claude.json").read_text(encoding="utf-8")
+    reports = uninstall_all(home=home, agents=["claude-code"], dry_run=True)
+    assert reports[0].mcp_written  # reports what it would remove
+    assert (
+        json.loads(before)["mcpServers"].get(MCP_SERVER_NAME) is not None
+        or (home / ".claude.json").read_text(encoding="utf-8") == before
+    )

@@ -292,6 +292,18 @@ def _replace_managed_block(text: str, block: str) -> str:
     return f"{text}{separator}{block}\n"
 
 
+def _remove_managed_block(text: str) -> str:
+    """Remove the Agent Memory managed block, collapsing the blank line it leaves."""
+    if MANAGED_BEGIN not in text or MANAGED_END not in text:
+        return text
+    start = text.index(MANAGED_BEGIN)
+    end = text.index(MANAGED_END, start) + len(MANAGED_END)
+    updated = text[:start] + text[end:]
+    if not updated.strip():
+        return ""
+    return updated.rstrip("\n") + "\n"
+
+
 # --------------------------------------------------------------------------- #
 # MCP entry writers
 # --------------------------------------------------------------------------- #
@@ -551,3 +563,188 @@ def install_all(
             )
         )
     return reports
+
+
+# --------------------------------------------------------------------------- #
+# Status check and uninstall
+# --------------------------------------------------------------------------- #
+
+
+def _has_agent_memory_hooks(blocks: Any) -> bool:
+    """True when a hooks mapping still contains an Agent Memory hook entry."""
+    if not isinstance(blocks, dict):
+        return False
+    for entries in blocks.values():
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            inner = entry.get("hooks") if isinstance(entry, dict) else None
+            if isinstance(inner, list) and any(
+                _is_agent_memory_hook(str(h.get("command", "")))
+                for h in inner
+                if isinstance(h, dict)
+            ):
+                return True
+    return False
+
+
+def check_agent(spec: AgentSpec, *, include_missing: bool = False) -> dict[str, Any]:
+    """Report Agent Memory install status for one agent without writing anything.
+
+    Per surface the status is ``installed``, ``missing``, or ``broken`` (the
+    registered MCP command path no longer exists on disk). The overall
+    ``status`` is ``installed``, ``partial`` (MCP ok, hooks missing),
+    ``missing``, ``broken``, ``not_detected``, or ``unsupported``.
+    """
+    report: dict[str, Any] = {
+        "agent": spec.agent,
+        "label": spec.label,
+        "detected": any(path.exists() for path in spec.detect),
+        "mcp_path": str(spec.mcp_path) if spec.mcp_path else None,
+        "hooks_path": str(spec.hooks_path) if spec.hooks_path else None,
+        "notes": spec.notes,
+    }
+    if spec.mcp_path is None:
+        report["status"] = "unsupported"
+        return report
+    if not report["detected"] and not include_missing:
+        report["status"] = "not_detected"
+        return report
+
+    command: str | None = None
+    if spec.mcp_format == "toml":
+        mcp_present = MANAGED_BEGIN in _read_text(spec.mcp_path)
+    else:
+        servers = _load_json(spec.mcp_path).get(spec.mcp_key)
+        entry = servers.get(MCP_SERVER_NAME) if isinstance(servers, dict) else None
+        mcp_present = entry is not None
+        if isinstance(entry, dict):
+            raw = entry.get("command")
+            if isinstance(raw, list) and raw:
+                command = str(raw[0])
+            elif isinstance(raw, str):
+                command = raw
+    mcp_status = "installed" if mcp_present else "missing"
+    if command and not Path(command).exists():
+        mcp_status = "broken"
+
+    hooks_status: str | None = None
+    if spec.hooks_path is not None:
+        if spec.hooks_format == "toml":
+            hooks_present = MANAGED_BEGIN in _read_text(spec.hooks_path)
+        else:
+            hooks_present = _has_agent_memory_hooks(_load_json(spec.hooks_path).get(spec.hooks_key))
+        hooks_status = "installed" if hooks_present else "missing"
+
+    if mcp_status != "installed":
+        status = mcp_status
+    elif hooks_status == "missing":
+        status = "partial"
+    else:
+        status = "installed"
+    report.update({"mcp": mcp_status, "mcp_command": command, "hooks": hooks_status})
+    report["status"] = status
+    return report
+
+
+def check_all(
+    *,
+    home: Path | None = None,
+    agents: list[str] | None = None,
+    include_missing: bool = False,
+) -> list[dict[str, Any]]:
+    """Report Agent Memory install status across agents without writing anything."""
+    base = Path(home) if home is not None else Path.home()
+    selected = {a.strip().lower() for a in agents} if agents else None
+    return [
+        check_agent(spec, include_missing=include_missing)
+        for spec in agent_specs(base)
+        if selected is None or spec.agent in selected
+    ]
+
+
+def uninstall_agent(
+    spec: AgentSpec,
+    *,
+    write_hooks: bool = True,
+    dry_run: bool = False,
+    include_missing: bool = False,
+) -> InstallReport:
+    """Remove the Agent Memory MCP entry and hooks for one agent, preserving the rest."""
+    report = InstallReport(agent=spec.agent, label=spec.label, notes=spec.notes)
+    report.detected = any(path.exists() for path in spec.detect)
+
+    if spec.mcp_path is None:
+        report.skipped = spec.notes or "no user-level MCP configuration"
+        return report
+    if not report.detected and not include_missing:
+        report.skipped = "agent not detected on this machine"
+        return report
+
+    report.mcp_path = str(spec.mcp_path)
+    if spec.mcp_format == "toml":
+        text = _read_text(spec.mcp_path)
+        updated = _remove_managed_block(text)
+        if updated != text:
+            _backup(spec.mcp_path, dry_run)
+            if not dry_run:
+                spec.mcp_path.write_text(updated, encoding="utf-8")
+            report.mcp_written = True
+            report.changes.append(f"mcp removed: {spec.mcp_path}")
+    else:
+        data = _load_json(spec.mcp_path)
+        servers = data.get(spec.mcp_key)
+        if isinstance(servers, dict) and MCP_SERVER_NAME in servers:
+            del servers[MCP_SERVER_NAME]
+            data[spec.mcp_key] = servers
+            _backup(spec.mcp_path, dry_run)
+            _write_json(spec.mcp_path, data, dry_run)
+            report.mcp_written = True
+            report.changes.append(f"mcp removed: {spec.mcp_path}")
+
+    if write_hooks and spec.hooks_path is not None:
+        report.hooks_path = str(spec.hooks_path)
+        if spec.hooks_format == "toml":
+            text = _read_text(spec.hooks_path)
+            updated = _remove_managed_block(text)
+            if updated != text:
+                _backup(spec.hooks_path, dry_run)
+                if not dry_run:
+                    spec.hooks_path.write_text(updated, encoding="utf-8")
+                report.hooks_written = True
+                report.changes.append(f"hooks removed: {spec.hooks_path}")
+        else:
+            data = _load_json(spec.hooks_path)
+            original = data.get(spec.hooks_key)
+            cleaned = _strip_agent_memory_hooks(original)
+            if cleaned != original:
+                data[spec.hooks_key] = cleaned
+                _backup(spec.hooks_path, dry_run)
+                _write_json(spec.hooks_path, data, dry_run)
+                report.hooks_written = True
+                report.changes.append(f"hooks removed: {spec.hooks_path}")
+
+    return report
+
+
+def uninstall_all(
+    *,
+    home: Path | None = None,
+    agents: list[str] | None = None,
+    write_hooks: bool = True,
+    dry_run: bool = False,
+    include_missing: bool = False,
+) -> list[InstallReport]:
+    """Remove Agent Memory entries from every detected agent configuration."""
+    base = Path(home) if home is not None else Path.home()
+    selected = {a.strip().lower() for a in agents} if agents else None
+    return [
+        uninstall_agent(
+            spec,
+            write_hooks=write_hooks,
+            dry_run=dry_run,
+            include_missing=include_missing,
+        )
+        for spec in agent_specs(base)
+        if selected is None or spec.agent in selected
+    ]
