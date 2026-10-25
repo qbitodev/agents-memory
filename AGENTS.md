@@ -55,6 +55,7 @@ Run all checks before committing:
 - MCP stdio server: `.venv/bin/agent-memory` (or `.venv/bin/agent-memory-mcp`)
 - Auto-generated reference: `docs/CLI_AND_MCP_REFERENCE.md`
 - Operational runbooks: `docs/RUNBOOKS.md`
+- Feature status & next steps: `docs/ROADMAP.md`
 
 ## 5. Coding & Naming Conventions
 - **Python Version**: Python `>=3.11` with `from __future__ import annotations` in every module.
