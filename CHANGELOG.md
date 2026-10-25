@@ -13,12 +13,18 @@ All notable changes to this project are documented here. Format follows
 - `py.typed` marker and PyPI classifiers/license/project URLs in `pyproject.toml`.
 - `memory eval` now exits non-zero when the benchmark suite fails, so it can
   act as a real regression gate.
+- `memory watch <dir>` — CLI surface for `TranscriptWatcher`, the universal
+  fallback for agents without hooks/MCP; `--once`, `--interval`,
+  `--session-timeout`, `--state-file`.
 
 ### Fixed
+- Query intent classification gave episodic temporal markers ("last session")
+  a half-point edge over bare action verbs ("deploy"), restoring episodic
+  Recall@5 to 1.0 on the default suite (was 0.75, at the gate threshold).
 - `requirements.txt` no longer pins an absolute machine-local path.
 - `docs/RUNBOOKS.md` `memory gc` invocation corrected to `--days`.
 - `docs/ARCHITECTURE.md` and `AGENTS.md` command lists synced with the actual
-  20-subcommand CLI.
+  21-subcommand CLI.
 
 ## [0.1.0] - 2026-10-21
 

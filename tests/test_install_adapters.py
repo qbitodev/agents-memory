@@ -332,3 +332,43 @@ def test_python_version_supports_tomllib() -> None:
     """The installer relies on tomllib for reading, but must not require it at import."""
     assert sys.version_info >= (3, 11)
     assert os.name in ("nt", "posix")
+
+
+def test_cli_watch_once_ingests_transcripts(tmp_path: Path) -> None:
+    """`memory watch --once` mirrors new transcript turns and is idempotent."""
+    transcripts = tmp_path / "transcripts"
+    transcripts.mkdir()
+    (transcripts / "ses_watch.jsonl").write_text(
+        json.dumps({"session_id": "ses_watch", "role": "user", "content": "prefer uv"}) + "\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [str(MEMORY), "--cwd", str(tmp_path), "watch", str(transcripts), "--once"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout)["ingested_turns"] == 1
+    assert (tmp_path / ".agent-memory" / "transcripts" / "ses_watch.jsonl").exists()
+
+    again = subprocess.run(
+        [str(MEMORY), "--cwd", str(tmp_path), "watch", str(transcripts), "--once"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert again.returncode == 0, again.stderr
+    assert json.loads(again.stdout)["ingested_turns"] == 0
+
+
+def test_cli_watch_missing_dir_errors(tmp_path: Path) -> None:
+    """`memory watch` exits 2 with a JSON error when the transcript dir is absent."""
+    proc = subprocess.run(
+        [str(MEMORY), "--cwd", str(tmp_path), "watch", str(tmp_path / "nope"), "--once"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert proc.returncode == 2
+    assert "transcript dir not found" in proc.stderr

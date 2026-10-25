@@ -96,7 +96,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full data model, scorin
 
 Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
-The CLI has exactly 20 subcommands:
+The CLI has exactly 21 subcommands:
 
 | # | Subcommand | Purpose |
 |---|---|---|
@@ -120,6 +120,7 @@ The CLI has exactly 20 subcommands:
 | 18 | `memory evolve-skill <skill>` | Stage or apply a self-healing v+1 skill patch with pitfalls |
 | 19 | `memory import-transcripts [paths ...]` | Cold-start import historical coding-agent JSONL session transcripts |
 | 20 | `memory install` | Wire the MCP server and lifecycle hooks into every detected agent config |
+| 21 | `memory watch <dir>` | Poll agent transcript files into memory (universal fallback) |
 
 ### `memory search <query>`
 
@@ -363,6 +364,18 @@ session-start bundle as plain text for context injection).
 There are exactly four hook events. There is no `session-end` event — the session-end hook is `stop`, which saves the final working state and marks the session `pending_consolidation` for the next `memory consolidate` or `memory_consolidate` call.
 
 Ready-to-copy wrapper scripts live in [`examples/hooks/`](examples/hooks), one per event: `session_start.sh`, `pre_prompt.sh`, `post_response.sh`, and `stop.sh` (the session-end hook). Each reads its JSON payload from stdin (or from `$1`) and execs the matching `memory hook` command; `stop.sh` additionally shows the full session-end flow (recall telemetry, then consolidation with `--agent` and `--open-loop`).
+
+### `memory watch <transcript_dir>`
+
+Poll a directory of agent `.jsonl` session transcripts, mirror new turns into the scope's `transcripts/` (secret-redacted), and consolidate sessions once they go idle. This is the universal fallback for agents with no hook or MCP support — point it at whatever directory the agent writes transcripts to.
+
+```bash
+memory watch ~/.some-agent/transcripts                 # poll every 30s until Ctrl-C
+memory watch ~/.some-agent/transcripts --once          # single pass (cron/systemd timers)
+memory watch ~/.some-agent/transcripts --interval 10 --session-timeout 60
+```
+
+Options: `--interval <seconds>` (default 30), `--once`, `--session-timeout <seconds>` (default 30), `--state-file <path>` (default `<transcript_dir>/.watcher_state.json`). Per-poll reports are printed as JSON lines whenever turns were ingested or sessions completed. See [docs/ADAPTERS.md](docs/ADAPTERS.md) for the watcher contract.
 
 ## MCP Server
 

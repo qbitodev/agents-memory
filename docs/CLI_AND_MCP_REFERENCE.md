@@ -26,6 +26,7 @@
 | `memory session-start` | usage: memory session-start [-h] [--file FILES] [--task TASK] |
 | `memory sync` | usage: memory sync [-h] [--rebuild] |
 | `memory telemetry` | usage: memory telemetry [-h] [--session-id SESSION_ID] |
+| `memory watch` | usage: memory watch [-h] [--interval INTERVAL] [--once] |
 
 ## `agent-memory` MCP Tools
 

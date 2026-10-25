@@ -47,6 +47,8 @@ Run all checks before committing:
 - `memory install` — wire the MCP server and the `SessionStart` / `Stop` hooks into every
   coding agent found on the machine, using each agent's own config file and dialect
   (idempotent, backs files up first; `--dry-run` previews the changes)
+- `memory watch <dir>` — poll agent `.jsonl` transcripts into memory; the universal fallback
+  for agents without hook/MCP support (`--once` for cron-style single passes)
 - MCP stdio server: `.venv/bin/agent-memory` (or `.venv/bin/agent-memory-mcp`)
 - Auto-generated reference: `docs/CLI_AND_MCP_REFERENCE.md`
 - Operational runbooks: `docs/RUNBOOKS.md`

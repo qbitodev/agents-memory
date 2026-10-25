@@ -5,11 +5,13 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Any, Literal
 
 from agent_memory.adapters import (
     SUPPORTED_ADAPTERS,
+    TranscriptWatcher,
     generate_agent_config,
     handle_hook_event,
 )
@@ -311,6 +313,34 @@ def build_parser() -> argparse.ArgumentParser:
         "--text",
         action="store_true",
         help="Print the session-start bundle as plain text for context injection",
+    )
+
+    # watch
+    p_watch = sub.add_parser(
+        "watch",
+        parents=[sub_common],
+        help="Poll agent transcript files into memory (universal fallback for agents without hooks)",
+    )
+    p_watch.add_argument(
+        "transcript_dir", type=str, help="Directory containing *.jsonl session transcripts"
+    )
+    p_watch.add_argument(
+        "--interval", type=float, default=30.0, help="Seconds between polls (default: 30)"
+    )
+    p_watch.add_argument(
+        "--once", action="store_true", help="Run a single poll and exit (for cron/systemd timers)"
+    )
+    p_watch.add_argument(
+        "--session-timeout",
+        type=float,
+        default=30.0,
+        help="Seconds of transcript idleness before a session is consolidated",
+    )
+    p_watch.add_argument(
+        "--state-file",
+        type=str,
+        default=None,
+        help="Watcher state file (default: <transcript_dir>/.watcher_state.json)",
     )
 
     return parser
@@ -673,6 +703,33 @@ def _main_impl(argv: list[str] | None = None) -> int:
             return 0
         print(json.dumps(res, indent=2, default=str))
         return 0
+
+    if args.command == "watch":
+        transcript_dir = Path(args.transcript_dir)
+        if not transcript_dir.is_dir():
+            print(
+                json.dumps({"error": f"transcript dir not found: {transcript_dir}"}, indent=2),
+                file=sys.stderr,
+            )
+            return 2
+        watcher = TranscriptWatcher(
+            transcript_dir,
+            state_file=args.state_file,
+            project_store=eng.project_store,
+            global_store=eng.global_store,
+            session_timeout=args.session_timeout,
+        )
+        if args.once:
+            print(json.dumps(watcher.poll_once(), indent=2))
+            return 0
+        try:
+            while True:
+                report = watcher.poll_once()
+                if report["ingested_turns"] or report["completed_sessions"]:
+                    print(json.dumps(report), flush=True)
+                time.sleep(args.interval)
+        except KeyboardInterrupt:
+            return 0
 
     return 1
 
