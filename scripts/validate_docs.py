@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import tomllib
 from collections import defaultdict
 from pathlib import Path
 
@@ -97,8 +98,52 @@ def check_duplicate_code_blocks(window: int = 12) -> list[str]:
     return errors
 
 
+def check_requirements_sync() -> list[str]:
+    """requirements.txt must only pin versions that exist in uv.lock.
+
+    uv.lock is the canonical lockfile; requirements.txt is a frozen export for
+    contributors without uv. A pin that no longer appears in the lock means
+    the export drifted — regenerate it. Every runtime dependency from
+    pyproject.toml must also be pinned.
+    """
+    errors: list[str] = []
+    req_file = REPO_ROOT / "requirements.txt"
+    lock_file = REPO_ROOT / "uv.lock"
+    if not req_file.is_file() or not lock_file.is_file():
+        return errors
+
+    pin_re = re.compile(r"^([A-Za-z0-9_.-]+)==([^\s;]+)")
+    pins: dict[str, str] = {}
+    for line in req_file.read_text(encoding="utf-8").splitlines():
+        match = pin_re.match(line.strip())
+        if match:
+            pins[match.group(1).lower().replace("-", "_")] = match.group(2)
+
+    locked = {
+        (pkg["name"].lower().replace("-", "_"), pkg["version"])
+        for pkg in tomllib.loads(lock_file.read_text(encoding="utf-8")).get("package", [])
+    }
+    for name, version in sorted(pins.items()):
+        if (name, version) not in locked:
+            errors.append(
+                f"requirements.txt pins {name}=={version}, absent from uv.lock — regenerate it"
+            )
+
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    for dep in pyproject["project"].get("dependencies", []):
+        name = re.split(r"[<>=!\\[]", dep, maxsplit=1)[0].strip().lower().replace("-", "_")
+        if name and name not in pins:
+            errors.append(f"requirements.txt is missing runtime dependency: {dep}")
+    return errors
+
+
 def main() -> int:
-    errors = validate_agents_md() + check_large_files_and_todos() + check_duplicate_code_blocks()
+    errors = (
+        validate_agents_md()
+        + check_large_files_and_todos()
+        + check_duplicate_code_blocks()
+        + check_requirements_sync()
+    )
     if errors:
         for err in errors:
             print(f"[FAIL] {err}", file=sys.stderr)

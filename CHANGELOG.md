@@ -23,6 +23,9 @@ All notable changes to this project are documented here. Format follows
   `--no-hooks`, `--include-missing`, `--dry-run`).
 - `memory promote <id>` — move a memory between project and global scopes,
   keeping its id and provenance (`--to`, `--copy`).
+- `validate_docs.py` now guards `requirements.txt` against lockfile drift:
+  every `name==version` pin must exist in `uv.lock`, and every pyproject
+  runtime dependency must be pinned.
 
 ### Fixed
 - Query intent classification gave episodic temporal markers ("last session")
