@@ -6,7 +6,7 @@
 
 | Subcommand | Description |
 | --- | --- |
-| `memory adapter-config` | usage: memory adapter-config [-h] {claude-code,droid,amp,opencode} |
+| `memory adapter-config` | usage: memory adapter-config [-h] |
 | `memory add` | usage: memory add [-h] [--type {semantic,episodic,procedural}] |
 | `memory consolidate` | usage: memory consolidate [-h] [--session-id SESSION_ID] [--agent AGENT] |
 | `memory dispute` | usage: memory dispute [-h] [--id FLAG_ID] [--reason FLAG_REASON] [id] [reason] |
@@ -16,9 +16,10 @@
 | `memory explain` | usage: memory explain [-h] [--id FLAG_ID] [id] |
 | `memory forget` | usage: memory forget [-h] [--id FLAG_ID] [id] |
 | `memory gc` | usage: memory gc [-h] [--days DAYS] |
-| `memory hook` | usage: memory hook [-h] [--payload-json PAYLOAD_JSON] |
+| `memory hook` | usage: memory hook [-h] [--payload-json PAYLOAD_JSON] [--text] |
 | `memory import-docs` | usage: memory import-docs [-h] [--repo REPO] |
 | `memory import-transcripts` | usage: memory import-transcripts [-h] [--max-sessions MAX_SESSIONS] |
+| `memory install` | usage: memory install [-h] [--agents AGENTS] [--mcp-command MCP_COMMAND] |
 | `memory recall` | usage: memory recall [-h] [--limit LIMIT] entity |
 | `memory review` | usage: memory review [-h] [--action {list,approve,reject}] [--id FLAG_ID] |
 | `memory search` | usage: memory search [-h] [--type {semantic,episodic,procedural}] |

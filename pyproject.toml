@@ -8,6 +8,21 @@ version = "0.1.0"
 description = "Local-first, SQLite + Markdown memory system for coding agents"
 readme = "README.md"
 requires-python = ">=3.11"
+license = { file = "LICENSE" }
+keywords = ["memory", "agents", "llm", "sqlite", "mcp", "knowledge-base"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development",
+    "Typing :: Typed",
+]
+
 dependencies = [
     "pyyaml>=6.0",
     "mcp>=1.0.0",
@@ -29,6 +44,10 @@ dev = [
     "deptry>=0.20.0",
     "pre-commit>=4.0.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/qbitodev/agents-memory"
+Issues = "https://github.com/qbitodev/agents-memory/issues"
 
 [project.scripts]
 memory = "agent_memory.cli:main"

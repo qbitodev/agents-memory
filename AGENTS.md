@@ -42,8 +42,8 @@ Run all checks before committing:
 ## 4. CLI (`memory`) & MCP Server (`agent-memory`) Surface
 - `memory add`, `memory search`, `memory recall`, `memory forget`, `memory dispute`
 - `memory consolidate`, `memory telemetry`, `memory review`, `memory session-start`
-- `memory sync`, `memory explain`, `memory drill-down`, `memory gc`, `memory import`, `memory import-docs`, `memory import-transcripts`, `memory eval`
-- `memory hook`, `memory config-snippet`, `memory adapter-config`, `memory create-skill`, `memory evolve-skill`
+- `memory sync`, `memory explain`, `memory drill-down`, `memory gc`, `memory import-docs`, `memory import-transcripts`, `memory eval`
+- `memory hook`, `memory adapter-config`, `memory evolve-skill`
 - `memory install` — wire the MCP server and the `SessionStart` / `Stop` hooks into every
   coding agent found on the machine, using each agent's own config file and dialect
   (idempotent, backs files up first; `--dry-run` previews the changes)

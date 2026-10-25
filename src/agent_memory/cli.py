@@ -628,7 +628,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
     if args.command == "eval":
         res = run_eval(fixtures_path=args.fixtures)
         print(json.dumps(res, indent=2, default=str))
-        return 0
+        return 0 if res.get("passed") else 1
 
     if args.command == "adapter-config":
         cfg = generate_agent_config(args.agent, project_root=eng.cwd)

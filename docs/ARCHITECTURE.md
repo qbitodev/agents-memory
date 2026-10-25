@@ -16,7 +16,7 @@ Agent Memory exposes two programmatic surfaces over the same `MemoryEngine`: a C
 
 ### CLI (`memory`)
 
-The `memory` console script (`agent_memory.cli:main`) has exactly 16 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
+The `memory` console script (`agent_memory.cli:main`) has exactly 20 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
 | Subcommand | Purpose | Key flags |
 |---|---|---|
@@ -30,12 +30,16 @@ The `memory` console script (`agent_memory.cli:main`) has exactly 16 subcommands
 | `review [action] [id]` | List, approve, or reject staging items | `--action`, `--id`, `--core`, `--scope` |
 | `sync` | Reconcile Markdown files with the SQLite index | `--rebuild` |
 | `explain <id>` | Provenance and supersession chain | — |
+| `drill-down <id>` | Drill into raw L0 transcript turns behind a memory | `--context` |
+| `evolve-skill <id>` | Stage or apply a v+1 skill patch | `--pitfall`, `--steps`, `--auto-approve`, `--scope` |
 | `session-start` | Stratified session-start bundle | `--file`, `--task`, `--budget` |
 | `gc` | Decay archival and transcript rotation | `--days` |
 | `import-docs` | Cold-start import of repo docs | `--repo` |
+| `import-transcripts` | Cold-start import of historical agent transcripts | `paths`, `--max-sessions`, `--scope` |
 | `eval` | Retrieval benchmark suite | `--fixtures` |
 | `adapter-config <agent>` | MCP and hook config for an agent | — |
-| `hook <event>` | Handle an adapter lifecycle hook event | `--payload-json` |
+| `install` | Wire MCP server + hooks into every detected agent config | `--agents`, `--mcp-command`, `--cli-command`, `--project-dir`, `--no-hooks`, `--include-missing`, `--dry-run` |
+| `hook <event>` | Handle an adapter lifecycle hook event | `--payload-json`, `--text` (payload defaults to stdin) |
 
 The provenance flags `--agent` and `--session-id` (on `add` and `consolidate`) are written into each record's `source` block and read back by `memory explain`.
 

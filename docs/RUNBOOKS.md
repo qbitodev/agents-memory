@@ -24,7 +24,7 @@ This document provides incident response playbooks, health-check procedures, and
 1. Check SQLite WAL size: `ls -lh .agent-memory/memory.db*`.
 2. Run garbage collection to archive expired episodic memories (>90 days):
    ```bash
-   .venv/bin/memory gc --archive-days 90
+   .venv/bin/memory gc --days 90
    ```
 3. Rebuild and compact the SQLite index from canonical Markdown:
    ```bash

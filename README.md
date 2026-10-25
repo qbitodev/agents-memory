@@ -501,3 +501,11 @@ Targets: Recall@5 (semantic) ≥ 0.85, Recall@5 (episodic) ≥ 0.70, Precision@5
 ## Privacy & Security
 
 All storage is strictly local; the memory server itself makes zero external network calls. Secrets (API keys, bearer tokens, PEM blocks, high-entropy `api_key = ...` assignments) are redacted to `[REDACTED]` before anything touches disk — in transcripts and in memory content alike. Project scopes are physically isolated SQLite databases, so cross-project leakage is impossible by construction. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#security--secret-redaction) for the full redaction pipeline.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) — dev setup, the `./scripts/check_all.sh` quality gate, and conventions. Operational playbooks live in [docs/RUNBOOKS.md](docs/RUNBOOKS.md), and release notes in [CHANGELOG.md](CHANGELOG.md). Security reports: [SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE) © qbitodev

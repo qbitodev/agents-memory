@@ -1,0 +1,58 @@
+# Contributing
+
+Thanks for your interest in `agent-memory`. This document covers the development workflow. For architecture and module ownership, see [AGENTS.md](AGENTS.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Development setup
+
+```bash
+# Editable install + dev quality suite (uv preferred)
+uv pip install -e ".[dev]"
+
+# or with pip
+pip install -r requirements.txt
+pip install -e ".[dev]"
+
+# Optional vector search extras
+uv pip install -e ".[vectors]"
+```
+
+## Quality gates
+
+All checks run locally — there is no CI, by design (no GitHub Actions minutes). One command runs the whole pipeline:
+
+```bash
+./scripts/check_all.sh
+```
+
+It executes, in order: `ruff check`, `ruff format --check`, `mypy --strict`, `vulture`, `deptry`, `validate_docs.py`, `generate_docs.py --check`, the full `pytest` suite (coverage gate ≥65%), and `memory eval` (exits non-zero if retrieval targets regress).
+
+Install the same gates as git hooks:
+
+```bash
+.venv/bin/pre-commit install
+```
+
+Before committing, also regenerate reference docs if the CLI/MCP surface changed:
+
+```bash
+.venv/bin/python scripts/generate_docs.py
+```
+
+## Code conventions
+
+- Python ≥ 3.11, `from __future__ import annotations` in every module, `mypy --strict` clean.
+- `snake_case` functions/variables/modules, `PascalCase` classes, `UPPER_SNAKE_CASE` constants.
+- Tests in `tests/test_*.py` stay **flat** (`def test_*` only, no `class Test*` wrappers) and assert state through `tests/invariants.py` (`assert_memory_invariants`).
+- Guard N+1 SQLite regressions with `store.count_queries(max_queries=..., max_n_plus_one=...)`.
+- Any `TODO`/`FIXME` must link an issue: `TODO(#123): description`.
+- New third-party releases must be ≥ 3 days old (`renovate.json` `minimumReleaseAge`).
+
+## Commits & PRs
+
+- Conventional commit messages: `feat:`, `fix:`, `refactor:`, `docs:`, `test:`.
+- Keep PRs focused; update `docs/` and `docs/CLI_AND_MCP_REFERENCE.md` (generated) when the surface changes.
+- Every change must pass `./scripts/check_all.sh` before merge.
+
+## Reporting issues
+
+Use the GitHub issue templates (bug report / feature request). For security reports, see [SECURITY.md](SECURITY.md).
