@@ -378,6 +378,74 @@ def test_mcp_stdio_server_end_to_end(wire: dict) -> None:
         close()
 
 
+def test_mcp_tool_functions_in_process(wire: dict, monkeypatch: pytest.MonkeyPatch) -> None:
+    """In-process coverage for the @mcp.tool functions.
+
+    The stdio e2e test drives a real subprocess, which coverage cannot see;
+    calling the tools directly pins the same env contract to the wire scope.
+    """
+    from agent_memory import mcp_server
+
+    monkeypatch.setenv("AGENT_MEMORY_CWD", str(wire["cwd"]))
+    monkeypatch.setenv("AGENT_MEMORY_PROJECT_DIR", str(wire["am"]))
+    monkeypatch.setenv("AGENT_MEMORY_GLOBAL_DIR", wire["env"]["AGENT_MEMORY_GLOBAL_DIR"])
+
+    added = json.loads(
+        mcp_server.memory_add(
+            content="prefer uv for dependency management",
+            type="semantic",
+            session_id="ses_mcp",
+        )
+    )
+    assert added["id"].startswith("mem_")
+    assert added["type"] == "semantic"
+
+    out = mcp_server.memory_search(query="uv dependency management")
+    assert out != "No matching memories found."
+    assert "uv" in out.lower()
+
+    assert "No active memories found" in mcp_server.memory_recall(entity="topic:no-such-entity")
+    dd = json.loads(mcp_server.memory_recall(entity="topic:x", drill_down_id="mem_missing"))
+    assert dd["error"] == "not_found"
+
+    schema = json.loads(mcp_server.memory_consolidate(session_id="ses_mcp"))
+    assert schema.get("instructions") or schema.get("schema") or schema.get("prompt")
+
+    ingested = json.loads(
+        mcp_server.memory_consolidate(
+            session_id="ses_mcp",
+            atoms_json=json.dumps(
+                {
+                    "atoms": [
+                        {
+                            "type": "semantic",
+                            "summary": "repo uses uv for python deps",
+                            "confidence": "user-stated",
+                        }
+                    ],
+                    "open_loops": ["document the watcher"],
+                    "telemetry": [{"memory_id": added["id"], "label": "used"}],
+                }
+            ),
+        )
+    )
+    assert ingested["session_id"] == "ses_mcp"
+    assert ingested["created"] or ingested["merged"]
+    assert ingested["open_loops"] == ["document the watcher"]
+
+    listed = json.loads(mcp_server.memory_review(action="list"))
+    assert listed["action"] == "list"
+    assert "count" in listed and "items" in listed
+
+    missing = json.loads(mcp_server.memory_dispute("mem_missing", "bogus"))
+    assert missing["disputed"] is False
+    disputed = json.loads(mcp_server.memory_dispute(added["id"], "outdated claim"))
+    assert disputed["disputed"] is True and disputed["status"] == "staged"
+
+    assert json.loads(mcp_server.memory_forget("mem_missing"))["deleted"] is False
+    assert json.loads(mcp_server.memory_forget(added["id"]))["deleted"] is True
+
+
 def test_wire_docs_and_bash_contract(wire: dict) -> None:
     """Every build_parser() subcommand is in README.md; hook scripts are valid bash."""
     subcommands = set(build_parser()._subparsers._group_actions[0].choices)
