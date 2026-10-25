@@ -26,6 +26,9 @@ All notable changes to this project are documented here. Format follows
 - `validate_docs.py` now guards `requirements.txt` against lockfile drift:
   every `name==version` pin must exist in `uv.lock`, and every pyproject
   runtime dependency must be pinned.
+- Eval fixture pack grew from 27 to 40 cases (paraphrase coverage for
+  under-tested records); 51 fixtures run per benchmark, matching the
+  plan.md ~50-query target.
 
 ### Fixed
 - Query intent classification gave episodic temporal markers ("last session")

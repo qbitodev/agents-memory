@@ -382,3 +382,81 @@ cases:
     expected_summaries:
       - "deploy the payments service with fly deploy --strategy canary"
     tags: ["workflow", "deploy"]
+  - id: S11
+    query: "Should new tests use pytest or unittest?"
+    intent: semantic
+    expected_summaries:
+      - "prefer pytest over unittest when writing new tests"
+    tags: ["preference", "testing", "paraphrase"]
+  - id: S12
+    query: "What are the payments service's architectural boundaries?"
+    intent: semantic
+    expected_summaries:
+      - "the payments service owns the ledger and never calls the billing ui directly"
+    tags: ["architecture", "payments", "paraphrase"]
+  - id: S13
+    query: "Where do feature flags come from at runtime?"
+    intent: semantic
+    expected_summaries:
+      - "feature flags are served by the flags service over grpc"
+    tags: ["architecture", "flags", "paraphrase"]
+  - id: S14
+    query: "How are jwt access tokens issued and rotated?"
+    intent: semantic
+    expected_summaries:
+      - "the auth gateway issues short-lived jwt access tokens and rotates refresh tokens on use"
+    tags: ["architecture", "auth", "paraphrase"]
+  - id: E09
+    query: "What caused the checkout 500 incident last session?"
+    intent: episodic
+    expected_summaries:
+      - "fixed the checkout 500 by adding the missing tax_rate column to the orders table"
+    tags: ["incident", "paraphrase"]
+  - id: E10
+    query: "Why did the mobile app crash at launch previously?"
+    intent: episodic
+    expected_summaries:
+      - "the mobile app crashed on launch because the flags client timed out"
+    tags: ["incident", "paraphrase"]
+  - id: E11
+    query: "What follow-up is outstanding with the data team?"
+    intent: episodic
+    expected_summaries:
+      - "follow up with the data team about the nightly export failing at 02:00"
+    tags: ["open-loop", "paraphrase"]
+  - id: E12
+    query: "What was approved in PR 588?"
+    intent: episodic
+    expected_summaries:
+      - "PR 588 approved shipping the new checkout flow behind the cart_v2 flag"
+    tags: ["pr-decision", "paraphrase"]
+  - id: E13
+    query: "Which tracing stack did the design review pick?"
+    intent: episodic
+    expected_summaries:
+      - "chose opentelemetry over prometheus for tracing in the september design review"
+    tags: ["decision", "paraphrase"]
+  - id: P10
+    query: "Pytest collection errors after switching branches — how to resolve?"
+    intent: procedural
+    expected_summaries:
+      - "playbook: fix pytest collection errors by reinstalling the editable package"
+    tags: ["playbook", "pytest", "paraphrase"]
+  - id: P11
+    query: "How should poetry.lock merge conflicts be resolved?"
+    intent: procedural
+    expected_summaries:
+      - "playbook: regenerate poetry.lock instead of hand-resolving merge conflicts"
+    tags: ["playbook", "poetry", "paraphrase"]
+  - id: P12
+    query: "What are the steps for rotating the stripe webhook signing key?"
+    intent: procedural
+    expected_summaries:
+      - "migration: rotate the stripe webhook signing key with an overlap window"
+    tags: ["migration", "secrets", "paraphrase"]
+  - id: P13
+    query: "What rollout strategy does the payments deploy use?"
+    intent: procedural
+    expected_summaries:
+      - "deploy the payments service with fly deploy --strategy canary"
+    tags: ["workflow", "deploy", "paraphrase"]
