@@ -373,6 +373,27 @@ def test_understand_query_surfaces_entities_and_intent():
     assert "the" not in understood["tokens"]
 
 
+def test_understand_query_intent_narrative_vs_procedural():
+    # A temporal marker must outrank a bare action verb inside a past-tense
+    # narrative ("the deploy failed") so episodic memories stay in scope.
+    assert (
+        understand_query("Last session the deploy failed on the migrations job, what happened?")[
+            "intent"
+        ]
+        == "episodic"
+    )
+    # Pure interrogatives with no temporal marker keep their non-episodic intent.
+    assert (
+        understand_query("What are the steps to upgrade postgres from 13 to 15?")["intent"]
+        == "procedural"
+    )
+    # A stronger procedural signal still beats a lone temporal marker.
+    assert (
+        understand_query("How do I re-run the deploy that failed yesterday?")["intent"]
+        == "procedural"
+    )
+
+
 def test_embeddings_offline_determinism_and_similarity():
     provider = HashEmbeddingProvider()
     query = provider.embed_query("offline deterministic embedding")

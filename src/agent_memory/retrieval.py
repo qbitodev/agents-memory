@@ -232,11 +232,16 @@ def understand_query(query: str) -> dict[str, Any]:
                 tokens.append(token)
 
     intent = "general"
-    best_hits = 0
+    best_score = 0.0
     for candidate, keywords in _INTENT_RULES:
         hits = sum(1 for keyword in keywords if keyword in lowered)
-        if hits > best_hits:
-            best_hits = hits
+        # Temporal markers ("last session", "yesterday", "previously") are
+        # near-unambiguous episodic signals; a half-point edge stops a single
+        # narrative verb ("deploy" in "the deploy failed") from outranking
+        # them on a bare tie without overriding a stronger interrogative.
+        score = hits + (0.5 if candidate == "episodic" and hits else 0.0)
+        if score > best_score:
+            best_score = score
             intent = candidate
 
     return {
