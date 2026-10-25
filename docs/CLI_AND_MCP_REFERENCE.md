@@ -20,6 +20,7 @@
 | `memory import-docs` | usage: memory import-docs [-h] [--repo REPO] |
 | `memory import-transcripts` | usage: memory import-transcripts [-h] [--max-sessions MAX_SESSIONS] |
 | `memory install` | usage: memory install [-h] [--agents AGENTS] [--mcp-command MCP_COMMAND] |
+| `memory promote` | usage: memory promote [-h] [--id FLAG_ID] [--to {project,global}] [--copy] |
 | `memory recall` | usage: memory recall [-h] [--limit LIMIT] entity |
 | `memory review` | usage: memory review [-h] [--action {list,approve,reject}] [--id FLAG_ID] |
 | `memory search` | usage: memory search [-h] [--type {semantic,episodic,procedural}] |

@@ -96,7 +96,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full data model, scorin
 
 Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
-The CLI has exactly 22 subcommands:
+The CLI has exactly 23 subcommands:
 
 | # | Subcommand | Purpose |
 |---|---|---|
@@ -122,6 +122,7 @@ The CLI has exactly 22 subcommands:
 | 20 | `memory install` | Wire the MCP server and lifecycle hooks into every detected agent config |
 | 21 | `memory watch <dir>` | Poll agent transcript files into memory (universal fallback) |
 | 22 | `memory uninstall` | Remove the MCP server and hooks from agent configs |
+| 23 | `memory promote <id>` | Move a memory between project and global scope |
 
 ### `memory search <query>`
 
@@ -365,6 +366,21 @@ memory uninstall --no-hooks      # MCP entry only, leave hooks in place
 
 Options: `--agents <ids>`, `--no-hooks`, `--include-missing`, `--dry-run`. Files are backed up
 to `<name>.agent-memory.bak` before the first write, same as install.
+
+### `memory promote <id>`
+
+Move a memory between the project and global scopes — e.g. a convention learned inside one
+repo that turns out to be a general preference. The record keeps its id and provenance; the
+target store recomputes the canonical markdown path and re-embeds the summary.
+
+```bash
+memory promote mem_01abc --to global      # move (default)
+memory promote mem_01abc --to project     # demote a global memory into this repo
+memory promote mem_01abc --to global --copy   # copy, keeping the source record
+```
+
+Options: `--to project|global` (default `global`), `--copy`. Fails with exit 1 and a JSON
+error on `missing_id`, `not_found`, `already_in_scope`, or `id_exists_in_target`.
 
 ### `memory hook <event>`
 

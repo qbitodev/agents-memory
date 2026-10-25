@@ -446,6 +446,49 @@ def test_mcp_tool_functions_in_process(wire: dict, monkeypatch: pytest.MonkeyPat
     assert json.loads(mcp_server.memory_forget(added["id"]))["deleted"] is True
 
 
+def test_cli_promote_moves_memory_across_scopes(wire: dict) -> None:
+    """`memory promote` relocates a record; --copy keeps the source."""
+    added = run_cli(
+        wire,
+        "add",
+        "prefer uv over pip for python deps",
+        "--type",
+        "semantic",
+        "--scope",
+        "project",
+    )
+    mid = added["id"]
+
+    moved = run_cli(wire, "promote", mid, "--to", "global")
+    assert moved["ok"] and moved["from_scope"] == "project" and moved["to_scope"] == "global"
+    assert any(h["id"] == mid for h in run_cli(wire, "search", "uv pip deps", "--scope", "global"))
+    assert not any(
+        h["id"] == mid for h in run_cli(wire, "search", "uv pip deps", "--scope", "project")
+    )
+
+    again = subprocess.run(
+        [str(MEMORY), "--cwd", str(wire["cwd"]), "promote", mid, "--to", "global"],
+        env=wire["env"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert again.returncode == 1
+    assert json.loads(again.stdout)["error"] == "already_in_scope"
+
+    copied = run_cli(wire, "add", "team prefers tabs over spaces", "--scope", "project")
+    res = run_cli(wire, "promote", copied["id"], "--to", "global", "--copy")
+    assert res["ok"] and res["copied"]
+    assert any(
+        h["id"] == copied["id"]
+        for h in run_cli(wire, "search", "tabs over spaces", "--scope", "project")
+    )
+    assert any(
+        h["id"] == copied["id"]
+        for h in run_cli(wire, "search", "tabs over spaces", "--scope", "global")
+    )
+
+
 def test_wire_docs_and_bash_contract(wire: dict) -> None:
     """Every build_parser() subcommand is in README.md; hook scripts are valid bash."""
     subcommands = set(build_parser()._subparsers._group_actions[0].choices)

@@ -98,6 +98,19 @@ def build_parser() -> argparse.ArgumentParser:
         "--reason", dest="flag_reason", default=None, help="Reason for disputing"
     )
 
+    # promote
+    p_promote = sub.add_parser(
+        "promote",
+        parents=[sub_common],
+        help="Move a memory between project and global scope",
+    )
+    p_promote.add_argument("id", nargs="?", default=None, help="Memory ID")
+    p_promote.add_argument("--id", dest="flag_id", default=None, help="Memory ID")
+    p_promote.add_argument("--to", dest="to_scope", choices=["project", "global"], default="global")
+    p_promote.add_argument(
+        "--copy", action="store_true", help="Keep the source record (copy instead of move)"
+    )
+
     # consolidate
     p_cons = sub.add_parser(
         "consolidate", parents=[sub_common], help="Run L1 extraction on a session transcript"
@@ -529,6 +542,15 @@ def _main_impl(argv: list[str] | None = None) -> int:
             )
         )
         return 0
+
+    if args.command == "promote":
+        target_id = args.id or args.flag_id
+        if not target_id:
+            print(json.dumps({"ok": False, "error": "missing_id"}, indent=2))
+            return 1
+        res = eng.promote(target_id, to_scope=args.to_scope, copy=args.copy)
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
 
     if args.command == "consolidate":
         raw_atoms = json.loads(args.atoms_json) if args.atoms_json else None

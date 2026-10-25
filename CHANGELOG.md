@@ -21,6 +21,8 @@ All notable changes to this project are documented here. Format follows
 - `memory uninstall` — remove the Agent Memory MCP entry and hooks from agent
   configs while preserving unrelated servers and hooks (`--agents`,
   `--no-hooks`, `--include-missing`, `--dry-run`).
+- `memory promote <id>` — move a memory between project and global scopes,
+  keeping its id and provenance (`--to`, `--copy`).
 
 ### Fixed
 - Query intent classification gave episodic temporal markers ("last session")
@@ -29,7 +31,7 @@ All notable changes to this project are documented here. Format follows
 - `requirements.txt` no longer pins an absolute machine-local path.
 - `docs/RUNBOOKS.md` `memory gc` invocation corrected to `--days`.
 - `docs/ARCHITECTURE.md` and `AGENTS.md` command lists synced with the actual
-  22-subcommand CLI.
+  23-subcommand CLI.
 
 ## [0.1.0] - 2026-10-21
 

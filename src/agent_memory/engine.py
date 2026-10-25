@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Sequence
+from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -267,6 +268,60 @@ class MemoryEngine:
             if store.delete_record(memory_id):
                 return True
         return False
+
+    def promote(
+        self,
+        memory_id: str,
+        to_scope: MemoryScope = "global",
+        copy: bool = False,
+    ) -> dict[str, Any]:
+        """Move a record into the other scope (copy it instead when ``copy`` is True).
+
+        Project memories that turn out to be general preferences belong in the
+        global scope; the target store recomputes the canonical markdown path.
+        Returns ``{"ok": False, "error": ...}`` on ``not_found``,
+        ``already_in_scope``, or ``id_exists_in_target``.
+        """
+        source_store: ScopeStore | None = None
+        record: MemoryRecord | None = None
+        for store in self.active_stores():
+            candidate = store.get_record(memory_id)
+            if candidate is not None:
+                source_store, record = store, candidate
+                break
+        if source_store is None or record is None:
+            return {"ok": False, "error": "not_found", "id": memory_id}
+        if source_store.scope == to_scope:
+            return {
+                "ok": False,
+                "error": "already_in_scope",
+                "id": memory_id,
+                "scope": to_scope,
+            }
+        target = self.target_store(to_scope)
+        if target.get_record(memory_id) is not None:
+            return {"ok": False, "error": "id_exists_in_target", "id": memory_id}
+
+        promoted = dataclass_replace(record, scope=target.scope, rel_path=None)
+        vec = (
+            self.embedding_provider.embed_query(promoted.summary)
+            if self.embedding_provider is not None
+            else None
+        )
+        saved = target.upsert_record(promoted, embedding=vec)
+        if not copy:
+            source_store.delete_record(memory_id)
+        record_analytics_event(
+            "memory.promote", {"from": source_store.scope, "to": target.scope, "copy": copy}
+        )
+        return {
+            "ok": True,
+            "id": saved.id,
+            "from_scope": source_store.scope,
+            "to_scope": target.scope,
+            "rel_path": saved.rel_path,
+            "copied": copy,
+        }
 
     def dispute(
         self, memory_id: str, reason: str, session_id: str = "manual"

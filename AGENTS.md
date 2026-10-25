@@ -49,6 +49,7 @@ Run all checks before committing:
   (idempotent, backs files up first; `--dry-run` previews, `--check` reports status)
 - `memory uninstall` — remove the MCP server and hooks from agent configs, preserving
   everything else (`--agents`, `--no-hooks`, `--dry-run`)
+- `memory promote <id>` — move a memory between project and global scopes (`--to`, `--copy`)
 - `memory watch <dir>` — poll agent `.jsonl` transcripts into memory; the universal fallback
   for agents without hook/MCP support (`--once` for cron-style single passes)
 - MCP stdio server: `.venv/bin/agent-memory` (or `.venv/bin/agent-memory-mcp`)
