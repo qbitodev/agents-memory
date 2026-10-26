@@ -26,7 +26,7 @@ SECRETS = (
 
 AGENTS = ("droid", "kimi", "omp", "claude")
 
-LIVE_ROOT = Path("<repo>")
+LIVE_ROOT = Path(__file__).parent.parent
 
 # Distinct vocabulary per agent. Two atoms that differ only by the agent name
 # score ~0.83 Jaccard, above the L2 merge threshold (0.75), so the second
