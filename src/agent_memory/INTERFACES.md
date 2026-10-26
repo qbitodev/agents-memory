@@ -28,8 +28,8 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `tokenize_entities_and_terms(text: str) -> tuple[list[str], list[str]]`:
   - Extracts structured entities (`path:...`, `symbol:...`, `error:...`, `tool:...`) and normalized search tokens from text.
 - `class ScopeStore`:
-  - `__init__(self, scope_dir: Path | str, scope: MemoryScope = "project", is_project: bool = True)`
-    - Calls `ensure_scope_layout(self.scope_dir, is_project=(scope == "project"))`.
+  - `__init__(self, scope_dir: Path | str, scope: MemoryScope = "project", is_project: bool = True, embedding_provider: EmbeddingProvider | None = None, initialize_layout: bool = True)`
+    - Calls `ensure_scope_layout(self.scope_dir, is_project=(scope == "project"))` unless `initialize_layout=False`; maintenance rebuilds use the latter so a restore that captured `config.yaml` absence does not recreate it.
     - Opens `self.db_path = self.scope_dir / "memory.db"` with SQLite WAL (`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;`).
     - Initializes schema:
       - `memories` table storing all `MemoryRecord` metadata + `summary`, `body`, `rel_path`, `updated_at`.
@@ -233,6 +233,21 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `src/agent_memory/engine.py` (High-level `MemoryEngine` unifying `project_store` + `global_store` + all MCP/CLI operations + `explain(memory_id)`)
 - `src/agent_memory/mcp_server.py` (MCP stdio server exposing `memory_search`, `memory_recall`, `memory_add`, `memory_correct`, `memory_forget`, `memory_dispute`, `memory_promote`, `memory_consolidate`, `memory_review`)
 - `src/agent_memory/install.py` (Multi-agent installer behind `memory install`/`uninstall`: per-agent MCP/hook dialects, detection, backups, dry-run, `--check` status)
-- `src/agent_memory/cli.py` (CLI `memory` with 25 subcommands: `search`, `recall`, `add`, `correct`, `forget`, `dispute`, `promote`, `consolidate`, `telemetry`, `review`, `sync`, `remote-sync`, `explain`, `drill-down`, `evolve-skill`, `session-start`, `gc`, `import-docs`, `import-transcripts`, `eval`, `adapter-config`, `install`, `uninstall`, `hook`, `watch`)
+- `src/agent_memory/cli.py` (CLI `memory` with 27 subcommands: `search`, `recall`, `add`, `correct`, `forget`, `dispute`, `promote`, `consolidate`, `telemetry`, `review`, `sync`, `remote-sync`, `explain`, `graph`, `snapshot`, `drill-down`, `evolve-skill`, `session-start`, `gc`, `import-docs`, `import-transcripts`, `eval`, `adapter-config`, `install`, `uninstall`, `hook`, `watch`)
 - `tests/test_surface_and_wire.py` (End-to-end integration tests)
 - `tests/test_install_adapters.py` (Installer + adapter dialect tests)
+
+---
+
+## Maintenance module (`snapshots.py`)
+**Owned files:**
+- `src/agent_memory/snapshots.py`
+- `tests/test_snapshots.py`
+
+### Contract for `src/agent_memory/snapshots.py`
+- `create_snapshot(*, scope="project", cwd=None, global_dir=None, project_dir=None, config=None, reason=None, kind="manual", restores=None, now=None) -> dict`: capture `memories/**` regular files plus `config.yaml` content/absence and publish one immutable `<scope>/snapshots/<id>/` (`manifest_version: 1`, ID/time/scope/kind/reason, sorted path/size/SHA-256 entries, absent roots) via temporary-directory rename. Symlinked/special owned files and mid-capture changes fail without publishing. A narrow `snapshots/` `.gitignore` entry is appended without rewriting existing text. `SnapshotError` codes are returned as `{"ok": False, "error": ...}`; absent project/global scopes error instead of being initialized.
+- `list_snapshots(...) -> dict`: read published manifests only; hidden/incomplete/invalid directories are reported under `ignored`, sorted newest first. Never constructs a store or writes.
+- `diff_snapshot(snapshot_id=None, *, against=None, ...)`: directional `base -> target` comparison with `added`/`changed`/`removed`; target is current state by default or another snapshot. Verifies base/target payloads.
+- `preview_restore(snapshot_id, ...)`: read-only plan (`additions`/`replacements`/`deletions`, unchanged count, config presence) after strict manifest/path/type/size/hash/inventory/symlink validation.
+- `restore_snapshot(snapshot_id, *, reason=None, ...)`: under the shared `corrections.scope_mutation` lock, publish a mandatory `pre-restore` snapshot, re-verify baseline hashes, apply only planned canonical operations, prune empty directories, reload `load_config`, and rebuild the selected scope with `ScopeStore(..., initialize_layout=False).sync(rebuild=True)`. Conflicts are reported without overwriting external edits; application/rebuild faults recover touched canonical paths from the safety payload and report `recovered`, `post_restore_changes`, `safety_restaged`, and `derived_state`. Restored scanner-positive content is quarantined by the normal ingress.
+- `SnapshotFile`/`SnapshotManifest` are the versioned manifest records; `_validate_snapshot_id` accepts a single safe path name only. The module never runs Git commands.

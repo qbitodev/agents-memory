@@ -28,6 +28,7 @@
 | `memory review` | usage: memory review [-h] [--action {list,approve,reject}] [--id FLAG_ID] |
 | `memory search` | usage: memory search [-h] [--type {semantic,episodic,procedural}] |
 | `memory session-start` | usage: memory session-start [-h] [--file FILES] [--task TASK] |
+| `memory snapshot` | usage: memory snapshot [-h] {create,list,diff,restore} ... |
 | `memory sync` | usage: memory sync [-h] [--rebuild] |
 | `memory telemetry` | usage: memory telemetry [-h] [--session-id SESSION_ID] |
 | `memory uninstall` | usage: memory uninstall [-h] [--agents AGENTS] [--no-hooks] |

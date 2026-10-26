@@ -16,7 +16,7 @@ Agent Memory exposes two programmatic surfaces over the same `MemoryEngine`: a C
 
 ### CLI (`memory`)
 
-The `memory` console script (`agent_memory.cli:main`) has exactly 25 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
+The `memory` console script (`agent_memory.cli:main`) has exactly 27 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
 | Subcommand | Purpose | Key flags |
 |---|---|---|
@@ -195,8 +195,12 @@ Two physically isolated scopes, each pairing canonical Markdown with one SQLite 
 │   ├── staging/                  # pending human review
 │   └── archive/                  # superseded / decayed records
 ├── working/<session_id>.json     # SessionWorkingState
-└── transcripts/<session_id>.jsonl
+├── transcripts/<session_id>.jsonl
+└── snapshots/<id>/               # immutable canonical snapshots (manifest.json + payload/)
 ```
+
+Snapshot directories are ignored by the narrow `.gitignore` entry added on first
+capture; they are never part of the derived index or canonical capture set.
 
 ### SQLite schema (`memory.db`)
 
@@ -219,6 +223,16 @@ Before retrieval, `ScopeStore.sync()` walks `memories/{semantic,episodic,skills,
 - `type == "procedural"` → `memories/skills/<slug>/SKILL.md` (slug from `trigger["name"]` or the record id)
 - `type == "episodic"` → `memories/episodic/YYYY/MM/<id>.md`
 - otherwise → `memories/semantic/<id>.md`
+
+### Snapshots and restore
+
+`snapshots.py` implements the maintenance surface and never runs Git commands. One snapshot owns `memories/**` (all regular files: semantic/episodic/staged/archived records, `core.md`, `SKILL.md`, sibling scripts, revision/proposal frontmatter and malformed Markdown) plus `config.yaml` content or captured absence. Databases and WAL/SHM, `working/`, `transcripts/`, `.gitignore` content, Git metadata, adapter configuration and unrelated root files are excluded. Symlinked or special files inside the owned tree are refused rather than silently omitted.
+
+Each published `<scope>/snapshots/<id>/` contains a versioned `manifest.json` (ID, UTC timestamp, scope, kind, reason, sorted path/size/SHA-256 entries, captured absence) and a byte-mirrored `payload/`. Publication writes a temporary directory and renames it into place, so list never sees an unfinished snapshot. Capture re-inventories the tree after reading and rejects a file that changed mid-capture.
+
+`list`, `diff` and `restore --preview` are dispatched before `MemoryEngine` construction. They only read configuration and canonical files: no scope layout, database, runtime directory or index is created, and `diff` is directional (`base -> target`; `added` exists only in the target). Restore plans `add`/`replace`/`delete` operations, validates every manifest path (relative, normalized, inside `memories/` or the exact `config.yaml`), entry type, size, hash and payload inventory, and checks destination/payload ancestors for symlinks before touching anything.
+
+An actual restore then publishes a mandatory `pre-restore` snapshot (which does not touch `.gitignore`), re-verifies the baseline hashes (a concurrent edit becomes `conflicting_write`), applies only the planned canonical operations, prunes empty directories created by deletions, reloads the effective configuration and calls `ScopeStore.sync(rebuild=True)` with `initialize_layout=False` so captured `config.yaml` absence is not recreated. That rebuild re-applies the shared safety ingress: scanner-positive restored content is staged/quarantined, and the response reports `post_restore_changes` and `safety_restaged` instead of claiming byte-identical activation. Application failures restore touched paths from the safety payload without overwriting paths that were edited externally; rebuild failures keep the safety snapshot, recover canonical files the same way and report `derived_state: "incomplete"` plus a rebuild hint. Restore holds the shared `working/.mutation.lock` cooperative lock; it may create that normal runtime lock file but never rewrites runtime content, the other scope or Git metadata.
 
 ## Retrieval pipeline
 

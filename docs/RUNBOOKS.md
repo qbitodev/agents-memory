@@ -63,3 +63,27 @@ This document provides incident response playbooks, health-check procedures, and
    .venv/bin/memory forget <memory_id>
    ```
 2. Rotate the credential immediately and verify redaction rules in `src/agent_memory/redaction.py`.
+
+### Canonical Snapshot and Restore
+**Symptom**: You need a point-in-time copy of canonical memories before a risky edit, or you need to recover from an accidental deletion.
+1. Publish an immutable snapshot and confirm its inventory:
+   ```bash
+   .venv/bin/memory snapshot create --reason "before risky refactor"
+   .venv/bin/memory snapshot list
+   .venv/bin/memory snapshot diff <snapshot_id>
+   ```
+2. Preview a restore (read-only; no backup, database or runtime directory is created):
+   ```bash
+   .venv/bin/memory snapshot restore <snapshot_id> --preview
+   ```
+3. Apply the restore. It first publishes a `pre-restore` safety snapshot, replaces only
+   `memories/**` and `config.yaml`, reloads configuration and rebuilds the selected index:
+   ```bash
+   .venv/bin/memory snapshot restore <snapshot_id>
+   ```
+4. If the response reports `conflicting_write`, inspect the named path: an external edit
+   was detected and left in place. Re-run the preview after deciding which state to keep.
+5. If `derived_state` is `incomplete`, the canonical files were recovered from the safety
+   snapshot but the index may be partial. Run `.venv/bin/memory sync --rebuild` and inspect
+   the reported `backup_id` if needed. Snapshots deliberately do not touch Git metadata or
+   other scopes.

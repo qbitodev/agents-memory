@@ -97,7 +97,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full data model, scorin
 
 Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
-The CLI has exactly 26 subcommands:
+The CLI has exactly 27 subcommands:
 
 | # | Subcommand | Purpose |
 |---|---|---|
@@ -127,6 +127,7 @@ The CLI has exactly 26 subcommands:
 | 24 | `memory correct <target> [content]` | Amend a memory in place or supersede it with a new ID |
 | 25 | `memory remote-sync` | Git-backed synchronization of canonical Markdown memories |
 | 26 | `memory graph [id]` | Inspect scoped link edges, automatic neighbors and dangling links |
+| 27 | `memory snapshot <create\|list\|diff\|restore>` | Immutable canonical snapshots with preview, safety backup and derived rebuild |
 
 ### `memory search <query>`
 
@@ -469,6 +470,24 @@ memory watch ~/.some-agent/transcripts --interval 10 --session-timeout 60
 ```
 
 Options: `--interval <seconds>` (default 30), `--once`, `--session-timeout <seconds>` (default 30), `--state-file <path>` (default `<transcript_dir>/.watcher_state.json`). Per-poll reports are printed as JSON lines whenever turns were ingested or sessions completed. See [docs/ADAPTERS.md](docs/ADAPTERS.md) for the watcher contract.
+
+### `memory snapshot <action>`
+
+Immutable, scope-local snapshots of the canonical files, plus a preview-first restore. A snapshot captures `memories/**` (semantic, episodic, skill assets such as `check.sh`, staging, archive and `core.md`) and `config.yaml` presence/content. It deliberately excludes `memory.db`/WAL/SHM, `working/`, `transcripts/`, Git metadata and `.gitignore` content, adapter configuration outside the scope, unrelated root files and previous snapshots.
+
+```bash
+memory snapshot create --reason "before refactor"     # project scope by default
+memory snapshot list
+memory snapshot diff <snapshot-id>                    # snapshot -> current state
+memory snapshot diff <a> --against <b>                # snapshot -> snapshot
+memory snapshot restore <snapshot-id> --preview       # read-only plan
+memory snapshot restore <snapshot-id>                 # backup, apply, reload, rebuild
+memory snapshot list --scope global                   # explicit global scope only
+```
+
+Each published snapshot stores a versioned `manifest.json` (ID, UTC time, scope, reason, sorted relative paths with sizes/SHA-256, captured absence) and a `payload/` tree under `<scope>/snapshots/<id>/`. Publication is atomic: an interrupted temporary directory is never listed. `list`, `diff` and `--preview` do not initialize a vault, open the SQLite index or change canonical bytes.
+
+An actual restore validates every manifest path, payload type, size and hash plus symlink ancestry before replacing anything. It then publishes a mandatory `pre-restore` safety snapshot, replaces only the owned canonical set (including file deletions and `config.yaml` absence), reloads the scope configuration and rebuilds the selected index, vectors and link edges. Current safety gating is applied during that rebuild, so restored scanner-positive content is quarantined instead of becoming active; the response lists any files rewritten or moved by that gate. Other scopes, existing runtime content, previous snapshots and Git metadata are left alone (restore may create the normal cooperative `<scope>/working/.mutation.lock` file). Invalid input, conflicting writes and deterministic backup/application/rebuild failures fail without silently half-applying a restore; application and rebuild faults recover the canonical state from the safety snapshot and report any incomplete derived recovery.
 
 ## MCP Server
 

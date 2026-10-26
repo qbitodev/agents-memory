@@ -46,6 +46,11 @@ Run all checks before committing:
 - `memory add`, `memory correct`, `memory search`, `memory recall`, `memory forget`, `memory dispute`
 - `memory consolidate`, `memory telemetry`, `memory review`, `memory session-start`
 - `memory sync`, `memory explain`, `memory graph`, `memory drill-down`, `memory gc`, `memory import-docs`, `memory import-transcripts`, `memory eval`
+- `memory snapshot create|list|diff|restore` — immutable, scope-local snapshots of canonical
+  memories/skill assets/core plus `config.yaml` presence; excludes derived indexes, runtime
+  state, Git metadata and previous snapshots. Preview is read-only; restore validates paths
+  and hashes, publishes a mandatory pre-restore safety snapshot, replaces exactly the owned
+  canonical set (including deletions), reloads configuration and rebuilds the derived index.
 - `memory hook`, `memory adapter-config`, `memory evolve-skill`
 - `memory install` — wire the MCP server and the `SessionStart` / `Stop` hooks into every
   coding agent found on the machine, using each agent's own config file and dialect

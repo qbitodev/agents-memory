@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- Scoped canonical snapshots (`memory snapshot create|list|diff|restore`): immutable,
+  atomically published manifests of `memories/**` (including skill assets and `core.md`)
+  plus `config.yaml` presence, excluding derived indexes, runtime state, Git metadata and
+  previous snapshots. Read-only list/diff/preview never initialize a scope or index; a
+  restore backs up first, validates paths/hashes/types/symlink ancestry, replaces exactly
+  the owned canonical set, reloads configuration, reapplies safety gating and rebuilds the
+  selected derived state, recovering from application/rebuild faults.
 - Provenance trust metadata: `source.trust` (`user | verified_agent | transcript |
   untrusted`) round-trips through Markdown and SQLite; legacy records read back as
   `untrusted`. Direct CLI/MCP writes default to `user`, imports to `untrusted`,

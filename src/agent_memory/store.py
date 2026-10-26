@@ -507,10 +507,15 @@ class ScopeStore:
         scope: MemoryScope = "project",
         is_project: bool = True,
         embedding_provider: EmbeddingProvider | None = None,
+        initialize_layout: bool = True,
     ) -> None:
         self.scope = scope
         self.scope_dir = Path(scope_dir).resolve()
-        ensure_scope_layout(self.scope_dir, is_project=is_project)
+        # Maintenance rebuilds (for example a snapshot restore that captured
+        # the absence of ``config.yaml``) must be able to index an existing
+        # scope without recreating default layout files.
+        if initialize_layout:
+            ensure_scope_layout(self.scope_dir, is_project=is_project)
         self.db_path = self.scope_dir / "memory.db"
         # Standalone stores (tests, eval seeding, maintenance) get the offline
         # deterministic provider. Engine-owned stores inject the configured

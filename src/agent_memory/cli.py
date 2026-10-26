@@ -24,6 +24,13 @@ from agent_memory.disclosure import (
 from agent_memory.engine import MemoryEngine
 from agent_memory.eval_harness import run_eval
 from agent_memory.install import check_all, install_all, uninstall_all
+from agent_memory.snapshots import (
+    create_snapshot,
+    diff_snapshot,
+    list_snapshots,
+    preview_restore,
+    restore_snapshot,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -358,6 +365,46 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
 
+    # snapshot
+    p_snapshot = sub.add_parser(
+        "snapshot",
+        parents=[sub_common],
+        help="Create, list, diff and safely restore scoped canonical snapshots",
+    )
+    snap = p_snapshot.add_subparsers(dest="snapshot_action", required=True)
+    p_snap_create = snap.add_parser(
+        "create", parents=[sub_common], help="Publish an immutable canonical snapshot"
+    )
+    p_snap_create.add_argument("--scope", choices=["project", "global"], default="project")
+    p_snap_create.add_argument("--reason", type=str, default=None)
+    p_snap_list = snap.add_parser(
+        "list", parents=[sub_common], help="List published snapshots (read-only)"
+    )
+    p_snap_list.add_argument("--scope", choices=["project", "global"], default="project")
+    p_snap_diff = snap.add_parser(
+        "diff",
+        parents=[sub_common],
+        help="Compare a snapshot with current state or another snapshot (read-only)",
+    )
+    p_snap_diff.add_argument("snapshot_id", nargs="?", default=None)
+    p_snap_diff.add_argument("--against", type=str, default=None)
+    p_snap_diff.add_argument("--scope", choices=["project", "global"], default="project")
+    p_snap_restore = snap.add_parser(
+        "restore",
+        parents=[sub_common],
+        help="Preview or apply a snapshot restore with a mandatory safety backup",
+    )
+    p_snap_restore.add_argument("snapshot_id", type=str)
+    p_snap_restore.add_argument("--scope", choices=["project", "global"], default="project")
+    p_snap_restore.add_argument(
+        "--preview",
+        "--dry-run",
+        dest="preview",
+        action="store_true",
+        help="Report additions/replacements/deletions without writing or backing up",
+    )
+    p_snap_restore.add_argument("--reason", type=str, default=None)
+
     # drill-down
     p_dd = sub.add_parser(
         "drill-down",
@@ -613,9 +660,40 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
 
+def _run_snapshot(args: argparse.Namespace) -> int:
+    """Dispatch snapshot commands before any MemoryEngine construction.
+
+    ``create``/``list``/``diff``/``preview`` operate on canonical files only and
+    must never initialize a vault, open a database or synchronize an index.
+    Actual ``restore`` reloads configuration and rebuilds the selected derived
+    index inside :mod:`agent_memory.snapshots`.
+    """
+    common: dict[str, Any] = {"scope": args.scope, "cwd": args.cwd}
+    action = args.snapshot_action
+    if action == "create":
+        result = create_snapshot(reason=args.reason, **common)
+    elif action == "list":
+        result = list_snapshots(**common)
+    elif action == "diff":
+        result = diff_snapshot(args.snapshot_id, against=args.against, **common)
+    elif action == "restore":
+        if args.preview:
+            result = preview_restore(args.snapshot_id, **common)
+        else:
+            result = restore_snapshot(args.snapshot_id, reason=args.reason, **common)
+    else:  # pragma: no cover - argparse enforces the choices
+        result = {"ok": False, "error": "invalid_snapshot_action", "detail": str(action)}
+    print(json.dumps(result, indent=2, default=str))
+    return 0 if result.get("ok") else 1
+
+
 def _main_impl(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    # Maintenance read-only dispatch: snapshots must not construct an engine,
+    # which would create missing scopes, a database and runtime directories.
+    if args.command == "snapshot":
+        return _run_snapshot(args)
     eng = MemoryEngine(cwd=args.cwd)
 
     if args.command == "search":
