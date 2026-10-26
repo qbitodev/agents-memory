@@ -136,10 +136,15 @@ Hybrid retrieval across project and global memories.
 memory search "how do we run database migrations?"
 memory search "auth" --type semantic --scope project --limit 5
 memory search "auth" --as-of 2026-03-01 --include-archived
+memory search "auth" --tier l0       # compact abstract + identity only
+memory search "auth" --tier l1       # bounded overview + entities/anchors
+memory search "auth" --tier l2       # full selected memory content
 memory --json search "auth" --limit 5   # --json is a global flag: place it before the subcommand
 ```
 
-Options: `--type {semantic,episodic,procedural}`, `--scope {project,global,all}` (default `all`), `--limit N` (default 8), `--as-of <ISO-date>`, `--include-archived`.
+Options: `--type {semantic,episodic,procedural}`, `--scope {project,global,all}` (default `all`), `--limit N` (default 8), `--as-of <ISO-date>`, `--include-archived`, `--tier {l0,l1,l2}`.
+
+Omitted `--tier` keeps the legacy output: text is the compact injection format and JSON is summary-only. Disclosure tiers are independent of the record's `L0`-`L3` distillation level and never change eligibility. `l0` returns a derived compact abstract and identity (no body), `l1` a deterministic bounded overview with available entities/anchors and an explicit truncation marker, and `l2` the full selected revision's redacted content (never embedded revision history or a pending proposal).
 
 ### `memory recall <entity>`
 
@@ -148,9 +153,10 @@ All active memories for an entity, plus 1-hop related entities from the co-occur
 ```bash
 memory recall "path:src/auth/jwt.py"
 memory recall "topic:auth" --limit 10
+memory recall "topic:auth" --tier l2
 ```
 
-Options: `--limit N` (default 20).
+Options: `--limit N` (default 20), `--tier {l0,l1,l2}`. Omitted `--tier` preserves the legacy text and JSON shapes.
 
 ### `memory add <content>`
 
@@ -320,9 +326,12 @@ Hydrate raw `L0` transcript turns from an `L1`/`L2` memory's `session_id` and `t
 
 ```bash
 memory drill-down mem_01J8Z... --context-turns 2
+memory drill-down mem_01J8Z... --content --start 3 --end 12
 ```
 
-Options: `--context-turns N` (default 2).
+Options: `--context-turns N` (default 2), `--content` (slice canonical memory content instead of transcript turns), `--start N` / `--end N` (1-based inclusive content lines, require `--content`), `--scope {project,global,all}`.
+
+Memory-content slices exclude frontmatter, preserve blank lines, redact before slicing, and return `id`, `scope`, `version`, `total_lines`, the effective `start_line`/`end_line`, `truncated`, and the `lines`/`content` payload. An end past EOF clips; a start past EOF returns an empty slice. Malformed, zero, negative or reversed ranges fail. One slice is bounded to 200 lines; a wider request is clipped and reports `truncated` with `next_start` for paging. IDs are resolved exactly and are never treated as file paths.
 
 ### `memory evolve-skill <skill>`
 

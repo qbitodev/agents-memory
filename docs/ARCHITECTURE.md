@@ -20,8 +20,8 @@ The `memory` console script (`agent_memory.cli:main`) has exactly 25 subcommands
 
 | Subcommand | Purpose | Key flags |
 |---|---|---|
-| `search <query>` | Hybrid retrieval across project and global scopes | `--type`, `--scope`, `--limit` |
-| `recall <entity>` | Active memories for an entity + 1-hop related entities | `--limit` |
+| `search <query>` | Hybrid retrieval across project and global scopes | `--type`, `--scope`, `--limit`, `--as-of`, `--include-archived`, `--tier` |
+| `recall <entity>` | Active memories for an entity + 1-hop related entities | `--limit`, `--tier` |
 | `add <content>` | Explicitly store a memory | `--type`, `--scope`, `--confidence`, `--entity`, `--agent`, `--session-id` |
 | `correct <target> [content]` | Amend in place or supersede with a new ID | `--mode`, `--scope`, `--summary`, `--body`, `--entity`, `--reason`, `--actor`, `--agent`, `--session-id`, `--trust` |
 | `forget <id>` | Delete a memory from Markdown and the index | — |
@@ -32,7 +32,7 @@ The `memory` console script (`agent_memory.cli:main`) has exactly 25 subcommands
 | `sync` | Reconcile Markdown files with the SQLite index | `--rebuild` |
 | `remote-sync` | Synchronize canonical Markdown memories across machines via Git + rebuild SQLite | `--scope`, `--remote`, `--branch`, `--remote-url`, `--init`, `-m`, `--no-pull`, `--no-push` |
 | `explain <id>` | Provenance and supersession chain | — |
-| `drill-down <id>` | Drill into raw L0 transcript turns behind a memory | `--context` |
+| `drill-down <id>` | Drill into raw L0 transcript turns behind a memory | `--context`, `--content`, `--start`, `--end`, `--scope` |
 | `evolve-skill <id>` | Stage or apply a v+1 skill patch | `--pitfall`, `--steps`, `--auto-approve`, `--scope` |
 | `session-start` | Stratified session-start bundle | `--file`, `--task`, `--budget` |
 | `gc` | Decay archival and transcript rotation | `--days` |
@@ -58,6 +58,8 @@ The server exposes 9 tools: `memory_search`, `memory_recall`, `memory_add`, `mem
 
 Parameters that carry provenance and payloads:
 
+- `memory_search(query, type?, scope?, limit?, as_of?, include_archived?, tier?)` — with a `tier` (`l0`/`l1`/`l2`) the tool returns the shared disclosure projection as JSON; omitted keeps the legacy text injection output. An invalid tier returns `{"ok": false, "error": "invalid_tier"}`.
+- `memory_recall(entity?, limit?, drill_down_id?, context_turns?, tier?, memory_content?, start_line?, end_line?, scope?)` — `tier` projects the entity recall. `drill_down_id` alone keeps the legacy transcript anchor/context output; `drill_down_id` with `memory_content=true` slices that memory's canonical content instead and returns the `id`/`scope`/`version`/`total_lines`/range envelope.
 - `memory_add(content, type?, scope?, confidence?, entities?, session_id?, agent?)` — `session_id` and `agent` (both default `mcp`) are the MCP counterparts of `memory add --session-id` / `--agent`; they land in the record's `source` block.
 - `memory_correct(target, content?, mode?, scope?, summary?, body?, entities?, reason?, actor?, session_id?, agent?, trust?)` — `target` is an exact ID or a query matching exactly one active record. `mode` is `amend` or `supersede`. Ambiguous targets, cross-scope ID collisions without `scope`, and an unavailable explicit project scope return an error object without mutation; review-required changes return `pending: true` and are resolved with `memory_review`.
 - `memory_consolidate(session_id?, atoms?, atoms_json?, telemetry?, open_loops?, agent?, scope?)` — `agent` (default `mcp`) is recorded in each ingested atom's provenance. `atoms` accepts a full Tier-1 payload object (`atoms` / `open_loops` / `telemetry` keys); `atoms_json` takes the same payload as a JSON string. MCP clients that JSON-encode complex arguments are pre-parsed by the SDK before validation, so `atoms_json` may arrive already decoded — the JSON string and the decoded object are both accepted.
@@ -132,6 +134,18 @@ Supporting records: `CandidateAtom` (schema-validated L1 extraction atom), `Tele
 `correction_surface.py` is the shared public boundary used by `memory correct` and `memory_correct`. An exact ID wins over query matching; the same ID in both scopes is ambiguous unless `--scope` names one; a query must match exactly one eligible record and is never resolved from a ranked result list. Only active content is matched, so pending proposals and historical revisions cannot be targeted. An explicit project scope that is not configured is an error rather than a global fallback. The target's entities are preserved when the caller omits them, and creating a supersede replacement never upgrades provenance trust.
 
 As-of search (`memory search --as-of` and MCP `memory_search`) selects the revision whose half-open `[effective_from, effective_to)` interval contains the requested instant. The FTS and vector indexes describe only the current revision, so a historical request instead performs one bounded batch lexical/entity scan over canonical records and matches the selected revision's own summary, body and entities. It does not use current automatic entity edges, requires no historical vector index, and never exposes a pending proposal or a replacement that had not activated yet. Legacy records read as `[created_at, open)`; a legacy archive without a closing bound falls back to its successor's activation or creation time. Approving a gated replacement records the approval instant as the new revision's activation and closes the predecessor at exactly the same instant, so consecutive half-open intervals meet without overlap. `history.py` owns this selection logic.
+
+### Progressive disclosure and memory-content slicing
+
+`disclosure.py` is the shared projection boundary for `memory search`/`memory recall`, their MCP tools and memory-content drill-down. Disclosure tiers are independent of the `L0`-`L3` distillation levels and never change eligibility:
+
+- `l0` — a compact derived abstract plus identity (`id`, type, status, scope, version, created_at, line count). No body.
+- `l1` — a deterministic overview bounded to 12 lines / 600 characters, an explicit `truncated` marker, and the available entities plus authored anchors (IDs and relations only).
+- `l2` — the full selected revision's redacted summary/body content.
+
+The projection never serializes `revisions`, `pending_amendment`, `links` or `evolution`, so nested JSON cannot leak unapproved or historical bodies. As-of search projects the historically selected revision. Missing legacy metadata is derived on read: the abstract comes from the redacted summary, and the line count comes from canonical content (summary plus body, no frontmatter). Neither derivation rewrites the Markdown, so identity, version and bytes stay stable across rebuilds. Text, JSON and MCP responses use the same projection helper. Omitting the tier preserves the legacy output, including summary-only CLI search JSON and transcript drill-down.
+
+Memory-content drill-down (`memory drill-down <id> --content` / MCP `memory_recall` with `drill_down_id` and `memory_content=true`) slices canonical memory content rather than transcript turns. Ranges are 1-based inclusive over redacted content lines, blank lines are preserved, an end past EOF clips and a start past EOF returns an empty slice. Malformed, zero, negative and reversed ranges fail. One slice is bounded to `MAX_SLICE_LINES = 200`; wider requests are clipped and report `truncated` with `next_start`. The envelope reports `id`, `scope`, `version`, `total_lines` and the effective range. IDs are validated as exact IDs and are never opened as paths. The legacy transcript anchor/context mode is unchanged.
 
 Revisions cover changes performed through the system. An arbitrary external edit to a Markdown file cannot reconstruct history that was never recorded; the next `sync` sees only the new content. Multi-file transitions use a cooperative per-scope lock under `working/` and explicit recoverable failure results rather than a filesystem-wide transaction.
 

@@ -123,6 +123,14 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `record_evolution_recommendations(store, memory_id, *, at=None) -> dict`: writes at most `EVOLUTION_RECOMMENDATION_LIMIT = 3` redacted automatic-neighbor entries into the owning record's `evolution` list. Existing authored entries and links are preserved, previously generated recommendations are replaced (bounded), neighbor files are untouched, and ineligible/staged targets or records are refused. Repeated calls with unchanged neighbors do not rewrite the record.
 - `bounded_evolution_entries(record, *, limit=EVOLUTION_DISPLAY_LIMIT)` returns the redacted, size-capped projection used by graph inspection.
 
+### Contract for `src/agent_memory/disclosure.py`
+- `DisclosureTier = Literal["l0", "l1", "l2"]`; `parse_disclosure_tier(value) -> DisclosureTier | None` raises `DisclosureError("invalid_tier")` for anything else and returns `None` when omitted. Tiers are separate from the record's `level` (distillation `L0`-`L3`) and never change eligibility.
+- `memory_content_lines(record) -> list[str]`: redacted canonical content (summary + body, no frontmatter), split into lines. `derive_line_count(record)` and `derive_abstract(record) -> (text, truncated)` are read-time derivations from that content/summary; they never rewrite the Markdown.
+- `project_record(record, tier) -> dict`: shared `l0`/`l1`/`l2` projection. `l0` has identity plus a bounded abstract and no body; `l1` adds a deterministic overview bounded to 12 lines / 600 characters, `truncated`, `total_lines`, entities (`ENTITY_LIMIT = 20`) and authored anchors (`ANCHOR_LIMIT = 20`, IDs/relations only); `l2` adds the full selected redacted `content`. The projection never includes `revisions`, `pending_amendment`, `links` or `evolution`.
+- `format_memory_record(record, tier, project_name=None) -> str` and `project_search_results(results, tier) -> list[dict]`: the text and JSON/MCP projections used across the CLI and MCP surfaces. `retrieval.format_results_within_budget(..., tier=None)` keeps its legacy output when the tier is omitted.
+- `slice_memory_content(record, *, start_line=None, end_line=None) -> dict`: 1-based inclusive slicing over redacted content lines. Blank lines are preserved; `end` past EOF clips; `start` past EOF returns `empty` with `lines: []`; a wider request is clipped to `MAX_SLICE_LINES = 200` and reports `truncated`/`next_start`. Malformed/non-integer/zero/negative ranges raise `invalid_range`; `end < start` raises `reversed_range`. The envelope carries `id`, `scope`, `version`, `total_lines`, `start_line`, `end_line`, `lines` and `content`.
+- `validate_memory_id(value) -> str` accepts an exact ID-shaped string only and raises `invalid_memory_id` for path-like input. `MemoryEngine.slice_memory(memory_id, start_line=None, end_line=None, scope=None)` resolves that exact ID across the selected scopes (explicit missing project scope errors rather than falling back), returning `not_found`/`ambiguous_scope` where applicable. It never opens a file path.
+
 ### Contract for `src/agent_memory/retrieval.py`
 - `understand_query(query: str) -> dict[str, Any]`:
   - Extracts entities (`path:...`, `repo:...`, `error:...`, `topic:...`), search tokens, and classifies intent (`"procedural"`, `"episodic"`, `"semantic"`, or `"general"`).
@@ -134,7 +142,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
   - Applies Reciprocal Rank Fusion (`k = config.rrf_k`), boosting `project` scope over `global` scope (e.g. `1.15x`).
   - Applies deterministic reranking: `rrf_score * type_prior * status_weight * recency_decay * (1.0 + 0.25 * math.log1p(record.recall_count)) * (0.85 ** record.ignored_count)`.
   - Filters out `status in ("archived", "staged")` and `superseded_by is not None`.
-- `format_results_within_budget(results: list[SearchResult], max_tokens: int = 800, project_name: str | None = None) -> str`
+- `format_results_within_budget(results: list[SearchResult], max_tokens: int = 800, project_name: str | None = None, tier: DisclosureTier | None = None) -> str`
 - `build_session_start_bundle(project_store: ScopeStore | None, global_store: ScopeStore | None, touched_files: list[str] | None = None, task_hint: str | None = None, max_tokens: int = 1500) -> dict[str, Any]`:
   - Stratified session-start bundle (Section 8):
     - `core_md` (from project + global `read_core_md()`)

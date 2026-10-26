@@ -8,6 +8,13 @@ from typing import Any, Literal
 
 from mcp.server.mcpserver import MCPServer as _MCPServerClass
 
+from agent_memory.disclosure import (
+    DISCLOSURE_TIERS,
+    DisclosureError,
+    parse_disclosure_tier,
+    project_record,
+    project_search_results,
+)
 from agent_memory.engine import MemoryEngine
 
 mcp = _MCPServerClass("agent-memory")
@@ -31,8 +38,20 @@ def memory_search(
     limit: int = 8,
     as_of: str | None = None,
     include_archived: bool = False,
+    tier: str | None = None,
 ) -> str:
     """Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph)."""
+    try:
+        tier_value = parse_disclosure_tier(tier)
+    except DisclosureError as exc:
+        return json.dumps(
+            {
+                "ok": False,
+                "error": exc.code,
+                "tier": tier,
+                "allowed": list(DISCLOSURE_TIERS),
+            }
+        )
     eng = _engine()
     results = eng.search(
         query=query,
@@ -44,26 +63,75 @@ def memory_search(
     )
     if not results:
         return "No matching memories found."
+    if tier_value is not None:
+        return json.dumps(project_search_results(results, tier_value), indent=2, default=str)
     return format_search_output(eng, results)
 
 
 @mcp.tool()
 def memory_recall(
-    entity: str,
+    entity: str = "",
     limit: int = 20,
     drill_down_id: str | None = None,
     context_turns: int = 2,
+    tier: str | None = None,
+    memory_content: bool = False,
+    start_line: int | None = None,
+    end_line: int | None = None,
+    scope: Literal["project", "global", "all"] | None = None,
 ) -> str:
-    """Retrieve all active memories and 1-hop related entities for an entity (e.g. path:src/auth.py, topic:auth), or drill down into L0 transcript turns when drill_down_id is provided."""
+    """Retrieve active memories for an entity, or explicitly slice one memory's content, or drill into raw L0 transcript turns."""
+    try:
+        tier_value = parse_disclosure_tier(tier)
+    except DisclosureError as exc:
+        return json.dumps(
+            {
+                "ok": False,
+                "error": exc.code,
+                "tier": tier,
+                "allowed": list(DISCLOSURE_TIERS),
+            }
+        )
     eng = _engine()
+    if memory_content:
+        if not drill_down_id:
+            return json.dumps({"ok": False, "error": "missing_id"})
+        sliced = eng.slice_memory(
+            drill_down_id,
+            start_line=start_line,
+            end_line=end_line,
+            scope=scope,
+        )
+        return json.dumps(sliced, indent=2, default=str)
+    if start_line is not None or end_line is not None:
+        return json.dumps(
+            {
+                "ok": False,
+                "error": "memory_content_required",
+                "detail": "set memory_content=true with drill_down_id to slice memory content",
+            }
+        )
     if drill_down_id:
         dd = eng.drill_down(drill_down_id, context_turns=context_turns)
         if dd is None:
             return json.dumps({"id": drill_down_id, "error": "not_found"})
         return json.dumps(dd, indent=2, default=str)
-    res = eng.recall(entity=entity, limit=limit)
+    if not entity:
+        return json.dumps({"ok": False, "error": "entity_required"})
+    res = eng.recall(entity=entity, limit=limit, tier=tier_value)
     if not res["records"]:
         return f"No active memories found for entity '{entity}'."
+    if tier_value is not None:
+        return json.dumps(
+            {
+                "entity": res["entity"],
+                "related_entities": res["related_entities"],
+                "stale_warnings": res.get("stale_warnings", []),
+                "records": [project_record(r, tier_value) for r in res["records"]],
+            },
+            indent=2,
+            default=str,
+        )
     rel = ", ".join(res["related_entities"]) if res["related_entities"] else "none"
     return f"Related entities: {rel}\n\n{res['formatted']}"
 

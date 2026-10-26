@@ -24,6 +24,13 @@ from agent_memory.consolidate import (
     run_gc,
 )
 from agent_memory.correction_surface import correct_memory
+from agent_memory.disclosure import (
+    DisclosureError,
+    DisclosureTier,
+    format_memory_record,
+    slice_memory_content,
+    validate_memory_id,
+)
 from agent_memory.embeddings import get_embedding_provider
 from agent_memory.graph_surface import inspect_memory_graph
 from agent_memory.logging import record_analytics_event, trace_context
@@ -340,6 +347,7 @@ class MemoryEngine:
         max_tokens: int | None = None,
         as_of: str | None = None,
         include_archived: bool = False,
+        tier: DisclosureTier | None = None,
     ) -> str:
         results = self.search(
             query=query,
@@ -354,6 +362,7 @@ class MemoryEngine:
             results=results,
             max_tokens=budget,
             project_name=self.config.project_name,
+            tier=tier,
         )
 
     def graph(
@@ -381,7 +390,9 @@ class MemoryEngine:
             record_recommendations=record_recommendations,
         )
 
-    def recall(self, entity: str, limit: int = 20) -> dict[str, Any]:
+    def recall(
+        self, entity: str, limit: int = 20, tier: DisclosureTier | None = None
+    ) -> dict[str, Any]:
         records: list[MemoryRecord] = []
         related: list[str] = []
         seen_ids: set[str] = set()
@@ -398,7 +409,10 @@ class MemoryEngine:
         stale_warnings: list[dict[str, Any]] = []
         formatted_blocks: list[str] = []
         for r in records[:limit]:
-            line = r.format_for_injection(self.config.project_name)
+            if tier is None:
+                line = r.format_for_injection(self.config.project_name)
+            else:
+                line = format_memory_record(r, tier, project_name=self.config.project_name)
             info = check_record_staleness(r, repo_root)
             if info["stale"]:
                 stale_warnings.append(
@@ -752,6 +766,56 @@ class MemoryEngine:
             if dd is not None:
                 return dd
         return None
+
+    def slice_memory(
+        self,
+        memory_id: str,
+        start_line: int | None = None,
+        end_line: int | None = None,
+        scope: MemoryScope | Literal["all"] | None = None,
+    ) -> dict[str, Any]:
+        """Slice canonical memory content (not transcript/frontmatter) for one ID.
+
+        Resolution is exact-ID only inside the selected scope(s); IDs are never
+        interpreted as paths. ``scope="project"`` with no project scope errors
+        instead of falling back to global. The returned envelope carries the
+        ID, scope, version, total line count and the 1-based inclusive range.
+        """
+        try:
+            validate_memory_id(memory_id)
+        except DisclosureError as exc:
+            return {"ok": False, "error": exc.code, "id": memory_id}
+        if scope == "project" and self.project_store is None:
+            return {
+                "ok": False,
+                "error": "project_scope_unavailable",
+                "id": memory_id,
+                "scope": "project",
+            }
+        matches: list[MemoryRecord] = []
+        for store in self.active_stores(scope=scope):
+            store.sync()
+            record = store.get_record(memory_id)
+            if record is not None:
+                matches.append(record)
+        if not matches:
+            return {"ok": False, "error": "not_found", "id": memory_id}
+        if len({record.scope for record in matches}) > 1:
+            return {
+                "ok": False,
+                "error": "ambiguous_scope",
+                "id": memory_id,
+                "scopes": sorted({record.scope for record in matches}),
+            }
+        try:
+            return slice_memory_content(matches[0], start_line=start_line, end_line=end_line)
+        except DisclosureError as exc:
+            return {
+                "ok": False,
+                "error": exc.code,
+                "id": memory_id,
+                "detail": exc.detail,
+            }
 
     def explain(self, memory_id: str) -> dict[str, Any] | None:
         for store in self.active_stores():

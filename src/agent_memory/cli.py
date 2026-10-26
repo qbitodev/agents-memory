@@ -15,6 +15,12 @@ from agent_memory.adapters import (
     generate_agent_config,
     handle_hook_event,
 )
+from agent_memory.disclosure import (
+    DISCLOSURE_TIERS,
+    parse_disclosure_tier,
+    project_record,
+    project_search_results,
+)
 from agent_memory.engine import MemoryEngine
 from agent_memory.eval_harness import run_eval
 from agent_memory.install import check_all, install_all, uninstall_all
@@ -56,6 +62,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Include superseded and archived records",
     )
+    p_search.add_argument(
+        "--tier",
+        choices=list(DISCLOSURE_TIERS),
+        default=None,
+        help=(
+            "Progressive disclosure tier: l0 abstract, l1 bounded overview with "
+            "entities/anchors, l2 full selected content (omit for legacy output)"
+        ),
+    )
 
     # recall
     p_recall = sub.add_parser(
@@ -63,6 +78,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_recall.add_argument("entity", type=str, help="Entity identifier (e.g. path:src/auth.py)")
     p_recall.add_argument("--limit", type=int, default=20)
+    p_recall.add_argument(
+        "--tier",
+        choices=list(DISCLOSURE_TIERS),
+        default=None,
+        help=(
+            "Progressive disclosure tier: l0 abstract, l1 bounded overview with "
+            "entities/anchors, l2 full selected content (omit for legacy output)"
+        ),
+    )
 
     # add
     p_add = sub.add_parser("add", parents=[sub_common], help="Explicitly add a memory")
@@ -343,6 +367,32 @@ def build_parser() -> argparse.ArgumentParser:
     p_dd.add_argument("id", nargs="?", default=None, help="Memory ID")
     p_dd.add_argument("--id", dest="flag_id", default=None, help="Memory ID")
     p_dd.add_argument("--context-turns", type=int, default=2)
+    p_dd.add_argument(
+        "--content",
+        action="store_true",
+        help=(
+            "Slice canonical memory content (summary/body, no frontmatter or "
+            "transcript) instead of hydrating raw transcript turns"
+        ),
+    )
+    p_dd.add_argument(
+        "--start",
+        type=int,
+        default=None,
+        help="1-based inclusive first content line (requires --content)",
+    )
+    p_dd.add_argument(
+        "--end",
+        type=int,
+        default=None,
+        help="1-based inclusive last content line (requires --content)",
+    )
+    p_dd.add_argument(
+        "--scope",
+        choices=["project", "global", "all"],
+        default=None,
+        help="Scope used to resolve the memory ID for --content slices",
+    )
 
     # evolve-skill
     p_evo = sub.add_parser(
@@ -581,24 +631,24 @@ def _main_impl(argv: list[str] | None = None) -> int:
         except ValueError as exc:
             print(json.dumps({"error": str(exc)}, indent=2), file=sys.stderr)
             return 2
+        tier = parse_disclosure_tier(args.tier)
         if args.json:
-            print(
-                json.dumps(
-                    [
-                        {
-                            "id": r.record.id,
-                            "type": r.record.type,
-                            "status": r.record.status,
-                            "scope": r.record.scope,
-                            "summary": r.record.summary,
-                            "score": round(r.score, 6),
-                            "matched_channels": r.matched_channels,
-                        }
-                        for r in results
-                    ],
-                    indent=2,
-                )
-            )
+            if tier is None:
+                search_payload = [
+                    {
+                        "id": r.record.id,
+                        "type": r.record.type,
+                        "status": r.record.status,
+                        "scope": r.record.scope,
+                        "summary": r.record.summary,
+                        "score": round(r.score, 6),
+                        "matched_channels": r.matched_channels,
+                    }
+                    for r in results
+                ]
+            else:
+                search_payload = project_search_results(results, tier)
+            print(json.dumps(search_payload, indent=2))
         else:
             print(
                 eng.search_formatted(
@@ -608,23 +658,29 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     limit=args.limit,
                     as_of=args.as_of,
                     include_archived=args.include_archived,
+                    tier=tier,
                 )
             )
         return 0
 
     if args.command == "recall":
-        res = eng.recall(entity=args.entity, limit=args.limit)
+        tier = parse_disclosure_tier(args.tier)
+        res = eng.recall(entity=args.entity, limit=args.limit, tier=tier)
         if args.json:
+            if tier is None:
+                records_payload = [
+                    r.to_frontmatter_dict() | {"summary": r.summary, "body": r.body}
+                    for r in res["records"]
+                ]
+            else:
+                records_payload = [project_record(r, tier) for r in res["records"]]
             print(
                 json.dumps(
                     {
                         "entity": res["entity"],
                         "related_entities": res["related_entities"],
                         "stale_warnings": res.get("stale_warnings", []),
-                        "records": [
-                            r.to_frontmatter_dict() | {"summary": r.summary, "body": r.body}
-                            for r in res["records"]
-                        ],
+                        "records": records_payload,
                     },
                     indent=2,
                 )
@@ -829,6 +885,28 @@ def _main_impl(argv: list[str] | None = None) -> int:
         if not target_id:
             print(json.dumps({"error": "missing_id"}, indent=2))
             return 1
+        if (args.start is not None or args.end is not None) and not args.content:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error": "content_required",
+                        "detail": "--start/--end select memory-content lines; add --content",
+                        "id": target_id,
+                    },
+                    indent=2,
+                )
+            )
+            return 1
+        if args.content:
+            sliced = eng.slice_memory(
+                target_id,
+                start_line=args.start,
+                end_line=args.end,
+                scope=args.scope,
+            )
+            print(json.dumps(sliced, indent=2, default=str))
+            return 0 if sliced.get("ok") else 1
         dd = eng.drill_down(target_id, context_turns=args.context_turns)
         if dd is None:
             print(json.dumps({"id": target_id, "error": "not_found"}, indent=2))

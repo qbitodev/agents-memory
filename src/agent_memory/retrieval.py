@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .config import RetrievalConfig
+from .disclosure import DisclosureTier, format_memory_record
 from .eligibility import is_eligible
 from .embedding_preparation import prepare_query_embedding
 from .embeddings import EmbeddingProvider, get_embedding_provider
@@ -799,8 +800,13 @@ def format_results_within_budget(
     results: list[SearchResult],
     max_tokens: int = 800,
     project_name: str | None = None,
+    tier: DisclosureTier | None = None,
 ) -> str:
-    """Format ranked results as text, truncating at the token budget."""
+    """Format ranked results as text, truncating at the token budget.
+
+    ``tier`` selects the shared progressive-disclosure projection (``l0`` /
+    ``l1`` / ``l2``). When omitted the legacy full injection text is retained.
+    """
     if not results:
         return ""
     budget = max(1, int(max_tokens))
@@ -809,7 +815,11 @@ def format_results_within_budget(
     blocks: list[str] = []
 
     for index, result in enumerate(results, start=1):
-        block = f"{index}. {result.record.format_for_injection(project_name=project_name)}"
+        if tier is None:
+            rendered = result.record.format_for_injection(project_name=project_name)
+        else:
+            rendered = format_memory_record(result.record, tier, project_name=project_name)
+        block = f"{index}. {rendered}"
         cost = estimate_tokens(block) + 1
         if used + cost > budget:
             break
