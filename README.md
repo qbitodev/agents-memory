@@ -96,7 +96,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full data model, scorin
 
 Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
-The CLI has exactly 23 subcommands:
+The CLI has exactly 25 subcommands:
 
 | # | Subcommand | Purpose |
 |---|---|---|
@@ -123,6 +123,8 @@ The CLI has exactly 23 subcommands:
 | 21 | `memory watch <dir>` | Poll agent transcript files into memory (universal fallback) |
 | 22 | `memory uninstall` | Remove the MCP server and hooks from agent configs |
 | 23 | `memory promote <id>` | Move a memory between project and global scope |
+| 24 | `memory correct <target> [content]` | Amend a memory in place or supersede it with a new ID |
+| 25 | `memory remote-sync` | Git-backed synchronization of canonical Markdown memories |
 
 ### `memory search <query>`
 
@@ -160,6 +162,21 @@ memory add "Docs mirror is canonical" --trust verified_agent
 ```
 
 Options: `--type {semantic,episodic,procedural}` (default `semantic`), `--scope {project,global}` (default `project`), `--confidence {user-stated,agent-inferred,verified}` (default `user-stated`), `--trust {user,verified_agent}` (default `user`; provenance metadata, not authentication), `--entity <entity>` (repeatable), `--agent <agent>` (default `cli`), `--session-id <session>` (default `manual`). `--agent` and `--session-id` are recorded in the memory's provenance.
+
+### `memory correct <target> [content]`
+
+Correct an existing memory. `target` is an exact memory ID or a query that matches exactly one active memory; the command never guesses from a ranked result list. `--mode amend` (default) keeps the ID and appends the previous content to canonical revision history. `--mode supersede` creates a new ID and retires the predecessor only when the replacement is accepted.
+
+```bash
+memory correct mem_01J8Z... "Always run .venv/bin/python -m pytest"
+memory correct "pytest guidance" --summary "Run pytest from the venv" --reason "clarify tooling"
+memory correct mem_01J8Z... "Use canary deploys" --mode supersede --reason "new rollout policy"
+memory correct mem_01J8Z... "Docs mirror is canonical" --scope global --agent droid --session-id ses_8f3a
+```
+
+Options: `--mode {amend,supersede}` (default `amend`), `--scope {project,global}` (default: resolve across scopes), `--summary` / `--body` (alternative to positional content), `--entity <entity>` (repeatable; omitted preserves the target's entities), `--reason`, `--actor` (default `user`), `--agent` (default `cli`), `--session-id` (default `manual`), `--trust {user,verified_agent}` (default `user`; never upgrades the target's provenance).
+
+Ambiguous queries, a cross-scope ID collision without `--scope`, and an unavailable explicit project scope fail without changing canonical content. A clean provisional target is amended immediately. `verified` targets, core-backed records, previously reviewed payloads, and scanner-positive corrections become a `pending_amendment` listed by `memory review`; rejecting it keeps the approved content. A gated supersede replacement likewise leaves the predecessor active until approval.
 
 ### `memory forget <id>`
 
@@ -447,7 +464,7 @@ AGENT_MEMORY_CWD=/path/to/repo agent-memory-mcp
 | `AGENT_MEMORY_PROJECT_DIR` | Overrides the project scope directory directly (normally `<repo>/.agent-memory`). Set by `memory adapter-config`. |
 | `AGENT_MEMORY_GLOBAL_DIR` | Overrides the global scope directory (normally `~/.agent-memory`). |
 
-The server exposes 8 tools:
+The server exposes 9 tools:
 
 ### `memory_search(query, type?, scope?, limit?)`
 
@@ -472,6 +489,15 @@ Explicitly store a memory record (`user-stated` indexes as `verified`; `agent-in
 ```json
 {"content": "Always use pnpm instead of npx", "type": "semantic", "scope": "project",
  "confidence": "user-stated", "trust": "verified_agent", "entities": ["topic:tooling"], "session_id": "ses_8f3a", "agent": "droid"}
+```
+
+### `memory_correct(target, content?, mode?, scope?, summary?, body?, entities?, reason?, actor?, session_id?, agent?, trust?)`
+
+Correct an existing memory by exact ID or uniquely resolving query. `mode` is `amend` (default, keeps the ID and records canonical history) or `supersede` (new ID; the predecessor is retired only when the replacement is accepted). Ambiguous queries, cross-scope ID collisions and a missing explicit project scope return `{"ok": false, "error": ...}` without mutation. `verified`/core/scanner-positive changes return `pending: true` and appear in `memory_review`; `trust` never upgrades the target's provenance.
+
+```json
+{"target": "mem_01J8Z...", "content": "Always run .venv/bin/python -m pytest", "reason": "clarify tooling", "scope": "project"}
+{"target": "deployment guidance", "summary": "Use canary deploys", "mode": "supersede", "reason": "new rollout policy"}
 ```
 
 ### `memory_forget(id)`
@@ -524,7 +550,7 @@ Dual-mode L1 session consolidation. Call with no `atoms` to receive the extracti
 
 ### `memory_review(action?, id?, promote_to_core?)`
 
-List, approve, or reject pending candidate memories in `staging/`.
+List, approve, or reject pending candidate memories in `staging/` and pending same-ID amendment proposals.
 
 ```json
 {"action": "list"}

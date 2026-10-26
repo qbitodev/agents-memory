@@ -91,6 +91,62 @@ def build_parser() -> argparse.ArgumentParser:
         "--session-id", type=str, default="manual", help="Session identifier recorded in provenance"
     )
 
+    # correct
+    p_correct = sub.add_parser(
+        "correct",
+        parents=[sub_common],
+        help="Amend a memory in place or supersede it with a new ID",
+    )
+    p_correct.add_argument(
+        "target",
+        type=str,
+        help="Exact memory ID, or a query matching exactly one eligible memory",
+    )
+    p_correct.add_argument(
+        "content",
+        nargs="?",
+        default=None,
+        help="Corrected content: first line is the summary, remaining lines the body",
+    )
+    p_correct.add_argument(
+        "--mode",
+        choices=["amend", "supersede"],
+        default="amend",
+        help="amend keeps the ID; supersede creates a new ID (default: amend)",
+    )
+    p_correct.add_argument(
+        "--scope",
+        choices=["project", "global"],
+        default=None,
+        help="Scope holding the target (default: resolve across scopes)",
+    )
+    p_correct.add_argument(
+        "--summary",
+        type=str,
+        default=None,
+        help="Corrected summary (alternative to positional content)",
+    )
+    p_correct.add_argument("--body", type=str, default="", help="Corrected body with --summary")
+    p_correct.add_argument(
+        "--entity", action="append", dest="entities", default=None, help="Replacement entity"
+    )
+    p_correct.add_argument("--reason", type=str, default="", help="Reason recorded in history")
+    p_correct.add_argument(
+        "--actor", type=str, default="user", help="Actor recorded in correction history"
+    )
+    p_correct.add_argument(
+        "--agent", type=str, default="cli", help="Agent identifier recorded in provenance"
+    )
+    p_correct.add_argument(
+        "--session-id", type=str, default="manual", help="Session identifier recorded in provenance"
+    )
+    p_correct.add_argument(
+        "--trust",
+        choices=["user", "verified_agent"],
+        default="user",
+        help="Provenance claim for a supersede replacement (never upgrades the target)",
+    )
+
     # forget
     p_forget = sub.add_parser("forget", parents=[sub_common], help="Delete a memory by ID")
     p_forget.add_argument("id", nargs="?", default=None, help="Memory ID")
@@ -583,6 +639,24 @@ def _main_impl(argv: list[str] | None = None) -> int:
             )
         )
         return 0
+
+    if args.command == "correct":
+        res = eng.correct(
+            target=args.target,
+            content=args.content,
+            mode=args.mode,
+            scope=args.scope,
+            summary=args.summary,
+            body=args.body,
+            entities=args.entities,
+            reason=args.reason,
+            actor=args.actor,
+            session_id=args.session_id,
+            agent=args.agent,
+            trust=args.trust,
+        )
+        print(json.dumps(res, indent=2, default=str))
+        return 0 if res.get("ok") else 1
 
     if args.command == "forget":
         target_id = args.id or args.flag_id

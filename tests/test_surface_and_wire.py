@@ -36,6 +36,7 @@ MCP_TOOLS = {
     "memory_search",
     "memory_recall",
     "memory_add",
+    "memory_correct",
     "memory_forget",
     "memory_dispute",
     "memory_promote",

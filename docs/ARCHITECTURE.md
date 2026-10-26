@@ -16,13 +16,14 @@ Agent Memory exposes two programmatic surfaces over the same `MemoryEngine`: a C
 
 ### CLI (`memory`)
 
-The `memory` console script (`agent_memory.cli:main`) has exactly 24 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
+The `memory` console script (`agent_memory.cli:main`) has exactly 25 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
 | Subcommand | Purpose | Key flags |
 |---|---|---|
 | `search <query>` | Hybrid retrieval across project and global scopes | `--type`, `--scope`, `--limit` |
 | `recall <entity>` | Active memories for an entity + 1-hop related entities | `--limit` |
 | `add <content>` | Explicitly store a memory | `--type`, `--scope`, `--confidence`, `--entity`, `--agent`, `--session-id` |
+| `correct <target> [content]` | Amend in place or supersede with a new ID | `--mode`, `--scope`, `--summary`, `--body`, `--entity`, `--reason`, `--actor`, `--agent`, `--session-id`, `--trust` |
 | `forget <id>` | Delete a memory from Markdown and the index | — |
 | `dispute <id> <reason>` | Challenge a memory and move it to staging | — |
 | `consolidate` | L1 extraction / atom ingestion | `--session-id`, `--agent`, `--scope`, `--atoms-json`, `--telemetry-json`, `--open-loops-json`, `--open-loop`, `--schema-only` |
@@ -53,11 +54,12 @@ The provenance flags `--agent` and `--session-id` (on `add` and `consolidate`) a
 
 Two console scripts — `agent-memory` and `agent-memory-mcp` — both resolve to `agent_memory.mcp_server:main` and start the same stdio server. Either name may be used in an agent's MCP config; `memory adapter-config` emits `agent-memory-mcp`.
 
-The server exposes 8 tools: `memory_search`, `memory_recall`, `memory_add`, `memory_forget`, `memory_dispute`, `memory_promote`, `memory_consolidate`, `memory_review`.
+The server exposes 9 tools: `memory_search`, `memory_recall`, `memory_add`, `memory_correct`, `memory_forget`, `memory_dispute`, `memory_promote`, `memory_consolidate`, `memory_review`.
 
 Parameters that carry provenance and payloads:
 
 - `memory_add(content, type?, scope?, confidence?, entities?, session_id?, agent?)` — `session_id` and `agent` (both default `mcp`) are the MCP counterparts of `memory add --session-id` / `--agent`; they land in the record's `source` block.
+- `memory_correct(target, content?, mode?, scope?, summary?, body?, entities?, reason?, actor?, session_id?, agent?, trust?)` — `target` is an exact ID or a query matching exactly one active record. `mode` is `amend` or `supersede`. Ambiguous targets, cross-scope ID collisions without `scope`, and an unavailable explicit project scope return an error object without mutation; review-required changes return `pending: true` and are resolved with `memory_review`.
 - `memory_consolidate(session_id?, atoms?, atoms_json?, telemetry?, open_loops?, agent?, scope?)` — `agent` (default `mcp`) is recorded in each ingested atom's provenance. `atoms` accepts a full Tier-1 payload object (`atoms` / `open_loops` / `telemetry` keys); `atoms_json` takes the same payload as a JSON string. MCP clients that JSON-encode complex arguments are pre-parsed by the SDK before validation, so `atoms_json` may arrive already decoded — the JSON string and the decoded object are both accepted.
 
 ### Hook events
@@ -123,6 +125,8 @@ Supporting records: `CandidateAtom` (schema-validated L1 extraction atom), `Tele
 ### Canonical revisions and amendments
 
 `corrections.py` owns the guarded transitions. A clean, provisional, non-core record is amended in place: the ID and `created_at` are preserved, the prior content becomes one `revisions` entry, and the version increments exactly once. `verified` or core-backed targets, already-reviewed payloads, and scanner-positive proposed content instead receive a `pending_amendment`; the review queue lists, approves or rejects it. Approval re-checks the proposal's base version and content fingerprint, snapshots the old revision, activates at the approval timestamp, and rewrites only the durably owned `core.md` bullet. Duplicate, stale-base and archived-target approvals fail without changing accepted content. Supersession creates a new ID and closes the predecessor's interval only on activation, so a gated replacement never retires a usable predecessor.
+
+`correction_surface.py` is the shared public boundary used by `memory correct` and `memory_correct`. An exact ID wins over query matching; the same ID in both scopes is ambiguous unless `--scope` names one; a query must match exactly one eligible record and is never resolved from a ranked result list. Only active content is matched, so pending proposals and historical revisions cannot be targeted. An explicit project scope that is not configured is an error rather than a global fallback. The target's entities are preserved when the caller omits them, and creating a supersede replacement never upgrades provenance trust.
 
 Revisions cover changes performed through the system. An arbitrary external edit to a Markdown file cannot reconstruct history that was never recorded; the next `sync` sees only the new content. Multi-file transitions use a cooperative per-scope lock under `working/` and explicit recoverable failure results rather than a filesystem-wide transaction.
 

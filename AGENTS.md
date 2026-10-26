@@ -43,7 +43,7 @@ Run all checks before committing:
 ```
 
 ## 4. CLI (`memory`) & MCP Server (`agent-memory`) Surface
-- `memory add`, `memory search`, `memory recall`, `memory forget`, `memory dispute`
+- `memory add`, `memory correct`, `memory search`, `memory recall`, `memory forget`, `memory dispute`
 - `memory consolidate`, `memory telemetry`, `memory review`, `memory session-start`
 - `memory sync`, `memory explain`, `memory drill-down`, `memory gc`, `memory import-docs`, `memory import-transcripts`, `memory eval`
 - `memory hook`, `memory adapter-config`, `memory evolve-skill`

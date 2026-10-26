@@ -9,6 +9,7 @@
 | `memory adapter-config` | usage: memory adapter-config [-h] |
 | `memory add` | usage: memory add [-h] [--type {semantic,episodic,procedural}] |
 | `memory consolidate` | usage: memory consolidate [-h] [--session-id SESSION_ID] [--agent AGENT] |
+| `memory correct` | usage: memory correct [-h] [--mode {amend,supersede}] |
 | `memory dispute` | usage: memory dispute [-h] [--id FLAG_ID] [--reason FLAG_REASON] [id] [reason] |
 | `memory drill-down` | usage: memory drill-down [-h] [--id FLAG_ID] [--context-turns CONTEXT_TURNS] |
 | `memory eval` | usage: memory eval [-h] [--fixtures FIXTURES] |
@@ -37,9 +38,10 @@
 | --- | --- |
 | `memory_add` | Explicitly store a memory record (user-stated indexes as verified; agent-inferred indexes as provisional or stages skills). ``trust`` (user or verified_agent) is a provenance claim, not authentication, and never bypasses poisoning scanning: scanner-positive payloads are returned with status ``staged``. |
 | `memory_consolidate` | Dual-mode L1 session consolidation. Call with no atoms to receive the extraction schema/prompt, or pass extracted atoms + telemetry to ingest them. |
+| `memory_correct` | Correct an existing memory by exact ID or uniquely resolving query. ``amend`` keeps the ID and appends canonical history; ``supersede`` creates a new ID and retires the predecessor only when the replacement is accepted. Ambiguous queries, cross-scope ID collisions and missing explicit project scopes fail without mutation. Verified/core/suspicious changes become pending proposals for ``memory_review``. ``trust`` never upgrades the target's provenance. |
 | `memory_dispute` | Challenge an inaccurate or harmful memory -> demotes it immediately to staging for human review. |
 | `memory_forget` | Delete a memory record by ID from both the markdown store and SQLite index. |
 | `memory_promote` | Move or copy a memory record between project and global scopes. |
 | `memory_recall` | Retrieve all active memories and 1-hop related entities for an entity (e.g. path:src/auth.py, topic:auth), or drill down into L0 transcript turns when drill_down_id is provided. |
-| `memory_review` | List, approve, or reject pending candidate memories in staging/. |
+| `memory_review` | List, approve, or reject pending candidate memories in staging/ or pending same-ID amendment proposals. |
 | `memory_search` | Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). |

@@ -107,6 +107,40 @@ def memory_add(
 
 
 @mcp.tool()
+def memory_correct(
+    target: str,
+    content: str | None = None,
+    mode: Literal["amend", "supersede"] = "amend",
+    scope: Literal["project", "global"] | None = None,
+    summary: str | None = None,
+    body: str | None = None,
+    entities: list[str] | None = None,
+    reason: str = "",
+    actor: str = "user",
+    session_id: str = "mcp",
+    agent: str = "mcp",
+    trust: Literal["user", "verified_agent"] = "user",
+) -> str:
+    """Correct an existing memory by exact ID or uniquely resolving query. ``amend`` keeps the ID and appends canonical history; ``supersede`` creates a new ID and retires the predecessor only when the replacement is accepted. Ambiguous queries, cross-scope ID collisions and missing explicit project scopes fail without mutation. Verified/core/suspicious changes become pending proposals for ``memory_review``. ``trust`` never upgrades the target's provenance."""
+    eng = _engine()
+    result = eng.correct(
+        target=target,
+        content=content,
+        mode=mode,
+        scope=scope,
+        summary=summary,
+        body=body or "",
+        entities=entities,
+        reason=reason,
+        actor=actor,
+        session_id=session_id,
+        agent=agent,
+        trust=trust,
+    )
+    return json.dumps(result, indent=2, default=str)
+
+
+@mcp.tool()
 def memory_forget(id: str) -> str:
     """Delete a memory record by ID from both the markdown store and SQLite index."""
     eng = _engine()
@@ -185,7 +219,7 @@ def memory_review(
     id: str | None = None,
     promote_to_core: bool = False,
 ) -> str:
-    """List, approve, or reject pending candidate memories in staging/."""
+    """List, approve, or reject pending candidate memories in staging/ or pending same-ID amendment proposals."""
     eng = _engine()
     result = eng.review(action=action, memory_id=id, promote_to_core=promote_to_core)
     return json.dumps(result, indent=2, default=str)

@@ -23,6 +23,7 @@ from agent_memory.consolidate import (
     review_staging,
     run_gc,
 )
+from agent_memory.correction_surface import correct_memory
 from agent_memory.embeddings import get_embedding_provider
 from agent_memory.logging import record_analytics_event, trace_context
 from agent_memory.models import (
@@ -489,6 +490,49 @@ class MemoryEngine:
         record_analytics_event("memory.add", {"type": type, "scope": store.scope})
         saved = store.upsert_record(rec)
         return saved if isinstance(saved, MemoryRecord) else rec
+
+    def correct(
+        self,
+        target: str,
+        content: str | None = None,
+        *,
+        mode: Literal["amend", "supersede"] = "amend",
+        scope: MemoryScope | None = None,
+        summary: str | None = None,
+        body: str = "",
+        entities: list[str] | None = None,
+        reason: str = "",
+        actor: str = "user",
+        session_id: str = "manual",
+        agent: str = "cli",
+        trust: TrustLevel = "user",
+    ) -> dict[str, Any]:
+        """Correct an existing memory through the shared correction surface.
+
+        ``target`` is either an exact memory ID or a query that matches exactly
+        one eligible record; ambiguous queries and cross-scope ID collisions
+        fail without mutation. ``amend`` keeps the ID and appends a canonical
+        revision; ``supersede`` creates a new ID and retires the predecessor
+        only when the replacement is accepted. ``content`` uses the same
+        first-line-summary convention as :meth:`add`; alternatively pass
+        ``summary``/``body``. When ``entities`` is omitted the target's
+        entities are preserved. Provenance trust is never upgraded.
+        """
+        return correct_memory(
+            self,
+            target,
+            mode=mode,
+            scope=scope,
+            content=content,
+            summary=summary,
+            body=body,
+            entities=entities,
+            reason=reason,
+            actor=actor,
+            session_id=session_id,
+            agent=agent,
+            trust=trust,
+        )
 
     def forget(self, memory_id: str) -> bool:
         for store in self.active_stores():
