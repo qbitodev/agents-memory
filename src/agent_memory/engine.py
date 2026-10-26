@@ -44,7 +44,12 @@ from agent_memory.retrieval import (
     format_results_within_budget,
     hybrid_search,
 )
-from agent_memory.security import apply_quarantine, has_current_scan, scan_record
+from agent_memory.security import (
+    apply_quarantine,
+    has_current_payload_approval,
+    has_current_scan,
+    scan_record,
+)
 from agent_memory.skills import auto_evolve_skills_from_turns, create_skill, evolve_skill
 from agent_memory.store import ScopeStore, tokenize_entities_and_terms
 
@@ -89,8 +94,8 @@ class MemoryEngine:
             return self.global_store
         return self.project_store
 
-    def sync(self, rebuild: bool = False) -> dict[str, dict[str, int]]:
-        out: dict[str, dict[str, int]] = {}
+    def sync(self, rebuild: bool = False) -> dict[str, dict[str, Any]]:
+        out: dict[str, dict[str, Any]] = {}
         if self.project_store is not None:
             out["project"] = self.project_store.sync(rebuild=rebuild)
         out["global"] = self.global_store.sync(rebuild=rebuild)
@@ -521,7 +526,10 @@ class MemoryEngine:
         # An already-reviewed (or already-quarantined) payload keeps its
         # payload-bound review state across a scope transfer. Fresh content
         # is scanned before it can become active in the target scope.
-        findings = [] if has_current_scan(record) else scan_record(promoted)
+        approved = has_current_payload_approval(record) or (
+            record.status != "staged" and has_current_scan(record)
+        )
+        findings = [] if approved else scan_record(promoted)
         if findings:
             # Never move suspicious content into the target as active memory,
             # and never remove the source record: the reviewable copy is

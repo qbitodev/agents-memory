@@ -47,19 +47,21 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
       - `type == "semantic"` -> `memories/semantic/{record.id}.md`
   - `upsert_record(self, record: MemoryRecord, embedding: list[float] | None = None) -> MemoryRecord`:
     - Redacts secrets in `record.summary` and `record.body` via `redact_secrets`.
+    - Enforces payload-bound review: a meaningful edit to a previously approved payload restages it; telemetry/version/provenance/location changes do not invalidate the approval.
     - Writes Markdown atomically (`tempfile` + `os.replace`) to `self.scope_dir / rel_path` (if `record.rel_path` changed, removes the old file).
-    - Updates `memories`, `memories_fts`, `file_index`, `entity_graph` (co-occurring entities on the record), and `vector_embeddings`.
+    - Updates `memories`, `memories_fts`, `file_index`, `entity_graph` (co-occurring entities from eligible records only), and `vector_embeddings`.
   - `get_record(self, memory_id: str) -> MemoryRecord | None`
   - `list_records(self, status: str | None = None, type: str | None = None, include_archived: bool = False) -> list[MemoryRecord]`
-  - `delete_record(self, memory_id: str) -> bool`: deletes markdown file and all DB rows.
+  - `delete_record(self, memory_id: str) -> bool`: deletes markdown file and all DB rows; retracts durably owned `core.md` bullets.
   - `archive_record(self, memory_id: str, superseded_by: str | None = None) -> MemoryRecord | None`: moves markdown file to `memories/archive/{id}.md`, sets `status="archived"` (and `superseded_by` if given), updates DB.
-  - `sync(self, rebuild: bool = False) -> dict[str, int]`:
+  - `sync(self, rebuild: bool = False) -> dict[str, Any]`:
     - Scans `memories/{semantic,episodic,skills,staging,archive}` for `.md` files (excluding `core.md`).
     - Compares `(rel_path, mtime_ns, sha256)` against `file_index`.
-    - Re-indexes added/modified files, removes DB entries for deleted files, returns `{"added": ..., "updated": ..., "removed": ...}`.
+    - Re-indexes added/modified files, removes DB entries for deleted files, returns `{"added": ..., "updated": ..., "removed": ...}` (plus `"errors"` when a sidecar bundle could not be reconciled safely).
+    - Also reconciles every indexed skill's exact sibling `check.sh` (identity/presence/hash) so sidecar-only add/modify/remove is detected even when `SKILL.md` is unchanged, and retracts ineligible generated `core.md` bullets.
   - `search_fts(self, query: str, type_filter: str | None = None, limit: int = 30) -> list[tuple[MemoryRecord, float]]`:
     - Runs FTS5 BM25 query (sanitizing FTS5 special characters safely) with `status NOT IN ('archived', 'staged') AND superseded_by IS NULL`.
-  - `get_related_entities(self, entities: list[str], limit: int = 10) -> list[str]`: 1-hop expansion from `entity_graph`.
+  - `get_related_entities(self, entities: list[str], limit: int = 10) -> list[str]`: 1-hop expansion from `entity_graph`; only content from eligible (non-staged, non-archived, non-superseded) records contributes.
   - `recall_by_entity(self, entity: str, limit: int = 20) -> list[MemoryRecord]`
   - `upsert_embedding(self, memory_id: str, vector: list[float]) -> None`
   - `search_vectors(self, query_vector: list[float], type_filter: str | None = None, limit: int = 30) -> list[tuple[MemoryRecord, float]]`
@@ -143,7 +145,9 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `dispute_memory(store: ScopeStore, memory_id: str, reason: str, session_id: str = "manual") -> MemoryRecord | None`:
   - Logs `harmful` recall event, changes `status` to `"staged"`, moves file to `memories/staging/`, records dispute reason.
 - `review_staging(store: ScopeStore, action: Literal["list", "approve", "reject"] = "list", memory_id: str | None = None, promote_to_core: bool = False) -> dict[str, Any]`:
-  - Lists staged items (`status="staged"`, including each item's `trust` and `security_findings`), approves (`status="verified"`, moves from `staging/` to active folder, optionally appends concise bullet to `core.md` respecting <=20 lines), or rejects (`store.delete_record(memory_id)`). Approval keeps the recorded trust and findings metadata for auditability.
+  - Lists staged items (`status="staged"`, including each item's `trust`, `security_findings`, `review_required`, script identity/presence hashes, and any current payload-bound approval).
+  - Approves only the payload shown at approval time: it re-scans the current content and sibling script, records a content-free payload fingerprint (record fields + script hashes + scanner version + findings), preserves origin trust/findings, moves the bundle to its active location, and optionally appends a bullet to `core.md` respecting <=20 lines. A failed Markdown/core/script write returns `ok: False` instead of claiming success.
+  - Rejects by deleting the staged record and its owned script. A target owned by another record is refused (`ownership_collision`) without overwriting the good predecessor.
 - `run_gc(store: ScopeStore, archive_days: int = 90) -> dict[str, int]`:
   - Archives unrecalled episodic/provisional memories older than `archive_days`, merges near-duplicates, rotates transcripts older than `archive_days`.
 - `import_docs(store: ScopeStore, repo_root: Path) -> list[MemoryRecord]`:

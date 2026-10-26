@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .eligibility import is_eligible
 from .models import (
     MemoryRecord,
     MemorySource,
@@ -123,8 +124,9 @@ def find_session_summary(store: Any, session_id: str) -> MemoryRecord | None:
             continue
         # Quarantine records are staged for review and must never be reused as
         # the active session summary (their summary also contains the session
-        # id, so a loose substring match would overwrite them).
-        if record.is_quarantined or record.status == "staged":
+        # id, so a loose substring match would overwrite them). Approved
+        # records with historical findings remain eligible.
+        if not is_eligible(record):
             continue
         if not (record.summary or "").lower().startswith("open loops"):
             continue

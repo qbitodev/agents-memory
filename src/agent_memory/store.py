@@ -27,6 +27,8 @@ from pathlib import Path
 from typing import Any
 
 from .config import ensure_scope_layout
+from .core_ownership import reconcile_core_ownership
+from .eligibility import is_eligible
 from .models import (
     MemoryRecord,
     MemoryScope,
@@ -35,13 +37,16 @@ from .models import (
 )
 from .redaction import redact_secrets, redact_structure
 from .security import (
-    SCANNER_NAME,
-    SCANNER_VERSION,
     apply_quarantine,
+    bind_payload_approval,
+    enforce_payload_approval,
     has_current_scan,
+    invalidate_payload_approval,
     merge_findings,
+    payload_approval_matches,
     scan_record,
 )
+from .skill_sidecars import carry_script_on_relocation, reconcile_skill_artifacts
 
 __all__ = ["ScopeStore", "tokenize_entities_and_terms"]
 
@@ -861,11 +866,18 @@ class ScopeStore:
         if record.security_scan is not None:
             record.security_scan = redact_structure(record.security_scan)  # type: ignore[assignment]
 
+        # 1b. Payload-bound review. An approval covers the exact payload the
+        #     reviewer accepted; a meaningful edit restages it. Telemetry,
+        #     scope relocation and rebuilds do not participate in the
+        #     fingerprint, so unchanged approvals survive them.
+        enforce_payload_approval(record)
+
         # 2. Resolve canonical path (always — callers may set
         #    ``record.rel_path`` for round-tripping, but the canonical path
         #    is dictated by status/type).
         new_rel = self.target_rel_path(record)
         previous_rel = self._existing_rel_path(record.id)
+        prior_graph = self._entity_graph_state(record.id)
         record.rel_path = new_rel
 
         # 3. Write the new markdown file atomically.
@@ -898,7 +910,7 @@ class ScopeStore:
             with self.conn:
                 self.conn.execute("DELETE FROM file_index WHERE rel_path = ?", (previous_rel,))
         self._replace_file_index_row(record, target_abs)
-        self._update_entity_graph(record.entities)
+        self._update_entity_graph(record, prior_graph)
 
         # 6. Embedding. ``embedding`` may be ``None`` when the caller (e.g.
         #    ``dispute_memory``, ``archive_record``, or the sync path)
@@ -975,20 +987,22 @@ class ScopeStore:
             self.conn.execute("DELETE FROM vector_embeddings WHERE memory_id = ?", (memory_id,))
             self.conn.execute("DELETE FROM recall_events WHERE memory_id = ?", (memory_id,))
             # Decrement entity_graph weights for the co-occurring pairs to
-            # keep the graph from drifting upward across deletes.
-            entities = list(dict.fromkeys(record.entities))
-            for i in range(len(entities)):
-                for j in range(i + 1, len(entities)):
-                    a, b = _canonical_entity_pair(entities[i], entities[j])
-                    self.conn.execute(
-                        "UPDATE entity_graph SET weight = MAX(0, weight - 1) "
-                        "WHERE entity_a = ? AND entity_b = ?",
-                        (a, b),
-                    )
-                    self.conn.execute(
-                        "DELETE FROM entity_graph WHERE weight = 0 AND entity_a = ? AND entity_b = ?",
-                        (a, b),
-                    )
+            # keep the graph from drifting upward across deletes. Staged or
+            # superseded records never contributed, so leave the graph alone.
+            if is_eligible(record):
+                entities = list(dict.fromkeys(record.entities))
+                for i in range(len(entities)):
+                    for j in range(i + 1, len(entities)):
+                        a, b = _canonical_entity_pair(entities[i], entities[j])
+                        self.conn.execute(
+                            "UPDATE entity_graph SET weight = MAX(0, weight - 1) "
+                            "WHERE entity_a = ? AND entity_b = ?",
+                            (a, b),
+                        )
+                        self.conn.execute(
+                            "DELETE FROM entity_graph WHERE weight = 0 AND entity_a = ? AND entity_b = ?",
+                            (a, b),
+                        )
         # File removal last so partial DB deletes do not orphan files.
         other_owner = self.conn.execute(
             "SELECT id FROM memories WHERE rel_path = ? AND id != ?",
@@ -1000,6 +1014,8 @@ class ScopeStore:
             with contextlib.suppress(OSError):
                 if abs_path.exists():
                     abs_path.unlink()
+        with contextlib.suppress(Exception):
+            reconcile_core_ownership(self)
         return True
 
     def archive_record(
@@ -1024,7 +1040,7 @@ class ScopeStore:
 
     # ----------------------------------------------------------------- sync
 
-    def sync(self, rebuild: bool = False) -> dict[str, int]:
+    def sync(self, rebuild: bool = False) -> dict[str, Any]:
         """Reconcile ``memories/`` with ``memory.db``.
 
         - On a ``rebuild=True`` call, the entire ``memories``, ``memories_fts``,
@@ -1106,6 +1122,9 @@ class ScopeStore:
             ).fetchone()["n"]
             with self.conn:
                 if current_rel == rel or other_refs == 0:
+                    gone = self.get_record(memory_id)
+                    if gone is not None and is_eligible(gone):
+                        self._adjust_entity_graph(gone.entities, -1)
                     self.conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
                     self.conn.execute("DELETE FROM memories_fts WHERE id = ?", (memory_id,))
                     self.conn.execute(
@@ -1114,7 +1133,18 @@ class ScopeStore:
                     removed += 1
                 self.conn.execute("DELETE FROM file_index WHERE rel_path = ?", (rel,))
 
-        return {"added": added, "updated": updated, "removed": removed}
+        # Sidecar-only changes never alter SKILL.md's mtime/hash, so scan the
+        # exact owning skill's sibling check.sh after the Markdown pass.
+        artifacts = reconcile_skill_artifacts(self)
+        updated += int(artifacts.get("updated", 0))
+        errors = [str(item) for item in artifacts.get("errors", [])]
+        core = reconcile_core_ownership(self)
+        errors.extend(str(item) for item in core.get("errors", []))
+
+        result: dict[str, Any] = {"added": added, "updated": updated, "removed": removed}
+        if errors:
+            result["errors"] = errors
+        return result
 
     # --------------------------------------------------------------- search
 
@@ -1551,9 +1581,24 @@ class ScopeStore:
                 (record.id, rel),
             )
 
-    def _update_entity_graph(self, entities: Iterable[str]) -> None:
+    def _entity_graph_state(self, memory_id: str) -> tuple[bool, list[str]]:
+        """Prior graph contribution: (was eligible, entities) for ``memory_id``."""
+        row = self.conn.execute(
+            "SELECT status, superseded_by, entities FROM memories WHERE id = ?",
+            (memory_id,),
+        ).fetchone()
+        if row is None:
+            return False, []
+        try:
+            entities = [str(entity) for entity in json.loads(row["entities"] or "[]")]
+        except (TypeError, ValueError):
+            entities = []
+        eligible = row["status"] not in ("archived", "staged") and not row["superseded_by"]
+        return eligible, entities
+
+    def _adjust_entity_graph(self, entities: Iterable[str], delta: int) -> None:
         unique = list(dict.fromkeys(entities))
-        if len(unique) < 2:
+        if len(unique) < 2 or delta == 0:
             return
         pairs = {
             _canonical_entity_pair(unique[i], unique[j])
@@ -1563,11 +1608,40 @@ class ScopeStore:
         }
         with self.conn:
             for a, b in pairs:
-                self.conn.execute(
-                    "INSERT INTO entity_graph(entity_a, entity_b, weight) VALUES (?, ?, 1) "
-                    "ON CONFLICT(entity_a, entity_b) DO UPDATE SET weight = weight + 1",
-                    (a, b),
-                )
+                if delta > 0:
+                    self.conn.execute(
+                        "INSERT INTO entity_graph(entity_a, entity_b, weight) VALUES (?, ?, ?) "
+                        "ON CONFLICT(entity_a, entity_b) DO UPDATE SET weight = weight + ?",
+                        (a, b, delta, delta),
+                    )
+                else:
+                    self.conn.execute(
+                        "UPDATE entity_graph SET weight = MAX(0, weight + ?) "
+                        "WHERE entity_a = ? AND entity_b = ?",
+                        (delta, a, b),
+                    )
+                    self.conn.execute(
+                        "DELETE FROM entity_graph WHERE weight = 0 AND entity_a = ? AND entity_b = ?",
+                        (a, b),
+                    )
+
+    def _update_entity_graph(
+        self, record: MemoryRecord, prior_state: tuple[bool, list[str]] | None = None
+    ) -> None:
+        """Keep only eligible records' co-occurrences in the derived graph.
+
+        ``prior_state`` is captured before the SQLite row is replaced. Each
+        update removes the record's previous contribution and adds the new one
+        only when the record is eligible, so repeated upserts no longer inflate
+        weights and a quarantined/archived record cannot steer expansion.
+        """
+        if prior_state is None:
+            prior_state = self._entity_graph_state(record.id)
+        was_eligible, prior_entities = prior_state
+        if was_eligible:
+            self._adjust_entity_graph(prior_entities, -1)
+        if is_eligible(record):
+            self._adjust_entity_graph(record.entities, 1)
 
     def _walk_markdown(self) -> Iterator[tuple[Path, str]]:
         memories_root = self.scope_dir / "memories"
@@ -1660,17 +1734,23 @@ class ScopeStore:
         # payload must be quarantined before it can affect retrieval, so the
         # canonical file is rewritten under staging/ with its findings.
         if self._apply_ingress_security(record):
-            self._quarantine_indexed_file(record, abs_path, rel)
+            if record.status == "staged":
+                self._quarantine_indexed_file(record, abs_path, rel)
+            else:
+                # A legacy approval was bound to its current payload; rewrite
+                # the canonical file so the binding survives rebuilds.
+                self.upsert_record(record)
             return True
         # Re-tokenise if ``record.entities`` is empty so FTS5 has something to
         # search; otherwise trust the persisted frontmatter.
         if not record.entities:
             auto_entities, _ = tokenize_entities_and_terms(f"{record.summary}\n{record.body}")
             record.entities = auto_entities
+        prior_graph = self._entity_graph_state(record.id)
         self._replace_db_row(record)
         self._replace_fts_row(record)
         self._replace_file_index_row(record, abs_path)
-        self._update_entity_graph(record.entities)
+        self._update_entity_graph(record, prior_graph)
         # Ensure every ``memories`` row has a matching ``vector_embeddings``
         # row so search_vectors can include this record in cosine results.
         # The sync path runs without an embedding provider, so we use the
@@ -1684,35 +1764,59 @@ class ScopeStore:
         return True
 
     def _apply_ingress_security(self, record: MemoryRecord) -> bool:
-        """Quarantine a scanner-positive record that arrived through sync.
+        """Apply payload-bound review rules to a record found on disk.
 
-        Returns ``True`` when the record was newly quarantined (the caller must
-        persist it through :meth:`upsert_record`). Records that already carry
-        current scan metadata are left exactly as stored, so an explicitly
-        approved payload is not silently restaged on every rebuild. A scanner
-        version bump re-scans previously flagged payloads, matching the
-        documented "new findings require review" rule.
+        Returns ``True`` when the record must be persisted again (quarantined,
+        a stale approval invalidated, or a legacy approval backfilled).
+
+        - A matching payload-bound approval is left exactly as stored, so
+          ordinary telemetry and rebuilds do not restage reviewed content.
+        - A meaningful edit invalidates the approval, restages the record and
+          records which payload fields changed.
+        - Current findings without an approval are quarantined once; a scanner
+          version bump deliberately re-scans them.
         """
+        approval = (record.security_scan or {}).get("approval")
+        if record.status == "archived":
+            # Archived records are never eligible; editing one on disk must not
+            # resurrect it into staging or active retrieval.
+            return False
+        if isinstance(approval, dict):
+            if payload_approval_matches(record):
+                return False
+            invalidate_payload_approval(record, "payload-changed")
+            record.status = "staged"
+            record.security_findings = [finding.to_dict() for finding in scan_record(record)]
+            return True
         stored = list(record.security_findings or [])
         if has_current_scan(record):
+            if record.status != "staged" and stored:
+                # Approval created by the earlier ingress milestone: bind it
+                # to the current payload once so unchanged content stays
+                # approved through this migration and later rebuilds.
+                bind_payload_approval(record)
+                return True
             return False
         findings = scan_record(record)
         if not findings:
             return False
         apply_quarantine(record, merge_findings(stored, findings))
-        record.security_scan = {
-            "scanner": SCANNER_NAME,
-            "version": SCANNER_VERSION,
-            "scanned_at": utc_now_iso(),
-        }
         return True
 
     def _quarantine_indexed_file(self, record: MemoryRecord, abs_path: Path, rel: str) -> None:
-        """Persist a quarantined record and remove the original active file."""
+        """Persist a quarantined record and remove the original active file.
+
+        For a skill, the exact sibling script moves with the record so no
+        active owned ``check.sh`` is orphaned by a combined payload/script
+        change. A carry failure is recorded on the record instead of silently
+        leaving the script active.
+        """
         self.upsert_record(record)
-        if record.rel_path and record.rel_path != rel and abs_path.is_file():
-            with contextlib.suppress(OSError):
-                abs_path.unlink()
+        if record.rel_path and record.rel_path != rel:
+            carry_script_on_relocation(self, rel, record)
+            if abs_path.is_file():
+                with contextlib.suppress(OSError):
+                    abs_path.unlink()
 
     def _row_to_record(self, row: sqlite3.Row | dict[str, Any] | None) -> MemoryRecord:
         if row is None:

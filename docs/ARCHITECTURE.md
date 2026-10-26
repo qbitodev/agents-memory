@@ -109,7 +109,7 @@ Field semantics:
 | `entities` | `kind:value` tags (`path:…`, `repo:…`, `topic:…`, `error:…`, `symbol:…`, `tool:…`) feeding FTS and the entity graph |
 | `source` | Provenance: which agent, session, turn, and extraction confidence produced the record |
 | `source.trust` | Claimed origin: `user`, `verified_agent`, `transcript`, or `untrusted` (legacy records default to `untrusted`) |
-| `security_findings` / `security_scan` | Scanner results for quarantined records: stable codes with field names, plus `{scanner, version, scanned_at}` metadata |
+| `security_findings` / `security_scan` | Scanner results and scope-relative script identity/presence/content hashes. `security_scan` also holds the payload-bound `approval` fingerprint (record fields + scripts + scanner + findings), `review_required` reason, and `changed_fields`. Only codes/hashes are stored, never matched text or script bytes |
 | `recall_count` / `ignored_count` | Closed-loop telemetry counters (Section 5.5) |
 | `supersedes` / `superseded_by` | Version chain for contradiction handling (Section 5.3) |
 | `trigger` / `success_rate` / `version` | Skill metadata (Section 6) |
@@ -232,9 +232,11 @@ If `atom.contradicts_id` is set, or an opposite preference is detected on an ide
 
 A memory qualifies for promotion when it reaches `recall_count ≥ 3`, when it is `user-stated` and foundational (contains `always`/`never`/`convention`/`prefer`/`standard`), when a procedural skill is captured, or when a new fact contradicts a `verified` memory. Qualifying items land in `memories/staging/`:
 
-- `memory review list` — show pending items.
-- `memory review approve <id> [--core]` — promote to `verified` (file moves out of `staging/`); `--core` also appends a concise bullet to `core.md` (capped at ≤ 20 non-comment lines).
-- `memory review reject <id>` — delete the record and its file.
+- `memory review list` — show pending items, their findings, `review_required` reason, script identity/presence hashes, and any current payload-bound approval.
+- `memory review approve <id> [--core]` — promote to `verified` (file moves out of `staging/`); `--core` also appends a concise owned bullet to `core.md` (capped at ≤ 20 non-comment lines). Approval re-scans the current payload and sibling `check.sh` and records a content-free fingerprint, so a later meaningful edit (including removing the flagged phrase or script) restages the record while telemetry, provenance, rebuilds and scope moves keep the approval. Failed Markdown/script/core persistence is reported as a failure, not success.
+- `memory review reject <id>` — delete the record and its file (and its staged script).
+
+Generated core bullets carry a hidden `<!-- memory:<id> -->` owner marker. When the owner becomes ineligible or is deleted, only that marked line is retracted; manual text is preserved. Legacy unmarked bullets are always left alone because their ownership is ambiguous.
 
 Nothing modifies `core.md` or overwrites a `verified` memory without this human gate.
 
@@ -303,9 +305,11 @@ All storage is strictly local. In agent-driven MCP mode the memory server makes 
 - `memory add` (including procedural add → `create_skill`) and promotion across scopes;
 - consolidation atoms before they merge into an active predecessor, contradiction replacement, and GC near-duplicate merges (a suspicious merge refuses and stages the incoming atom instead of touching the good record);
 - docs/transcript imports and the transcript watcher;
-- markdown dropped into `memories/` and then `sync`/`rebuild` (external files are quarantined and moved out of the active tree); rebuilds do not re-flag findings a human already approved;
+- markdown dropped into `memories/` and then `sync`/`rebuild` (external files are quarantined and moved out of the active tree); rebuilds do not re-flag an unchanged payload a human already approved, but a meaningful edit or a new finding restages it;
 - skill creation/evolution, including auto-approved evolutions (a suspicious preview never rewrites the active skill asset) and recovery from turns;
 - hook working state (suspicious loops are withheld from the live state, clean loops are kept).
+
+**Skill sidecars and shared eligibility.** `skill_sidecars.py` owns the exact sibling `check.sh` of an indexed skill. After the Markdown sync pass (and on rebuild, including a Git remote pull), it compares the persisted script identity/presence/hash in `security_scan.scripts` with disk even when `SKILL.md` is untouched. A suspicious bundle is quarantined together: `SKILL.md` and the redacted script move to `memories/staging/skills/` with findings, leaving no active owned artifact; staged replacement scripts are preserved for review. Escaping symlinks, non-regular scripts and destination collisions are refused and reported. One shared `eligibility.is_eligible` policy (not archived/staged/superseded) governs retrieval, session bundles, open-loop fallback, skill matching, entity-graph contributions and the newly captured/replacement skill paths, so quarantined records cannot steer injection or graph expansion.
 
 The scanner is a false-positive/false-negative-prone heuristic, not a security boundary: novel phrasing, other languages, other encodings, or multi-turn assembly can evade it, and benign docs quoting attack text will be quarantined for review. Only scanner-positive payloads create a new quarantine; clean content keeps its pre-existing confidence/status behavior.
 

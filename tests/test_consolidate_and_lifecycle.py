@@ -9,7 +9,6 @@ from pathlib import Path
 
 from agent_memory.config import MemoryConfig
 from agent_memory.consolidate import (
-    _core_content_lines,
     _stage_l3_candidate,
     append_transcript_turn,
     apply_telemetry,
@@ -20,6 +19,7 @@ from agent_memory.consolidate import (
     review_staging,
     run_gc,
 )
+from agent_memory.core_ownership import core_content_lines as _core_content_lines
 from agent_memory.engine import MemoryEngine
 from agent_memory.models import (
     CandidateAtom,
@@ -237,6 +237,7 @@ def test_create_skill_generates_mem_id_and_title(tmp_path: Path):
         {"tool": "pnpm"},
         agent="omp",
         session_id="sx",
+        verified=True,
     )
     assert record.id.startswith("mem_")
     assert record.summary == "Always use pnpm."

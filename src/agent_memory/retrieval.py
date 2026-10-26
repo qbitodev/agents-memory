@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .config import RetrievalConfig
+from .eligibility import is_eligible
 from .embeddings import EmbeddingProvider, get_embedding_provider
 from .models import MemoryRecord, SearchResult, SessionWorkingState
 
@@ -257,18 +258,13 @@ def understand_query(query: str) -> dict[str, Any]:
 def _eligible(record: MemoryRecord) -> bool:
     """Return True when a record may appear in normal retrieval results.
 
-    Staged L3 promotion clones (``status == "staged"`` and ``level == "L3"``)
-    never participate in normal retrieval: each clones its source memory's
-    summary/body and points ``supersedes`` at it, so admitting it would burn a
-    top-k slot on a duplicate of a record that is still active. Approved L3
-    promotions (``status != "staged"``) stay eligible but are deduplicated
-    against their source by :func:`_dedupe_results`.
+    Delegates to the one shared eligibility policy: archived, staged
+    (quarantine or pending patch) and superseded records never participate.
+    Staged L3 promotion clones are therefore excluded like every other staged
+    record; approved L3 promotions stay eligible but are deduplicated against
+    their source by :func:`_dedupe_results`.
     """
-    if record.status in ("archived", "staged") or record.superseded_by:
-        return False
-    if record.status == "staged" and record.level == "L3":
-        return False
-    return True
+    return is_eligible(record)
 
 
 def _eligible_temporal(
@@ -831,7 +827,7 @@ def build_session_start_bundle(
             break
     if len(open_loops) < 3 and project_store is not None:
         episodic = _safe_call(project_store.list_records, type="episodic", default=[]) or []
-        episodic = [item for item in episodic if isinstance(item, MemoryRecord)]
+        episodic = [item for item in episodic if isinstance(item, MemoryRecord) and _eligible(item)]
         episodic.sort(key=lambda r: r.created_at, reverse=True)
         for record in episodic:
             if len(open_loops) >= 3:

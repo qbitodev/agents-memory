@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from .eligibility import is_eligible
 from .models import (
     ConfidenceType,
     MemoryRecord,
@@ -29,7 +30,8 @@ from .models import (
     utc_now_iso,
 )
 from .redaction import redact_secrets
-from .security import apply_quarantine, scan_record
+from .security import apply_quarantine, scan_record, set_script_snapshot
+from .skill_sidecars import script_descriptor, script_identity_for_rel, write_skill_script
 
 if TYPE_CHECKING:
     from .store import ScopeStore
@@ -291,6 +293,13 @@ def create_skill(
     candidate.status = "staged" if staged else "verified"
     if findings:
         apply_quarantine(candidate, findings)
+    script_snapshot = (
+        [script_descriptor(script_identity_for_rel(rel_path), redact_secrets(str(check_script)))]
+        if check_script
+        else None
+    )
+    if script_snapshot:
+        set_script_snapshot(candidate, script_snapshot)
     record = store.upsert_record(candidate)
     skill_md = Path(store.scope_dir) / rel_path
     _write_atomic(skill_md, _render_skill_md(record, title))
@@ -381,9 +390,9 @@ def match_skills(
         if store is None:
             continue
         for record in store.list_records(type="procedural"):
-            if record.id in seen or record.superseded_by is not None:
-                continue
-            if record.status == "staged" and record.supersedes is not None:
+            if record.id in seen or not is_eligible(record):
+                # Every staged skill (new capture, pending replacement or
+                # quarantine) is review-gated, not just staged replacements.
                 continue
             seen.add(record.id)
             fp = _fingerprint_match(record.trigger or {}, context)
@@ -488,6 +497,18 @@ def _skill_script_texts(store: ScopeStore, record: MemoryRecord) -> dict[str, st
         except OSError:
             continue
     return scripts
+
+
+def _pick_script_text(scripts: dict[str, str], preferred_identity: str) -> str | None:
+    """Choose the sibling script content to preserve, redacted for persistence."""
+    if not scripts:
+        return None
+    text = scripts.get(preferred_identity)
+    if text is None:
+        text = next(iter(scripts.values()))
+    if not text:
+        return None
+    return redact_secrets(text)
 
 
 def _build_evolved_body(
@@ -607,14 +628,22 @@ def evolve_skill(
             extra_provenance=extra_provenance,
         )
         store.archive_record(parent.id, superseded_by=evolved.id)
-        evolved = store.upsert_record(evolved)
         rel_path = _skill_rel_path(base_slug, staged=False)
+        script_text = _pick_script_text(scripts, script_identity_for_rel(rel_path))
+        if script_text is not None:
+            set_script_snapshot(
+                evolved,
+                [script_descriptor(script_identity_for_rel(rel_path), script_text)],
+            )
+        evolved = store.upsert_record(evolved)
         skill_md = scope_dir / rel_path
         _write_atomic(skill_md, _render_skill_md(evolved, parent.summary))
         evolved.rel_path = rel_path
         store._replace_db_row(evolved)
         store._replace_fts_row(evolved)
         store._replace_file_index_row(evolved, skill_md)
+        if script_text is not None:
+            write_skill_script(store, rel_path, script_text)
         return evolved
 
     default_rel = _skill_rel_path(base_slug, staged=True)
@@ -688,6 +717,12 @@ def evolve_skill(
     findings = scan_record(evolved, scripts=scripts)
     if findings:
         apply_quarantine(evolved, findings)
+    script_text = _pick_script_text(scripts, script_identity_for_rel(rel_path))
+    if script_text is not None:
+        set_script_snapshot(
+            evolved,
+            [script_descriptor(script_identity_for_rel(rel_path), script_text)],
+        )
     evolved = store.upsert_record(evolved)
     skill_md = scope_dir / rel_path
     _write_atomic(skill_md, _render_skill_md(evolved, parent.summary))
@@ -695,6 +730,8 @@ def evolve_skill(
     store._replace_db_row(evolved)
     store._replace_fts_row(evolved)
     store._replace_file_index_row(evolved, skill_md)
+    if script_text is not None:
+        write_skill_script(store, rel_path, script_text)
 
     if default_rel != rel_path:
         if prior_default_text is not None:

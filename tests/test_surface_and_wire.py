@@ -273,6 +273,8 @@ def test_hook_events_match_skills_end_to_end(wire: dict) -> None:
     )
     assert staged["staged"]
     skill_id = staged["staged"][0]
+    approved = run_cli(wire, "review", "approve", skill_id)
+    assert approved["ok"] is True
 
     started = run_cli(
         wire, "hook", "session-start", "--payload-json", json.dumps({"session_id": "wire-hook"})

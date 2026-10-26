@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -302,15 +303,248 @@ def apply_quarantine(record: MemoryRecord, findings: Sequence[SecurityFinding]) 
     Only scanner-positive payloads are quarantined. The caller still owns the
     ``upsert_record`` call so a suspicious payload is never written as active
     content before this marker is set.
+
+    Any prior explicit approval is moved to ``security_scan.last_approval``
+    and cleared: quarantining always means the current payload is not approved.
+    Script identity/presence metadata already attached to the record is
+    preserved so the reviewed bundle stays inspectable.
     """
+    scan = dict(record.security_scan or {})
+    approval = scan.pop("approval", None)
+    if isinstance(approval, dict):
+        scan["last_approval"] = approval
+    scan["scanner"] = SCANNER_NAME
+    scan["version"] = SCANNER_VERSION
+    scan["scanned_at"] = utc_now_iso()
+    scan["scripts"] = normalize_script_descriptors(scan.get("scripts"))
+    scan.setdefault("review_required", "new-findings")
     record.status = "staged"
     record.security_findings = [finding.to_dict() for finding in findings]
-    record.security_scan = {
+    record.security_scan = scan
+    return record
+
+
+# ---------------------------------------------------------------------------
+# Payload-bound review approval
+# ---------------------------------------------------------------------------
+
+_APPROVAL_FIELDS: Final[tuple[str, ...]] = (
+    "summary",
+    "body",
+    "entities",
+    "trigger",
+    "findings",
+    "scanner",
+)
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _canonical_json(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
+def normalize_script_descriptors(raw: object) -> list[dict[str, Any]]:
+    """Normalize persisted script identity/presence/content metadata.
+
+    Descriptors never contain script bytes: only the scope-relative identity,
+    presence, and a SHA-256 of the redacted content. Structural errors (for
+    example a symlink escaping the scope) are retained as a stable code.
+    """
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        identity = str(item.get("identity") or "").strip()
+        if not identity:
+            continue
+        sha_value = item.get("sha256")
+        descriptor: dict[str, Any] = {
+            "identity": identity,
+            "present": bool(item.get("present", True)),
+            "sha256": str(sha_value) if isinstance(sha_value, str) and sha_value else None,
+        }
+        error = item.get("error")
+        if isinstance(error, str) and error:
+            descriptor["error"] = error
+        out.append(descriptor)
+    out.sort(key=lambda item: (item["identity"], item["present"], item["sha256"] or ""))
+    return out
+
+
+def _finding_tuples(findings: Sequence[Mapping[str, Any] | SecurityFinding]) -> list[list[str]]:
+    normalized = normalize_findings(findings)
+    return sorted([[item.code, item.severity, item.field] for item in normalized])
+
+
+def _record_field_hashes(record: MemoryRecord) -> dict[str, str]:
+    """Stable hashes of the reviewed payload fields (no telemetry, no paths)."""
+    return {
+        "summary": _sha256_text(_canonical_json(record.summary or "")),
+        "body": _sha256_text(_canonical_json(record.body or "")),
+        "entities": _sha256_text(
+            _canonical_json(sorted({str(entity) for entity in (record.entities or [])}))
+        ),
+        "trigger": _sha256_text(_canonical_json(record.trigger)),
+        "findings": _sha256_text(_canonical_json(_finding_tuples(record.security_findings))),
+        "scanner": _sha256_text(_canonical_json([SCANNER_NAME, SCANNER_VERSION])),
+    }
+
+
+def record_payload_fingerprint(record: MemoryRecord) -> str:
+    """Fingerprint of the record payload a reviewer approved.
+
+    Excludes timestamps, versions, counters, provenance and filesystem
+    location, so ordinary telemetry updates, rebuilds and scope relocation do
+    not invalidate an approval.
+    """
+    return _sha256_text(_canonical_json(_record_field_hashes(record)))
+
+
+def bundle_payload_fingerprint(record: MemoryRecord, scripts: object = None) -> str:
+    """Fingerprint of the record payload plus its reviewed script bundle."""
+    descriptors = normalize_script_descriptors(
+        scripts if scripts is not None else (record.security_scan or {}).get("scripts")
+    )
+    return _sha256_text(
+        _canonical_json(
+            {
+                "record": record_payload_fingerprint(record),
+                "scripts": descriptors,
+            }
+        )
+    )
+
+
+def bind_payload_approval(record: MemoryRecord, scripts: object = None) -> None:
+    """Record an explicit approval bound to the current payload and scripts.
+
+    This is the existing review convention, not proof that a human identity was
+    authenticated: the local filesystem owner can always edit these fields.
+    """
+    scan = dict(record.security_scan or {})
+    descriptors = normalize_script_descriptors(
+        scripts if scripts is not None else scan.get("scripts")
+    )
+    field_hashes = _record_field_hashes(record)
+    scan["scanner"] = SCANNER_NAME
+    scan["version"] = SCANNER_VERSION
+    scan["scanned_at"] = utc_now_iso()
+    scan["scripts"] = descriptors
+    scan["approval"] = {
+        "payload_fingerprint": _sha256_text(
+            _canonical_json(
+                {
+                    "record": _sha256_text(_canonical_json(field_hashes)),
+                    "scripts": descriptors,
+                }
+            )
+        ),
+        "record_fingerprint": _sha256_text(_canonical_json(field_hashes)),
+        "field_hashes": field_hashes,
         "scanner": SCANNER_NAME,
         "version": SCANNER_VERSION,
-        "scanned_at": utc_now_iso(),
+        "approved_at": utc_now_iso(),
+        "review": "explicit",
     }
-    return record
+    scan.pop("review_required", None)
+    scan.pop("changed_fields", None)
+    record.security_scan = scan
+
+
+def payload_approval_matches(record: MemoryRecord, scripts: object = None) -> bool:
+    """True when the record's approval still covers its current payload."""
+    approval = (record.security_scan or {}).get("approval")
+    if not isinstance(approval, Mapping):
+        return False
+    if approval.get("scanner") != SCANNER_NAME or approval.get("version") != SCANNER_VERSION:
+        return False
+    current_record = record_payload_fingerprint(record)
+    if approval.get("record_fingerprint") != current_record:
+        return False
+    expected = approval.get("payload_fingerprint")
+    current_bundle = bundle_payload_fingerprint(record, scripts)
+    return isinstance(expected, str) and expected == current_bundle
+
+
+def has_current_payload_approval(record: MemoryRecord, scripts: object = None) -> bool:
+    """Public alias used by ingress paths to preserve unchanged approvals."""
+    return payload_approval_matches(record, scripts)
+
+
+def invalidate_payload_approval(
+    record: MemoryRecord,
+    reason: str = "payload-changed",
+    *,
+    changed_fields: Sequence[str] | None = None,
+) -> list[str]:
+    """Clear a stale approval and record why renewed review is required.
+
+    The previous approval is retained under ``last_approval`` for inspection;
+    only content-free hashes and finding codes are stored.
+    """
+    scan = dict(record.security_scan or {})
+    approval = scan.pop("approval", None)
+    changed: list[str] = []
+    if isinstance(approval, Mapping):
+        scan["last_approval"] = dict(approval)
+        previous_hashes = approval.get("field_hashes")
+        if isinstance(previous_hashes, Mapping):
+            current = _record_field_hashes(record)
+            for field in _APPROVAL_FIELDS:
+                if previous_hashes.get(field) != current[field]:
+                    changed.append(field)
+    for field in changed_fields or ():
+        if field not in changed:
+            changed.append(field)
+    scan["scanner"] = SCANNER_NAME
+    scan["version"] = SCANNER_VERSION
+    scan["review_required"] = reason
+    if changed:
+        scan["changed_fields"] = changed
+    record.security_scan = scan
+    return changed
+
+
+def set_script_snapshot(record: MemoryRecord, scripts: object) -> None:
+    """Attach script identity/presence/content hashes without approving them."""
+    scan = dict(record.security_scan or {})
+    scan["scanner"] = SCANNER_NAME
+    scan["version"] = SCANNER_VERSION
+    scan["scanned_at"] = utc_now_iso()
+    scan["scripts"] = normalize_script_descriptors(scripts)
+    record.security_scan = scan
+
+
+def enforce_payload_approval(record: MemoryRecord) -> bool:
+    """Apply payload-bound review rules before a record is persisted.
+
+    Returns ``True`` when the record was restaged because its previously
+    approved payload meaningfully changed. Legacy verified records that carry
+    current findings but no payload approval are backfilled so unchanged
+    approvals survive this transition.
+    """
+    approval = (record.security_scan or {}).get("approval")
+    if isinstance(approval, Mapping):
+        if record.status == "staged":
+            invalidate_payload_approval(record, "review-required")
+            return False
+        if payload_approval_matches(record):
+            return False
+        invalidate_payload_approval(record, "payload-changed")
+        record.status = "staged"
+        record.security_findings = [finding.to_dict() for finding in scan_record(record)]
+        return True
+    if record.security_findings and record.status != "staged" and has_current_scan(record):
+        # Pre-existing explicit approval from the earlier ingress milestone:
+        # bind it to the current payload once, without restaging unchanged
+        # records (otherwise every rebuild would demand a new review).
+        bind_payload_approval(record)
+    return False
 
 
 def quarantine_saved_record(

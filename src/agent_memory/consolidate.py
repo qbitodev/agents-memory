@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agent_memory.config import ExtractorConfig, RetrievalConfig
+from agent_memory.core_ownership import append_core_bullet, summary_in_core_md
 from agent_memory.models import (
     CandidateAtom,
     MemoryRecord,
@@ -28,7 +29,20 @@ from agent_memory.models import (
     utc_now_iso,
 )
 from agent_memory.open_loops import save_open_loops
-from agent_memory.security import apply_quarantine, scan_record
+from agent_memory.security import (
+    apply_quarantine,
+    bind_payload_approval,
+    normalize_script_descriptors,
+    payload_approval_matches,
+    scan_record,
+)
+from agent_memory.skill_sidecars import (
+    apply_approved_scripts,
+    descriptors_for_target,
+    inspect_skill_scripts,
+    remove_skill_script,
+    target_collision,
+)
 
 MergeThresholds = tuple[float, float]
 
@@ -830,7 +844,7 @@ def _stage_l3_candidate(
                 return cand
     except Exception:
         pass
-    if _summary_in_core_md(store, record.summary):
+    if summary_in_core_md(store, record.summary):
         return None
     promoted = MemoryRecord(
         id=generate_memory_id(prefix="core"),
@@ -1086,7 +1100,7 @@ def ingest_extracted_atoms(
         else:
             created.append(record.id)
         if action == "verified_core":
-            _append_core_bullet(store, record)
+            append_core_bullet(store, record)
 
     state, quarantined_loops = save_open_loops(
         store, session_id, open_loops or [], agent=agent, trust=trust
@@ -1136,9 +1150,6 @@ def _is_foundational(record: MemoryRecord) -> bool:
     return any(term in text for term in ("always", "never", "convention", "prefer", "standard"))
 
 
-_CORE_BULLET_MAX_LINES = 20
-
-
 def compute_record_heat(record: MemoryRecord, now: datetime | None = None) -> float:
     """Compute Tencent MemoryOS-style page heat for L3 <-> L2 replacement."""
     ref_now = now if now is not None else datetime.now(UTC)
@@ -1156,112 +1167,6 @@ def compute_record_heat(record: MemoryRecord, now: datetime | None = None) -> fl
     )
 
 
-def _match_bullet_record(line: str, active_records: list[MemoryRecord]) -> MemoryRecord | None:
-    phrase = line.strip().lstrip("-").strip().lower()
-    if not phrase:
-        return None
-    best: MemoryRecord | None = None
-    for rec in active_records:
-        rec_sum = rec.summary.strip().lstrip("-").strip().lower()
-        if rec_sum and (rec_sum == phrase or phrase in rec_sum or rec_sum in phrase):
-            if best is None or (rec.level == "L3" and best.level != "L3"):
-                best = rec
-    return best
-
-
-def _append_core_bullet(
-    store: Any, record: MemoryRecord, force_swap: bool = False
-) -> dict[str, Any]:
-    """Append or heat-swap a concise bullet in core.md within the 20-line budget."""
-    empty_res: dict[str, Any] = {
-        "promoted": False,
-        "evicted_bullet": None,
-        "demoted_record_id": None,
-    }
-    try:
-        current = store.read_core_md()
-    except Exception:
-        return empty_res
-    non_comment = _core_content_lines(current)
-    bullet = f"- {record.summary.strip().strip('-').strip()}".strip()
-    if any(line.strip() == bullet for line in non_comment):
-        return {"promoted": True, "evicted_bullet": None, "demoted_record_id": None}
-    if len(non_comment) < _CORE_BULLET_MAX_LINES:
-        new_content = current.rstrip("\n") + f"\n{bullet}\n"
-        try:
-            store.write_core_md(new_content)
-        except Exception:
-            return empty_res
-        return {"promoted": True, "evicted_bullet": None, "demoted_record_id": None}
-
-    try:
-        records = store.list_records(include_archived=False)
-    except TypeError:
-        records = store.list_records()
-    except Exception:
-        records = []
-    active = [
-        r
-        for r in (records or [])
-        if isinstance(r, MemoryRecord)
-        and r.status not in ("archived", "staged")
-        and not r.superseded_by
-        and r.id != record.id
-    ]
-    coldest_line = non_comment[0]
-    coldest_rec: MemoryRecord | None = None
-    coldest_heat = float("inf")
-    for line in non_comment:
-        matched = _match_bullet_record(line, active)
-        line_heat = compute_record_heat(matched) if matched is not None else 0.5
-        if line_heat < coldest_heat:
-            coldest_heat = line_heat
-            coldest_line = line
-            coldest_rec = matched
-
-    candidate_heat = compute_record_heat(record) + (10.0 if force_swap else 0.0)
-    if candidate_heat <= coldest_heat:
-        return empty_res
-
-    replaced = False
-    out_lines: list[str] = []
-    for raw_line in current.splitlines():
-        if not replaced and raw_line.strip() == coldest_line.strip():
-            out_lines.append(bullet)
-            replaced = True
-        else:
-            out_lines.append(raw_line)
-    try:
-        store.write_core_md("\n".join(out_lines).rstrip("\n") + "\n")
-    except Exception:
-        return empty_res
-
-    demoted_id: str | None = None
-    if coldest_rec is not None and coldest_rec.level == "L3":
-        coldest_rec.level = "L2"
-        coldest_rec.status = "verified"
-        coldest_rec.version += 1
-        try:
-            store.upsert_record(coldest_rec)
-            demoted_id = coldest_rec.id
-        except Exception:
-            pass
-    return {
-        "promoted": True,
-        "evicted_bullet": coldest_line.strip(),
-        "demoted_record_id": demoted_id,
-    }
-
-
-def _core_content_lines(content: str) -> list[str]:
-    """Non-comment, non-empty core.md lines (the lines that count against the 20-line budget)."""
-    return [
-        line
-        for line in content.splitlines()
-        if line.strip() and not line.strip().startswith("#") and not line.strip().startswith("<!--")
-    ]
-
-
 def _harmful_event_count(store: Any, memory_id: str) -> int:
     """Number of prior ``harmful`` recall events recorded for ``memory_id``."""
     try:
@@ -1276,22 +1181,6 @@ def _harmful_event_count(store: Any, memory_id: str) -> int:
     except Exception:
         return 0
     return int(row["n"] if row is not None else 0)
-
-
-def _summary_in_core_md(store: Any, summary: str) -> bool:
-    """True when ``summary`` is already promoted into ``core.md``."""
-    phrase = str(summary or "").strip().lower()
-    if not phrase:
-        return False
-    try:
-        content = store.read_core_md()
-    except Exception:
-        return False
-    for line in _core_content_lines(content):
-        bullet = line.strip().lstrip("-").strip().lower()
-        if bullet and (bullet == phrase or phrase in bullet or bullet in phrase):
-            return True
-    return False
 
 
 def _get_active(store: Any, memory_id: str) -> MemoryRecord | None:
@@ -1519,22 +1408,30 @@ def review_staging(
             staged = store.list_records(status="staged")
         except Exception:
             staged = []
+        items: list[dict[str, Any]] = []
+        for record in staged or []:
+            scan = dict(record.security_scan or {})
+            items.append(
+                {
+                    "id": record.id,
+                    "type": record.type,
+                    "level": record.level,
+                    "status": record.status,
+                    "summary": record.summary,
+                    "supersedes": record.supersedes,
+                    "trust": record.source.trust,
+                    "security_findings": [dict(item) for item in (record.security_findings or [])],
+                    "review_required": scan.get("review_required"),
+                    "payload_bound_approval": payload_approval_matches(record),
+                    "approval": scan.get("approval"),
+                    "scripts": normalize_script_descriptors(scan.get("scripts")),
+                    "scripts_error": scan.get("scripts_error"),
+                }
+            )
         return {
             "action": "list",
-            "count": len(staged or []),
-            "items": [
-                {
-                    "id": r.id,
-                    "type": r.type,
-                    "level": r.level,
-                    "status": r.status,
-                    "summary": r.summary,
-                    "supersedes": r.supersedes,
-                    "trust": r.source.trust,
-                    "security_findings": [dict(item) for item in (r.security_findings or [])],
-                }
-                for r in staged or []
-            ],
+            "count": len(items),
+            "items": items,
         }
     if not memory_id:
         return {"action": action, "error": "memory_id is required", "ok": False}
@@ -1544,6 +1441,38 @@ def review_staging(
     if record.status != "staged":
         return {"action": action, "error": f"memory is not staged: {memory_id}", "ok": False}
     if action == "approve":
+        previous_rel = record.rel_path or store.target_rel_path(record)
+        script_state = inspect_skill_scripts(store, record)
+        if script_state.unsafe:
+            # The script path escapes the scope or is not a regular file:
+            # never activate the bundle, only the earlier staging stands.
+            return {
+                "action": "approve",
+                "ok": False,
+                "memory_id": record.id,
+                "error": "unsafe_skill_payload",
+            }
+        scan_payload = (
+            {script_state.identity: script_state.raw}
+            if script_state.raw is not None and script_state.identity is not None
+            else None
+        )
+        record.security_findings = [
+            finding.to_dict() for finding in scan_record(record, scripts=scan_payload)
+        ]
+        record.status = "verified"
+        if not (record.supersedes and record.version > 1):
+            record.version += 1
+        target_rel = store.target_rel_path(record)
+        collision = target_collision(store, target_rel, record.id, record.supersedes)
+        if collision is not None:
+            record.status = "staged"
+            return {
+                "action": "approve",
+                "ok": False,
+                "memory_id": record.id,
+                "error": f"ownership_collision:{collision}",
+            }
         if record.supersedes and record.level != "L3":
             old_rec = _get_active(store, record.supersedes)
             if old_rec is not None and old_rec.status != "archived":
@@ -1551,17 +1480,49 @@ def review_staging(
                     store.archive_record(old_rec.id, superseded_by=record.id)
                 except Exception:
                     pass
-        record.status = "verified"
-        if not (record.supersedes and record.version > 1):
-            record.version += 1
-        saved = store.upsert_record(record)
+        descriptors = descriptors_for_target(script_state, target_rel)
+        bind_payload_approval(record, scripts=descriptors)
+        try:
+            saved = store.upsert_record(record)
+        except Exception as exc:
+            return {
+                "action": "approve",
+                "ok": False,
+                "memory_id": record.id,
+                "error": f"persistence_failed:{type(exc).__name__}",
+            }
+        script_error = apply_approved_scripts(store, saved, previous_rel, script_state)
+        if script_error is not None:
+            return {
+                "action": "approve",
+                "ok": False,
+                "memory_id": saved.id,
+                "status": saved.status,
+                "error": f"script_persistence_failed:{script_error}",
+            }
         should_promote_core = bool(promote_to_core or saved.level == "L3")
         swap_info = (
-            _append_core_bullet(store, saved, force_swap=True)
+            append_core_bullet(store, saved, force_swap=True)
             if should_promote_core
-            else {"promoted": False, "evicted_bullet": None, "demoted_record_id": None}
+            else {
+                "promoted": False,
+                "evicted_bullet": None,
+                "demoted_record_id": None,
+                "error": None,
+            }
         )
+        if should_promote_core and swap_info.get("error"):
+            return {
+                "action": "approve",
+                "ok": False,
+                "memory_id": saved.id,
+                "status": saved.status,
+                "promoted_to_core": False,
+                "error": "core_persistence_failed",
+            }
         cleaned = _delete_redundant_core_candidates(store, saved)
+        approval = (saved.security_scan or {}).get("approval")
+        fingerprint = approval.get("payload_fingerprint") if isinstance(approval, dict) else None
         return {
             "action": "approve",
             "ok": True,
@@ -1571,9 +1532,32 @@ def review_staging(
             "core_evicted": swap_info.get("evicted_bullet"),
             "core_demoted_id": swap_info.get("demoted_record_id"),
             "cleaned_core_candidates": cleaned,
+            "payload_bound_approval": payload_approval_matches(saved),
+            "payload_fingerprint": fingerprint,
+            "approval": approval,
+            "security_findings": [dict(item) for item in (saved.security_findings or [])],
+            "scripts": normalize_script_descriptors((saved.security_scan or {}).get("scripts")),
         }
     if action == "reject":
-        deleted = bool(store.delete_record(memory_id))
+        try:
+            deleted = bool(store.delete_record(memory_id))
+        except Exception as exc:
+            return {
+                "action": "reject",
+                "ok": False,
+                "memory_id": memory_id,
+                "deleted": False,
+                "error": f"persistence_failed:{type(exc).__name__}",
+            }
+        cleanup_error = remove_skill_script(store, record) if deleted else None
+        if cleanup_error is not None:
+            return {
+                "action": "reject",
+                "ok": False,
+                "memory_id": memory_id,
+                "deleted": deleted,
+                "error": f"script_cleanup_failed:{cleanup_error}",
+            }
         return {"action": "reject", "ok": deleted, "memory_id": memory_id, "deleted": deleted}
     return {"action": action, "error": f"unknown action: {action}", "ok": False}
 
