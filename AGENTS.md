@@ -58,9 +58,12 @@ Run all checks before committing:
 - `memory hook`, `memory adapter-config`, `memory evolve-skill`
 - `memory install` — wire the MCP server and the `SessionStart` / `Stop` hooks into every
   coding agent found on the machine, using each agent's own config file and dialect
-  (idempotent, backs files up first; `--dry-run` previews, `--check` reports status)
+  (idempotent, backs files up first; `--dry-run` previews, `--check` reports status).
+  `--rules` optionally adds one managed search/add/correct guidance block to each agent's
+  native global instruction file
 - `memory uninstall` — remove the MCP server and hooks from agent configs, preserving
-  everything else (`--agents`, `--no-hooks`, `--dry-run`)
+  everything else (`--agents`, `--no-hooks`, `--dry-run`, `--rules` for the owned
+  instruction block)
 - `memory promote <id>` — move a memory between project and global scopes (`--to`, `--copy`)
 - `memory remote-sync` — Git-backed multi-machine synchronization for canonical Markdown memories (`--scope`, `--remote`, `--branch`, `--remote-url`, `--init`, `--no-pull`, `--no-push`)
 - `memory watch <dir>` — poll agent `.jsonl` transcripts into memory; the universal fallback

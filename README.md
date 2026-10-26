@@ -397,11 +397,12 @@ memory install --dry-run       # report what would change, write nothing
 memory install --agents claude-code,codex
 memory install --no-hooks      # MCP server only, no SessionStart/Stop hooks
 memory install --project-dir /path/to/repo   # pin AGENT_MEMORY_PROJECT_DIR
+memory install --rules         # opt in to managed steering guidance
 ```
 
 Options: `--agents <ids>` (comma-separated), `--mcp-command <path>`, `--cli-command <path>`,
 `--project-dir <path>`, `--no-hooks`, `--include-missing` (also configure agents that are not
-installed), `--dry-run`, `--check`.
+installed), `--dry-run`, `--check`, `--rules`.
 
 The installer is idempotent: re-running it replaces only the Agent Memory entries and leaves
 every other MCP server and hook untouched. Each file is backed up to `<name>.agent-memory.bak`
@@ -410,6 +411,46 @@ before the first write.
 `memory install --check` reports per-agent status without writing: `installed`, `partial`
 (MCP present, hooks missing), `missing`, `broken` (the registered MCP command path no longer
 exists on disk), `not_detected`, or `unsupported`.
+
+#### Optional steering rules (`--rules`)
+
+Plain `memory install` never edits instruction files. With `--rules`, the installer also
+writes one small managed Markdown block into each agent's documented **native global
+instruction file**. The block teaches the agent to search before non-trivial work, verify
+what it recalls against the repository and the user's current instructions, add concise
+redacted facts with honest scope and confidence, and use `memory correct` (or
+`memory_correct`) instead of appending contradictions. Memories are described as context,
+not as authority.
+
+| Agent | Native instruction file |
+|---|---|
+| Claude Code | `~/.claude/CLAUDE.md` |
+| OpenAI Codex | `~/.codex/AGENTS.md` |
+| Factory Droid | `~/.factory/AGENTS.md` |
+| Kimi CLI | `~/.kimi-code/AGENTS.md` |
+| MiniMax Code / Mavis | `~/.minimax/AGENTS.md` |
+| Devin | `~/.config/devin/AGENTS.md` (`%APPDATA%\devin` on Windows) |
+| OMP (Tern omp) | `~/.omp/agent/AGENTS.md` |
+| OpenCode | `~/.config/opencode/AGENTS.md` |
+| Amp | `~/.config/amp/AGENTS.md` |
+
+The block is delimited by unique HTML-comment markers. Only that block is ever replaced or
+removed; every other byte stays untouched. Existing files are backed up before an edit,
+re-running the install is idempotent, and `--dry-run` reports the pending write without
+touching the file. `memory install --check --rules` reports `present`, `absent`, `conflict`
+or `invalid` per agent.
+
+The installer refuses duplicate, unbalanced, reversed or inline ownership markers, invalid
+UTF-8, and non-file targets instead of replacing user content. `memory uninstall --rules`
+removes only the owned block (and its separator newline), preserving later user edits; it
+never restores an old backup over them.
+
+Writing a file does not prove the agent loaded it: no model session is started. Known
+loading caveats are reported per adapter, including Codex's nonempty `AGENTS.override.md`
+precedence and `CODEX_HOME` relocation, MiniMax's 32 KiB global-instruction limit, Devin's
+`agents_standard: false`, OMP's disableable context-file discovery, Amp's
+`AMP_IGNORE_GUIDANCE_FILES`, and Kimi Code's separate `SYSTEM.md` (which Agent Memory never
+modifies).
 
 ### `memory uninstall`
 
@@ -421,10 +462,11 @@ memory uninstall                 # remove from every detected agent
 memory uninstall --dry-run       # report what would change, write nothing
 memory uninstall --agents claude-code,codex
 memory uninstall --no-hooks      # MCP entry only, leave hooks in place
+memory uninstall --rules         # also remove the managed instruction block
 ```
 
-Options: `--agents <ids>`, `--no-hooks`, `--include-missing`, `--dry-run`. Files are backed up
-to `<name>.agent-memory.bak` before the first write, same as install.
+Options: `--agents <ids>`, `--no-hooks`, `--include-missing`, `--dry-run`, `--rules`. Files are
+backed up to `<name>.agent-memory.bak` before the first write, same as install.
 
 ### `memory promote <id>`
 

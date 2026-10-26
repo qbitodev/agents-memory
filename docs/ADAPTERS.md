@@ -21,6 +21,40 @@ other MCP server and hook untouched. Use `--agents` to target specific agents, `
 MCP only, `--include-missing` to also configure agents that are not installed, and
 `--project-dir` to pin `AGENT_MEMORY_PROJECT_DIR` instead of resolving it per working directory.
 
+## Optional steering rules
+
+`memory install --rules` additionally writes one bounded managed Markdown block into each
+agent's native global instruction file. Normal installation never edits instruction files.
+The block teaches search before non-trivial work, verification against the repository and
+current user instructions, concise redacted additions with honest scope/confidence, and
+correction instead of duplication. It treats memories as context, not authority.
+
+| Agent | Native global instruction file |
+|---|---|
+| Claude Code | `~/.claude/CLAUDE.md` |
+| OpenAI Codex | `~/.codex/AGENTS.md` |
+| Factory Droid | `~/.factory/AGENTS.md` |
+| Kimi CLI | `~/.kimi-code/AGENTS.md` |
+| MiniMax Code / Mavis | `~/.minimax/AGENTS.md` |
+| Devin | `~/.config/devin/AGENTS.md` (`%APPDATA%\devin` on Windows) |
+| OMP (Tern omp) | `~/.omp/agent/AGENTS.md` |
+| OpenCode | `~/.config/opencode/AGENTS.md` |
+| Amp | `~/.config/amp/AGENTS.md` |
+
+Only the marker-delimited block is owned. Install preserves all outside bytes, backs up an
+existing file before the first edit, and is idempotent; `--dry-run` reports the pending write
+without creating files or backups, and `memory install --check --rules` reports `present`,
+`absent`, `conflict` or `invalid`. Duplicate, unbalanced, reversed or inline markers, invalid
+UTF-8 and non-file targets are refused rather than replaced. `memory uninstall --rules`
+removes only the owned block and keeps later user edits instead of restoring a stale backup.
+
+A written file does not prove that the agent loaded it, and no model session is started.
+Known caveats are reported with each operation: Codex gives a nonempty `AGENTS.override.md`
+precedence over `AGENTS.md` and `CODEX_HOME` relocates the file; MiniMax Code may omit global
+instructions larger than 32 KiB; Devin can disable imports with `agents_standard: false`; OMP
+context-file discovery can be disabled; `AMP_IGNORE_GUIDANCE_FILES` can exclude Amp guidance;
+Kimi Code's separate `SYSTEM.md` is never modified.
+
 ## Where each agent keeps its configuration
 
 | Agent | MCP servers | Hooks | Hook surface |

@@ -27,6 +27,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from agent_memory.steering import (
+    RulesResult,
+    inspect_rules,
+    install_rules,
+    rules_caveats,
+    uninstall_rules,
+)
+
 MCP_SERVER_NAME = "agent-memory"
 MANAGED_BEGIN = "# >>> agent-memory managed >>>"
 MANAGED_END = "# <<< agent-memory managed <<<"
@@ -63,6 +71,7 @@ class AgentSpec:
     hooks_style: str = "flat"
     hooks_key: str = "hooks"
     notes: str = ""
+    rules_path: Path | None = None
 
 
 @dataclass
@@ -79,6 +88,11 @@ class InstallReport:
     skipped: str | None = None
     notes: str = ""
     changes: list[str] = field(default_factory=list)
+    rules_path: str | None = None
+    rules_status: str | None = None
+    rules_written: bool = False
+    rules_backup: str | None = None
+    rules_caveats: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -92,6 +106,11 @@ class InstallReport:
             "skipped": self.skipped,
             "notes": self.notes,
             "changes": list(self.changes),
+            "rules_path": self.rules_path,
+            "rules_status": self.rules_status,
+            "rules_written": self.rules_written,
+            "rules_backup": self.rules_backup,
+            "rules_caveats": list(self.rules_caveats),
         }
 
 
@@ -124,6 +143,7 @@ def agent_specs(home: Path | None = None) -> list[AgentSpec]:
             hooks_path=base / ".claude" / "settings.json",
             hooks_style="claude",
             notes="User-level MCP servers live in ~/.claude.json.",
+            rules_path=base / ".claude" / "CLAUDE.md",
         ),
         AgentSpec(
             agent="codex",
@@ -136,6 +156,7 @@ def agent_specs(home: Path | None = None) -> list[AgentSpec]:
             hooks_path=base / ".codex" / "hooks.json",
             hooks_style="flat",
             notes="Codex hooks may ask for trust approval the first time they run.",
+            rules_path=base / ".codex" / "AGENTS.md",
         ),
         AgentSpec(
             agent="droid",
@@ -144,6 +165,7 @@ def agent_specs(home: Path | None = None) -> list[AgentSpec]:
             mcp_path=base / ".factory" / "mcp.json",
             hooks_path=base / ".factory" / "settings.json",
             hooks_style="flat",
+            rules_path=base / ".factory" / "AGENTS.md",
         ),
         AgentSpec(
             agent="kimi",
@@ -153,6 +175,7 @@ def agent_specs(home: Path | None = None) -> list[AgentSpec]:
             hooks_path=base / ".kimi-code" / "config.toml",
             hooks_format="toml",
             hooks_style="kimi",
+            rules_path=base / ".kimi-code" / "AGENTS.md",
         ),
         AgentSpec(
             agent="minimax",
@@ -161,6 +184,7 @@ def agent_specs(home: Path | None = None) -> list[AgentSpec]:
             mcp_path=base / ".minimax" / "mcp.json",
             mcp_style="minimax",
             notes="No hook surface; the MCP server provides search/recall/add.",
+            rules_path=base / ".minimax" / "AGENTS.md",
         ),
         AgentSpec(
             agent="devin",
@@ -170,6 +194,7 @@ def agent_specs(home: Path | None = None) -> list[AgentSpec]:
             mcp_style="devin",
             hooks_path=devin / "config.json",
             hooks_style="flat",
+            rules_path=devin / "AGENTS.md",
         ),
         AgentSpec(
             agent="omp",
@@ -178,6 +203,7 @@ def agent_specs(home: Path | None = None) -> list[AgentSpec]:
             mcp_path=base / ".omp" / "agent" / "mcp.json",
             mcp_style="omp",
             notes="OMP has no hook surface; it loads user MCP servers from ~/.omp/agent/mcp.json.",
+            rules_path=base / ".omp" / "agent" / "AGENTS.md",
         ),
         AgentSpec(
             agent="opencode",
@@ -188,6 +214,7 @@ def agent_specs(home: Path | None = None) -> list[AgentSpec]:
             mcp_key="mcp",
             hooks_path=base / ".config" / "opencode" / "opencode.json",
             hooks_style="flat",
+            rules_path=base / ".config" / "opencode" / "AGENTS.md",
         ),
         AgentSpec(
             agent="amp",
@@ -199,6 +226,7 @@ def agent_specs(home: Path | None = None) -> list[AgentSpec]:
             hooks_path=base / ".config" / "amp" / "settings.json",
             hooks_style="amp",
             hooks_key="amp.hooks",
+            rules_path=base / ".config" / "amp" / "AGENTS.md",
         ),
         AgentSpec(
             agent="zcode",
@@ -471,6 +499,18 @@ def _write_hooks_toml(path: Path, commands: dict[str, str], dry_run: bool) -> bo
 # --------------------------------------------------------------------------- #
 
 
+def _apply_rules_result(report: InstallReport, spec: AgentSpec, result: RulesResult) -> None:
+    """Copy a rules outcome onto an install/uninstall report."""
+    report.rules_path = result.path
+    report.rules_status = result.status
+    report.rules_written = result.changed
+    report.rules_backup = result.backup
+    report.rules_caveats = rules_caveats(spec.agent, Path(result.path))
+    if result.changed:
+        verb = "rules removed" if result.status in ("removed", "would_remove") else "rules"
+        report.changes.append(f"{verb}: {result.path}")
+
+
 def install_agent(
     spec: AgentSpec,
     *,
@@ -480,6 +520,7 @@ def install_agent(
     write_hooks: bool = True,
     dry_run: bool = False,
     include_missing: bool = False,
+    rules: bool = False,
 ) -> InstallReport:
     """Install the Agent Memory MCP entry and lifecycle hooks for one agent."""
     report = InstallReport(agent=spec.agent, label=spec.label, notes=spec.notes)
@@ -527,6 +568,9 @@ def install_agent(
             report.hooks_written = True
             report.changes.append(f"hooks: {spec.hooks_path}")
 
+    if rules and spec.rules_path is not None:
+        _apply_rules_result(report, spec, install_rules(spec.rules_path, dry_run=dry_run))
+
     return report
 
 
@@ -540,6 +584,7 @@ def install_all(
     write_hooks: bool = True,
     dry_run: bool = False,
     include_missing: bool = False,
+    rules: bool = False,
 ) -> list[InstallReport]:
     """Install Agent Memory into every detected agent configuration."""
     base = Path(home) if home is not None else Path.home()
@@ -560,6 +605,7 @@ def install_all(
                 write_hooks=write_hooks,
                 dry_run=dry_run,
                 include_missing=include_missing,
+                rules=rules,
             )
         )
     return reports
@@ -588,13 +634,30 @@ def _has_agent_memory_hooks(blocks: Any) -> bool:
     return False
 
 
-def check_agent(spec: AgentSpec, *, include_missing: bool = False) -> dict[str, Any]:
+def _attach_rules_status(report: dict[str, Any], spec: AgentSpec) -> None:
+    """Add managed-rules status and loader caveats to a read-only report."""
+    if spec.rules_path is None:
+        report["rules_path"] = None
+        report["rules"] = "unsupported"
+        report["rules_caveats"] = []
+        return
+    inspection = inspect_rules(spec.rules_path)
+    report["rules_path"] = str(spec.rules_path)
+    report["rules"] = inspection.status
+    report["rules_caveats"] = rules_caveats(spec.agent, spec.rules_path)
+
+
+def check_agent(
+    spec: AgentSpec, *, include_missing: bool = False, rules: bool = False
+) -> dict[str, Any]:
     """Report Agent Memory install status for one agent without writing anything.
 
     Per surface the status is ``installed``, ``missing``, or ``broken`` (the
     registered MCP command path no longer exists on disk). The overall
     ``status`` is ``installed``, ``partial`` (MCP ok, hooks missing),
-    ``missing``, ``broken``, ``not_detected``, or ``unsupported``.
+    ``missing``, ``broken``, ``not_detected``, or ``unsupported``. When
+    ``rules`` is requested, ``rules`` reports ``present``, ``absent``,
+    ``conflict``, ``invalid`` or ``unsupported``.
     """
     report: dict[str, Any] = {
         "agent": spec.agent,
@@ -604,6 +667,8 @@ def check_agent(spec: AgentSpec, *, include_missing: bool = False) -> dict[str, 
         "hooks_path": str(spec.hooks_path) if spec.hooks_path else None,
         "notes": spec.notes,
     }
+    if rules:
+        _attach_rules_status(report, spec)
     if spec.mcp_path is None:
         report["status"] = "unsupported"
         return report
@@ -652,12 +717,13 @@ def check_all(
     home: Path | None = None,
     agents: list[str] | None = None,
     include_missing: bool = False,
+    rules: bool = False,
 ) -> list[dict[str, Any]]:
     """Report Agent Memory install status across agents without writing anything."""
     base = Path(home) if home is not None else Path.home()
     selected = {a.strip().lower() for a in agents} if agents else None
     return [
-        check_agent(spec, include_missing=include_missing)
+        check_agent(spec, include_missing=include_missing, rules=rules)
         for spec in agent_specs(base)
         if selected is None or spec.agent in selected
     ]
@@ -669,6 +735,7 @@ def uninstall_agent(
     write_hooks: bool = True,
     dry_run: bool = False,
     include_missing: bool = False,
+    rules: bool = False,
 ) -> InstallReport:
     """Remove the Agent Memory MCP entry and hooks for one agent, preserving the rest."""
     report = InstallReport(agent=spec.agent, label=spec.label, notes=spec.notes)
@@ -724,6 +791,9 @@ def uninstall_agent(
                 report.hooks_written = True
                 report.changes.append(f"hooks removed: {spec.hooks_path}")
 
+    if rules and spec.rules_path is not None:
+        _apply_rules_result(report, spec, uninstall_rules(spec.rules_path, dry_run=dry_run))
+
     return report
 
 
@@ -734,6 +804,7 @@ def uninstall_all(
     write_hooks: bool = True,
     dry_run: bool = False,
     include_missing: bool = False,
+    rules: bool = False,
 ) -> list[InstallReport]:
     """Remove Agent Memory entries from every detected agent configuration."""
     base = Path(home) if home is not None else Path.home()
@@ -744,6 +815,7 @@ def uninstall_all(
             write_hooks=write_hooks,
             dry_run=dry_run,
             include_missing=include_missing,
+            rules=rules,
         )
         for spec in agent_specs(base)
         if selected is None or spec.agent in selected

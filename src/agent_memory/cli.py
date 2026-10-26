@@ -561,6 +561,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Report install status per agent (installed/partial/missing/broken) without writing",
     )
+    p_install.add_argument(
+        "--rules",
+        action="store_true",
+        help=(
+            "Also write the optional managed search/add/correct guidance into each "
+            "agent's native global instruction file"
+        ),
+    )
 
     # uninstall
     p_uninstall = sub.add_parser(
@@ -584,6 +592,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_uninstall.add_argument(
         "--dry-run", action="store_true", help="Report changes without writing"
+    )
+    p_uninstall.add_argument(
+        "--rules",
+        action="store_true",
+        help="Also remove the managed Agent Memory block from native instruction files",
     )
 
     # hook
@@ -1108,7 +1121,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
     if args.command == "install":
         agents = [a.strip() for a in args.agents.split(",") if a.strip()] if args.agents else None
         if args.check:
-            checks = check_all(agents=agents, include_missing=args.include_missing)
+            checks = check_all(
+                agents=agents,
+                include_missing=args.include_missing,
+                rules=args.rules,
+            )
             payload = {
                 "ok": True,
                 "agents": checks,
@@ -1129,6 +1146,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             write_hooks=not args.no_hooks,
             dry_run=args.dry_run,
             include_missing=args.include_missing,
+            rules=args.rules,
         )
         payload = {
             "ok": True,
@@ -1136,6 +1154,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             "agents": [r.to_dict() for r in reports],
             "installed": sum(1 for r in reports if r.mcp_written),
             "hooks_installed": sum(1 for r in reports if r.hooks_written),
+            "rules_installed": sum(1 for r in reports if r.rules_written),
         }
         print(json.dumps(payload, indent=2))
         return 0
@@ -1147,6 +1166,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             write_hooks=not args.no_hooks,
             dry_run=args.dry_run,
             include_missing=args.include_missing,
+            rules=args.rules,
         )
         payload = {
             "ok": True,
@@ -1154,6 +1174,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
             "agents": [r.to_dict() for r in reports],
             "removed": sum(1 for r in reports if r.mcp_written),
             "hooks_removed": sum(1 for r in reports if r.hooks_written),
+            "rules_removed": sum(
+                1 for r in reports if r.rules_status in ("removed", "would_remove")
+            ),
         }
         print(json.dumps(payload, indent=2))
         return 0

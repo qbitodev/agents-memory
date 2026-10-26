@@ -232,7 +232,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 **Owned files:**
 - `src/agent_memory/engine.py` (High-level `MemoryEngine` unifying `project_store` + `global_store` + all MCP/CLI operations + `explain(memory_id)`)
 - `src/agent_memory/mcp_server.py` (MCP stdio server exposing `memory_search`, `memory_recall`, `memory_add`, `memory_correct`, `memory_forget`, `memory_dispute`, `memory_promote`, `memory_consolidate`, `memory_review`)
-- `src/agent_memory/install.py` (Multi-agent installer behind `memory install`/`uninstall`: per-agent MCP/hook dialects, detection, backups, dry-run, `--check` status)
+- `src/agent_memory/install.py` (Multi-agent installer behind `memory install`/`uninstall`: per-agent MCP/hook dialects, detection, backups, dry-run, `--check` status, opt-in `--rules` managed instruction blocks)
 - `src/agent_memory/cli.py` (CLI `memory` with 28 subcommands: `search`, `recall`, `add`, `correct`, `forget`, `dispute`, `promote`, `consolidate`, `telemetry`, `review`, `sync`, `remote-sync`, `explain`, `graph`, `snapshot`, `doctor`, `drill-down`, `evolve-skill`, `session-start`, `gc`, `import-docs`, `import-transcripts`, `eval`, `adapter-config`, `install`, `uninstall`, `hook`, `watch`)
 - `tests/test_surface_and_wire.py` (End-to-end integration tests)
 - `tests/test_install_adapters.py` (Installer + adapter dialect tests)
@@ -269,3 +269,16 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 ### Contract for `src/agent_memory/canonical_files.py`
 - `iter_canonical_paths(scope_dir)`: stable walk of `memories/{semantic,episodic,skills,staging,archive}/**/*.md`, excluding `core.md`.
 - `parse_canonical_file(path, rel_path)` / `parse_canonical_text(text, *, rel_path, path=None)`: strict envelope validation (opening/closing `---`, YAML mapping, non-empty string `id` and `created_at`, successful record parse, matching ID). Returns `CanonicalFile(rel_path, path, meta, record, problem)` with a stable `problem` code (`missing_frontmatter`, `unterminated_frontmatter`, `invalid_yaml`, `invalid_frontmatter`, `missing_id`, `invalid_id`, `missing_created_at`, `unparsable_record`, `identity_mismatch`, `unreadable`, `invalid_encoding`) instead of synthesizing an ID or timestamp. No filesystem writes.
+
+---
+
+## Steering rules module (`steering.py`)
+**Owned files:**
+- `src/agent_memory/steering.py`
+- `tests/test_steering_rules.py`
+
+### Contract for `src/agent_memory/steering.py`
+- `build_rules_block(newline="\n") -> str`: one bounded Markdown block delimited by `RULES_BEGIN`/`RULES_END` HTML comments, teaching search before non-trivial work, verification against the repository and current user instructions, concise redacted additions with honest scope/confidence, and correction via `memory correct`/`memory_correct`. Memories are context, not authority.
+- `inspect_rules_text(text)` / `inspect_rules(path)`: classify `absent`, `present` (with the exact marker span), `conflict` (duplicate, unbalanced, reversed or inline markers) or `invalid` (broken symlink, non-file target, invalid UTF-8, unreadable). Inspection never writes.
+- `install_rules(path, *, dry_run=False)` / `uninstall_rules(path, *, dry_run=False)`: replace or remove only the owned span, preserving every outside byte (BOM, CRLF and later user text included). Install appends one block after a separator newline; uninstall removes the block plus its adjoining separator newline. Existing files are backed up to `<name>.agent-memory.bak` before a change; conflicts and invalid targets are refused with no write or backup. Filesystem faults return `invalid` rather than raising.
+- `rules_caveats(agent, path, *, environ=None) -> list[str]`: documentation-backed loader caveats plus filesystem evidence (Codex `AGENTS.override.md` shadowing, MiniMax 32 KiB limit, `AMP_IGNORE_GUIDANCE_FILES`) and the general statement that a written file does not verify loading and no model session is started. `install.py` resolves the nine native paths from its existing fake-home/effective adapter roots and exposes `rules_path`/`rules_status`/`rules_written`/`rules_backup`/`rules_caveats` in install reports and `--check --rules`.

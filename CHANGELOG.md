@@ -7,6 +7,14 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- Opt-in `memory install --rules` managed steering guidance for all nine adapters, written
+  into each agent's documented native global instruction file (`CLAUDE.md`/`AGENTS.md`).
+  One bounded marker-delimited block teaches search/add/correct and memory-as-context;
+  outside bytes are preserved, existing files are backed up, reinstalls are idempotent,
+  dry-run/status are read-only, and `memory uninstall --rules` removes only the owned block.
+  Malformed/duplicate markers and invalid targets are refused, and known loader caveats
+  (Codex override shadowing, MiniMax size limit, disabled/shadowed discovery) are reported
+  without claiming model injection.
 - Scoped canonical snapshots (`memory snapshot create|list|diff|restore`): immutable,
   atomically published manifests of `memories/**` (including skill assets and `core.md`)
   plus `config.yaml` presence, excluding derived indexes, runtime state, Git metadata and

@@ -38,7 +38,8 @@ Snapshot of `v0.2.0` (2026-10-26). For the original design spec see
 - Ops/quality: `eval` (exits non-zero on regression), `watch`, `snapshot`
   (`create`/`list`/`diff`/`restore` with read-only preview and safety backup),
   `doctor [--fix]` (six-category read-only diagnosis and derived-only repair).
-- Agent wiring: `adapter-config`, `install` (+`--check`), `uninstall`, `hook`.
+- Agent wiring: `adapter-config`, `install` (+`--check`, opt-in `--rules` managed
+  instruction guidance), `uninstall`, `hook`.
 
 ### MCP stdio server (`agent-memory` / `agent-memory-mcp`)
 - 8 tools: `memory_search`, `memory_recall`, `memory_add`, `memory_forget`,
@@ -49,7 +50,8 @@ Snapshot of `v0.2.0` (2026-10-26). For the original design spec see
   `kimi`, `minimax`, `omp`, `opencode`, `amp`) covering JSON and TOML dialects.
 - `memory install` / `uninstall` / `install --check`: idempotent per-agent
   MCP+hook writes, `.bak` backups, status reporting
-  (`installed`/`partial`/`missing`/`broken`).
+  (`installed`/`partial`/`missing`/`broken`); opt-in `--rules` writes one managed
+  search/add/correct block into each native global instruction file.
 - `TranscriptWatcher` + `memory watch`: universal fallback for agents without
   hooks or MCP.
 - 4 lifecycle hook events (`session-start`, `pre-prompt`, `post-response`,
