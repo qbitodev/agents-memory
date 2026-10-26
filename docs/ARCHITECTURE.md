@@ -91,6 +91,8 @@ recall_count: 3
 ignored_count: 0
 supersedes: null
 superseded_by: null
+links: []                       # authored outgoing links (target ID + relation)
+evolution: []                   # authored evolution history (target ID + relation)
 ttl_policy: permanent           # session | 30d | 90d | permanent
 version: 1
 trigger: {tool: docker, error_class: port-conflict}   # procedural skills only
@@ -118,6 +120,7 @@ Field semantics:
 | `revisions` | Nonrecursive snapshots of previous content (revision, summary, body, entities, level/status, validity interval, replacement reason/actor). Snapshots never embed other history or proposals |
 | `pending_amendment` | Proposal for a reviewed target: proposal ID, base version/content fingerprint, redacted proposed content, reason/actor/time and scanner findings. The approved content/status/version stay unchanged until review |
 | `correction_kind` | `supersede` on new-ID replacements, distinguishing them from L3 promotion clones that also carry `supersedes` |
+| `links` / `evolution` | Authored graph metadata: exact same-scope target IDs plus optional relation/reason. Serialized only when present, so legacy files are unchanged. Automatic neighbors are never written here |
 | `trigger` / `success_rate` / `version` | Skill metadata (Section 6) |
 
 Supporting records: `CandidateAtom` (schema-validated L1 extraction atom), `TelemetryItem` (`used | ignored | harmful` recall feedback), `SearchResult` (ranked hit with RRF score and matched channels), and `SessionWorkingState` (crash-recoverable working memory mirrored to `working/<session_id>.json`).
@@ -131,6 +134,19 @@ Supporting records: `CandidateAtom` (schema-validated L1 extraction atom), `Tele
 As-of search (`memory search --as-of` and MCP `memory_search`) selects the revision whose half-open `[effective_from, effective_to)` interval contains the requested instant. The FTS and vector indexes describe only the current revision, so a historical request instead performs one bounded batch lexical/entity scan over canonical records and matches the selected revision's own summary, body and entities. It does not use current automatic entity edges, requires no historical vector index, and never exposes a pending proposal or a replacement that had not activated yet. Legacy records read as `[created_at, open)`; a legacy archive without a closing bound falls back to its successor's activation or creation time. Approving a gated replacement records the approval instant as the new revision's activation and closes the predecessor at exactly the same instant, so consecutive half-open intervals meet without overlap. `history.py` owns this selection logic.
 
 Revisions cover changes performed through the system. An arbitrary external edit to a Markdown file cannot reconstruct history that was never recorded; the next `sync` sees only the new content. Multi-file transitions use a cooperative per-scope lock under `working/` and explicit recoverable failure results rather than a filesystem-wide transaction.
+
+### Memory links and embedding neighbors
+
+Authored links are canonical: `links` and `evolution` frontmatter entries, `[[memory-id]]` wikilinks in the summary/body, and the existing `supersedes`/`superseded_by` chain. Wikilink scanning ignores inline code spans and fenced code blocks, and resolution is exact same-scope ID matching only — a title or path is never guessed into a memory. Unresolved authored targets remain in the canonical file and are indexed as `dangling` edges for inspection; they are never traversable. Direction is always source → target as authored.
+
+`memory_links.py` derives an explicit edge per authored reference (origin `explicit`, with `via` marking frontmatter/wikilink/evolution) and up to three automatic neighbor edges (`origin = automatic`, `via = embedding`) per eligible source record. Automatic selection requires:
+
+- both records active (`eligibility.is_eligible`) and distinct;
+- at least one shared normalized entity/tag label (trimmed, whitespace-collapsed, lower-cased);
+- vectors fresh under the store's *current* effective embedding space (matching backend/model/dimensions/algorithm/input version, content fingerprint and finite non-zero vector);
+- embedding cosine ≥ `0.65`.
+
+Selection sorts by descending cosine then target ID and keeps at most three, allowing zero. Each automatic row records its score plus the effective backend/model/dimensions/algorithm/space key and both content fingerprints. No lexical similarity is substituted. The scope-wide selection is recomputed after content, entity, membership, lifecycle and provider changes because one record's edit can alter another record's ranking; deletions and moves leave no stale derived endpoints. Sync/rebuild rebuilds the same derived rows for the same canonical inputs and provider without rewriting any Markdown. All graph reads are batched, so cost does not grow with a record's candidate count.
 
 ### Memory tiers (L0 → L3)
 
@@ -170,6 +186,7 @@ Two physically isolated scopes, each pairing canonical Markdown with one SQLite 
 - `entity_graph(entity_a, entity_b, weight, PRIMARY KEY (entity_a, entity_b))` — co-occurrence counts.
 - `recall_events(id, session_id, memory_id, label, reason, created_at)` — recall telemetry log.
 - `vector_embeddings(memory_id PRIMARY KEY, dim, vector_json, space_key, space_json, content_fingerprint, embedded_at)` — plus a `vec0` virtual table when `sqlite-vec` is importable (clean fallback otherwise). `space_key`/`content_fingerprint` record the effective backend identity and canonical input that produced each vector; legacy rows with `NULL` metadata are unknown and refreshed rather than compared.
+- `memory_links(source_id, target_id, relation, origin, via, score, backend, model, dimensions, algorithm, space_key, source_fingerprint, target_fingerprint, dangling, updated_at, PRIMARY KEY(source_id, target_id, relation, origin))` — derived explicit/automatic edges. `origin` is `explicit` or `automatic`; `via` records frontmatter/wikilink/evolution/embedding provenance, `dangling` marks unresolved authored IDs, and automatic rows carry their effective backend identity.
 
 Connections run `PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;`. Writes are `INSERT … ON CONFLICT(id) DO UPDATE` (idempotent upserts).
 

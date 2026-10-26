@@ -100,5 +100,7 @@ All items from `plan.md` Phases 1–4 and the 0.2.0 hardening cycle are now comp
 7. **Windows verification script (`scripts/check_all.ps1`)** — Shipped in `0.2.0`.
 
 ### Explicit non-goals (plan.md §3)
-Team governance/ACLs, code-graph indexing, wiki link graphs, unstructured
-mid-conversation auto-writes, and any background daemon — keep it that way.
+Team governance/ACLs, code-graph indexing, general wiki platforms (title/path
+resolution, link editing UI), unstructured mid-conversation auto-writes, and any
+background daemon — keep it that way. Scoped memory-ID links and their derived
+graph are supported; they are not a wiki engine.

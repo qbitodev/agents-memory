@@ -33,16 +33,24 @@ staged L3 clone next to its own source record.
 snapshots and pending amendment proposals never embed further history or
 proposal state, and their validity intervals are well formed. This keeps a
 rebuild linear and prevents historical bodies from nesting indefinitely.
+
+**Law 7 - Derived link integrity.** Authored edges either resolve to an
+existing same-scope record (``dangling = 0``) or are explicitly marked
+dangling; automatic edges only connect eligible, distinct records with a
+finite score at or above the threshold, carry effective backend metadata, are
+limited to three per source, and never use a foreign embedding space.
 """
 
 from __future__ import annotations
 
 import json
+import math
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from agent_memory.engine import MemoryEngine
+from agent_memory.memory_links import AUTOMATIC_LIMIT, AUTOMATIC_THRESHOLD, ORIGINS
 from agent_memory.redaction import redact_secrets
 from agent_memory.retrieval import estimate_tokens
 
@@ -213,6 +221,61 @@ def _scope_violations(
     return out
 
 
+def _link_violations(store: Any) -> list[str]:
+    """Law 7: derived explicit/automatic edges stay coherent and scoped."""
+    out: list[str] = []
+    rows = store.conn.execute("SELECT id, status, superseded_by FROM memories").fetchall()
+    status = {row[0]: row[1] for row in rows}
+    eligible = {row[0] for row in rows if row[1] not in ("archived", "staged") and not row[2]}
+    space = store.current_embedding_space()
+    current_key = space.key if space is not None else None
+    automatic_counts: dict[str, int] = {}
+    for row in store.conn.execute(
+        "SELECT source_id, target_id, relation, origin, score, backend, space_key, dangling "
+        "FROM memory_links"
+    ):
+        source, target, relation, origin, score, backend, space_key, dangling = row
+        if origin not in ORIGINS:
+            out.append(f"L7: unknown link origin {origin!r}")
+            continue
+        if not relation:
+            out.append(f"L7: {source} -> {target} ({origin}) has an empty relation")
+        if source not in status:
+            out.append(f"L7: derived edge has missing source {source}")
+            continue
+        if origin == "automatic":
+            automatic_counts[source] = automatic_counts.get(source, 0) + 1
+            if dangling:
+                out.append(f"L7: automatic edge {source} -> {target} is marked dangling")
+            if target == source:
+                out.append(f"L7: automatic self-loop on {source}")
+            if target not in status:
+                out.append(f"L7: automatic edge targets missing record {target}")
+            elif source not in eligible or target not in eligible:
+                out.append(f"L7: automatic edge connects ineligible {source} -> {target}")
+            if score is None or not math.isfinite(float(score)):
+                out.append(f"L7: automatic edge {source} -> {target} has an unusable score")
+            elif not (AUTOMATIC_THRESHOLD <= float(score) <= 1.0 + 1e-9):
+                out.append(f"L7: automatic edge {source} -> {target} score {score} out of range")
+            if not backend:
+                out.append(f"L7: automatic edge {source} -> {target} has no backend metadata")
+            if current_key is None:
+                out.append(f"L7: automatic edge {source} -> {target} without an embedding space")
+            elif space_key != current_key:
+                out.append(
+                    f"L7: automatic edge {source} -> {target} uses a foreign embedding space"
+                )
+        else:
+            if dangling and target in status:
+                out.append(f"L7: authored edge {source} -> {target} is dangling but resolvable")
+            if not dangling and target not in status:
+                out.append(f"L7: authored edge {source} -> {target} does not resolve")
+    for source, count in automatic_counts.items():
+        if count > AUTOMATIC_LIMIT:
+            out.append(f"L7: {source} has {count} automatic neighbors (limit {AUTOMATIC_LIMIT})")
+    return out
+
+
 def _sync_violations(store: Any) -> list[str]:
     """``sync()`` must converge to a no-op.
 
@@ -278,6 +341,7 @@ def collect_violations(
         seen.add(key)
         violations.extend(_scope_violations(store, check_vector_parity))
         violations.extend(_sync_violations(store))
+        violations.extend(_link_violations(store))
     violations.extend(_retrieval_violations(engine))
     return violations
 

@@ -44,6 +44,24 @@ def _dict_or_none(value: Any) -> dict[str, Any] | None:
     return dict(value) if isinstance(value, dict) else None
 
 
+def _link_entries(value: Any) -> list[dict[str, Any]]:
+    """Normalize authored link/evolution entries into canonical objects.
+
+    Canonical files may express a bare target as a string for convenience;
+    readers treat it as a ``{"target": ...}`` relation so older or hand-written
+    notes still round-trip. Anything else is ignored rather than guessed.
+    """
+    if not isinstance(value, list):
+        return []
+    entries: list[dict[str, Any]] = []
+    for item in value:
+        if isinstance(item, str):
+            entries.append({"target": item})
+        elif isinstance(item, dict):
+            entries.append(dict(item))
+    return entries
+
+
 @dataclass
 class MemorySource:
     agent: str = "cli"
@@ -129,6 +147,12 @@ class MemoryRecord:
     revisions: list[dict[str, Any]] = field(default_factory=list)
     pending_amendment: dict[str, Any] | None = None
     correction_kind: str | None = None
+    # Authored graph metadata. ``links`` is this record's explicit outgoing
+    # association list; ``evolution`` is authored history about how it came to
+    # exist. Both are canonical (the Markdown is authoritative) and only
+    # serialized when present, so legacy files round-trip byte-compatibly.
+    links: list[dict[str, Any]] = field(default_factory=list)
+    evolution: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def content(self) -> str:
@@ -199,6 +223,10 @@ class MemoryRecord:
                 meta["pending_amendment"] = dict(self.pending_amendment)
             if self.correction_kind is not None:
                 meta["correction_kind"] = self.correction_kind
+            if self.links:
+                meta["links"] = [dict(item) for item in self.links]
+            if self.evolution:
+                meta["evolution"] = [dict(item) for item in self.evolution]
         return meta
 
     def to_markdown(self) -> str:
@@ -302,6 +330,8 @@ class MemoryRecord:
             correction_kind=str(meta["correction_kind"])
             if meta.get("correction_kind") is not None
             else None,
+            links=_link_entries(meta.get("links")),
+            evolution=_link_entries(meta.get("evolution")),
         )
 
     def format_for_injection(self, project_name: str | None = None) -> str:

@@ -1,0 +1,649 @@
+"""Canonical memory links and derived explicit/automatic graph edges.
+
+Canonical authored links live in the Markdown frontmatter (``links`` and
+``evolution``) or as memory-ID wikilinks in the record body. This module parses
+them into the disposable SQLite ``memory_links`` table, resolving only exact
+IDs in the same scope. Dangling authored references stay inspectable but are
+marked ``dangling`` and never become traversal candidates.
+
+Automatic neighbors are *derived* edges. For every eligible source record this
+module selects at most three eligible same-scope targets that share a
+normalized entity/tag, have fresh vectors in the store's currently effective
+embedding space, and reach an embedding cosine of at least
+``AUTOMATIC_THRESHOLD``. Ordering is deterministic: descending cosine, then
+target ID. Nothing is written back to unrelated Markdown files.
+
+All reads are batched. Building a scope's edges costs a constant number of SQL
+statements regardless of how many records or candidates there are, so adding a
+memory never introduces an N+1 loop over its possible neighbors.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import sqlite3
+from collections import defaultdict
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from .eligibility import is_eligible
+from .embedding_preparation import coerce_vector, document_fingerprint
+from .models import MemoryRecord, utc_now_iso
+
+if TYPE_CHECKING:  # pragma: no cover - avoids a runtime import cycle
+    from .store import ScopeStore
+
+AUTOMATIC_THRESHOLD = 0.65
+"""Minimum embedding cosine for an automatic neighbor."""
+
+AUTOMATIC_LIMIT = 3
+"""Maximum automatic neighbors retained per source record."""
+
+ORIGIN_EXPLICIT = "explicit"
+ORIGIN_AUTOMATIC = "automatic"
+
+VIA_FRONTMATTER = "frontmatter"
+VIA_WIKILINK = "wikilink"
+VIA_EVOLUTION = "evolution"
+VIA_EMBEDDING = "embedding"
+
+ORIGINS: tuple[str, ...] = (ORIGIN_EXPLICIT, ORIGIN_AUTOMATIC)
+
+_INSERT_COLUMNS = (
+    "source_id",
+    "target_id",
+    "relation",
+    "origin",
+    "via",
+    "score",
+    "backend",
+    "model",
+    "dimensions",
+    "algorithm",
+    "space_key",
+    "source_fingerprint",
+    "target_fingerprint",
+    "dangling",
+    "updated_at",
+)
+_INSERT_CHUNK = 100
+
+_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:-]*$")
+_WIKILINK_RE = re.compile(r"\[\[([^\[\]\n]{1,300})\]\]")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)*?\1", re.DOTALL)
+
+
+@dataclass(frozen=True)
+class DerivedEdge:
+    """One row destined for ``memory_links`` before persistence."""
+
+    source_id: str
+    target_id: str
+    relation: str
+    origin: str
+    via: str = ""
+    score: float | None = None
+    backend: str | None = None
+    model: str | None = None
+    dimensions: int | None = None
+    algorithm: str | None = None
+    space_key: str | None = None
+    source_fingerprint: str | None = None
+    target_fingerprint: str | None = None
+    dangling: int = 0
+
+    def key(self) -> tuple[str, str, str, str]:
+        return (self.source_id, self.target_id, self.relation, self.origin)
+
+    def as_row(self, updated_at: str) -> tuple[Any, ...]:
+        return (
+            self.source_id,
+            self.target_id,
+            self.relation,
+            self.origin,
+            self.via,
+            self.score,
+            self.backend,
+            self.model,
+            self.dimensions,
+            self.algorithm,
+            self.space_key,
+            self.source_fingerprint,
+            self.target_fingerprint,
+            self.dangling,
+            updated_at,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Schema
+# ---------------------------------------------------------------------------
+
+
+def ensure_memory_links_schema(conn: sqlite3.Connection) -> None:
+    """Create the derived edge table in an existing or fresh scope database."""
+    with conn:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS memory_links (
+                source_id TEXT NOT NULL,
+                target_id TEXT NOT NULL,
+                relation TEXT NOT NULL DEFAULT 'related',
+                origin TEXT NOT NULL,
+                via TEXT NOT NULL DEFAULT '',
+                score REAL,
+                backend TEXT,
+                model TEXT,
+                dimensions INTEGER,
+                algorithm TEXT,
+                space_key TEXT,
+                source_fingerprint TEXT,
+                target_fingerprint TEXT,
+                dangling INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (source_id, target_id, relation, origin)
+            );
+            CREATE INDEX IF NOT EXISTS idx_memory_links_source
+                ON memory_links(source_id, origin);
+            CREATE INDEX IF NOT EXISTS idx_memory_links_target
+                ON memory_links(target_id, origin);
+            CREATE TABLE IF NOT EXISTS memory_link_state (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                pending INTEGER NOT NULL DEFAULT 1,
+                space_key TEXT
+            );
+            """
+        )
+
+
+def links_pending(store: ScopeStore) -> bool:
+    """True when derived edges may not reflect current records/provider.
+
+    A missing marker (first open after upgrade), an explicit pending flag or a
+    different effective embedding space all force one rebuild. Read-only sync
+    passes over an unchanged scope skip the rebuild entirely, keeping search
+    latency independent of graph size.
+    """
+    row = store.conn.execute(
+        "SELECT pending, space_key FROM memory_link_state WHERE id = 1"
+    ).fetchone()
+    if row is None or int(row["pending"]):
+        return True
+    space = store.current_embedding_space()
+    current_key = space.key if space is not None else None
+    stored_key = row["space_key"]
+    return bool(stored_key != current_key)
+
+
+def _mark_links_current(store: ScopeStore) -> None:
+    space = store.current_embedding_space()
+    with store.conn:
+        store.conn.execute(
+            "INSERT INTO memory_link_state(id, pending, space_key) VALUES (1, 0, ?) "
+            "ON CONFLICT(id) DO UPDATE SET pending = 0, space_key = excluded.space_key",
+            (space.key if space is not None else None,),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Parsing and normalization
+# ---------------------------------------------------------------------------
+
+
+def normalize_entity(value: Any) -> str:
+    """Return the stable comparison form of one entity/tag label."""
+    text = " ".join(str(value or "").strip().split()).lower()
+    return text
+
+
+def normalized_entities(record: MemoryRecord) -> set[str]:
+    """All normalized entity/tag labels authored on ``record``."""
+    return {
+        normalized
+        for normalized in (normalize_entity(entity) for entity in (record.entities or []))
+        if normalized
+    }
+
+
+def normalize_relation(value: Any, default: str = "related") -> str:
+    """Normalize an authored relation label without inventing semantics."""
+    text = re.sub(r"[^a-z0-9_.:-]+", "-", str(value or "").strip().lower()).strip("-")
+    return text or default
+
+
+def normalize_target(value: Any) -> str:
+    """Return an exact memory-ID target, or ``""`` for titles/paths/garbage.
+
+    Resolution is deliberately ID-only: titles and filesystem paths are never
+    guessed into memories. Whitespace around a wikilink ID is tolerated.
+    """
+    text = str(value or "").strip()
+    if not text or "/" in text or "\\" in text or not _ID_RE.fullmatch(text):
+        return ""
+    return text
+
+
+def _strip_code_examples(text: str) -> str:
+    """Remove fenced blocks and inline code spans before wikilink scanning."""
+    kept: list[str] = []
+    fence_char = ""
+    fence_len = 0
+    for line in str(text or "").splitlines():
+        match = _FENCE_RE.match(line)
+        if match:
+            marker = match.group(1)
+            if not fence_char:
+                fence_char = marker[0]
+                fence_len = len(marker)
+                kept.append("")
+                continue
+            if marker[0] == fence_char and len(marker) >= fence_len:
+                fence_char = ""
+                fence_len = 0
+                kept.append("")
+                continue
+        if fence_char:
+            continue
+        kept.append(_INLINE_CODE_RE.sub(" ", line))
+    return "\n".join(kept)
+
+
+def parse_wikilinks(text: str) -> list[str]:
+    """Return deduplicated same-scope memory-ID wikilink targets in ``text``."""
+    cleaned = _strip_code_examples(text)
+    targets: list[str] = []
+    seen: set[str] = set()
+    for match in _WIKILINK_RE.finditer(cleaned):
+        raw = match.group(1)
+        # ``[[id|display label]]`` points at the ID, not the label.
+        candidate = normalize_target(raw.split("|", 1)[0])
+        if candidate and candidate not in seen:
+            seen.add(candidate)
+            targets.append(candidate)
+    return targets
+
+
+def _entry_target(entry: Any) -> str:
+    if isinstance(entry, str):
+        return normalize_target(entry)
+    if not isinstance(entry, dict):
+        return ""
+    for key in ("target", "id", "from"):
+        if key in entry:
+            candidate = normalize_target(entry.get(key))
+            if candidate:
+                return candidate
+    return ""
+
+
+def _authored_edges(record: MemoryRecord, known_ids: set[str]) -> list[DerivedEdge]:
+    """Collect a record's authored explicit/wikilink/evolution edges."""
+    edges: list[DerivedEdge] = []
+    seen: set[tuple[str, str, str, str]] = set()
+
+    def add(target: str, relation: Any, via: str) -> None:
+        if not target or target == record.id:
+            return
+        edge = DerivedEdge(
+            source_id=record.id,
+            target_id=target,
+            relation=normalize_relation(relation),
+            origin=ORIGIN_EXPLICIT,
+            via=via,
+            dangling=0 if target in known_ids else 1,
+        )
+        if edge.key() in seen:
+            return
+        seen.add(edge.key())
+        edges.append(edge)
+
+    for entry in record.links:
+        relation = entry.get("relation") if isinstance(entry, dict) else None
+        add(_entry_target(entry), relation or "related", VIA_FRONTMATTER)
+
+    for entry in record.evolution:
+        relation = entry.get("relation") if isinstance(entry, dict) else None
+        add(_entry_target(entry), relation or "evolved_from", VIA_EVOLUTION)
+
+    for target in parse_wikilinks(f"{record.summary}\n{record.body}"):
+        add(target, "related", VIA_WIKILINK)
+
+    if record.supersedes:
+        relation = (
+            "promotes" if record.level == "L3" and not record.correction_kind else "supersedes"
+        )
+        add(str(record.supersedes), relation, VIA_EVOLUTION)
+    if record.superseded_by:
+        add(str(record.superseded_by), "superseded_by", VIA_EVOLUTION)
+
+    return edges
+
+
+def _merge_edges(edges: Iterable[DerivedEdge]) -> list[DerivedEdge]:
+    merged: dict[tuple[str, str, str, str], DerivedEdge] = {}
+    for edge in edges:
+        merged[edge.key()] = edge
+    return list(merged.values())
+
+
+def _insert_edges(store: ScopeStore, edges: list[DerivedEdge]) -> None:
+    """Insert a batch of edges with one statement per bounded chunk."""
+    if not edges:
+        return
+    updated_at = utc_now_iso()
+    placeholders = "(" + ", ".join("?" for _ in _INSERT_COLUMNS) + ")"
+    columns = ", ".join(_INSERT_COLUMNS)
+    with store.conn:
+        for start in range(0, len(edges), _INSERT_CHUNK):
+            chunk = edges[start : start + _INSERT_CHUNK]
+            values = ", ".join(placeholders for _ in chunk)
+            params = [value for edge in chunk for value in edge.as_row(updated_at)]
+            store.conn.execute(
+                f"INSERT INTO memory_links({columns}) VALUES {values}",
+                tuple(params),
+            )
+
+
+# ---------------------------------------------------------------------------
+# Explicit and authored edges
+# ---------------------------------------------------------------------------
+
+
+def replace_explicit_links(store: ScopeStore) -> int:
+    """Rebuild every authored edge for this scope from canonical records.
+
+    Resolution is same-scope and exact-ID only. Deleted or cross-scope targets
+    become dangling rows so inspection can report them without traversal.
+    """
+    rows = store.conn.execute("SELECT * FROM memories").fetchall()
+    records = [store._row_to_record(row) for row in rows]
+    known_ids = {record.id for record in records}
+    edges = _merge_edges(edge for record in records for edge in _authored_edges(record, known_ids))
+    with store.conn:
+        store.conn.execute("DELETE FROM memory_links WHERE origin = ?", (ORIGIN_EXPLICIT,))
+    _insert_edges(store, edges)
+    return len(edges)
+
+
+# ---------------------------------------------------------------------------
+# Automatic embedding neighbors
+# ---------------------------------------------------------------------------
+
+
+def _vector_rows(
+    store: ScopeStore,
+) -> list[tuple[MemoryRecord, list[float], float, str, str | None, int]]:
+    """Load eligible records with usable vectors in one batched query.
+
+    The returned tuple is ``(record, vector, norm, space_key,
+    content_fingerprint, dimension)`` so freshness can be judged without a
+    second query per record.
+    """
+    rows = store.conn.execute(
+        "SELECT m.*, v.vector_json AS _vector_json, v.space_key AS _space_key, "
+        "v.content_fingerprint AS _content_fingerprint, v.dim AS _vector_dim "
+        "FROM memories AS m JOIN vector_embeddings AS v ON v.memory_id = m.id"
+    ).fetchall()
+    usable: list[tuple[MemoryRecord, list[float], float, str, str | None, int]] = []
+    for row in rows:
+        record = store._row_to_record(row)
+        if not is_eligible(record):
+            continue
+        try:
+            loaded_vector = json.loads(row["_vector_json"])
+        except (TypeError, ValueError):
+            continue
+        vector = coerce_vector(loaded_vector)
+        if vector is None:
+            continue
+        norm = math.sqrt(sum(value * value for value in vector))
+        if norm <= 0.0 or not math.isfinite(norm):
+            continue
+        usable.append(
+            (
+                record,
+                vector,
+                norm,
+                str(row["_space_key"] or ""),
+                row["_content_fingerprint"],
+                int(row["_vector_dim"]),
+            )
+        )
+    return usable
+
+
+def _fresh_vector_rows(
+    store: ScopeStore,
+    *,
+    space_key: str,
+    dimensions: int,
+) -> list[tuple[MemoryRecord, list[float], float, str]]:
+    """Eligible rows whose persisted metadata exactly matches the current space."""
+    fresh: list[tuple[MemoryRecord, list[float], float, str]] = []
+    for record, vector, norm, row_space, fingerprint, row_dim in _vector_rows(store):
+        if row_space != space_key or row_dim != dimensions or len(vector) != dimensions:
+            continue
+        current_fingerprint = document_fingerprint(record)
+        if fingerprint != current_fingerprint:
+            continue
+        fresh.append((record, vector, norm, current_fingerprint))
+    return fresh
+
+
+def _automatic_edges(store: ScopeStore) -> list[DerivedEdge]:
+    """Compute the bounded automatic-neighbor selection for one scope."""
+    space = store.current_embedding_space()
+    if space is None:
+        return []
+    candidates = _fresh_vector_rows(
+        store,
+        space_key=space.key,
+        dimensions=int(space.dimensions),
+    )
+    if len(candidates) < 2:
+        return []
+
+    by_id: dict[str, tuple[MemoryRecord, list[float], float, str]] = {
+        record.id: (record, vector, norm, fingerprint)
+        for record, vector, norm, fingerprint in candidates
+    }
+    entity_members: dict[str, list[str]] = defaultdict(list)
+    for record, _vector, _norm, _fingerprint in candidates:
+        for entity in normalized_entities(record):
+            entity_members[entity].append(record.id)
+
+    # Pairing by shared entity keeps the comparison set bounded and prevents
+    # unrelated records from ever being scored against each other.
+    pairs: set[tuple[str, str]] = set()
+    for members in entity_members.values():
+        if len(members) < 2:
+            continue
+        for source_id in members:
+            for target_id in members:
+                if source_id != target_id:
+                    pairs.add((source_id, target_id))
+
+    ranked: dict[str, list[tuple[float, str]]] = defaultdict(list)
+    for source_id, target_id in pairs:
+        _source_record, source_vector, source_norm, _source_fp = by_id[source_id]
+        _target_record, target_vector, target_norm, _target_fp = by_id[target_id]
+        dot = sum(a * b for a, b in zip(source_vector, target_vector, strict=True))
+        score = dot / (source_norm * target_norm)
+        if not math.isfinite(score) or score < AUTOMATIC_THRESHOLD:
+            continue
+        ranked[source_id].append((score, target_id))
+
+    edges: list[DerivedEdge] = []
+    for source_id, scored in ranked.items():
+        scored.sort(key=lambda item: (-item[0], item[1]))
+        source_record, _vector, _norm, source_fp = by_id[source_id]
+        for score, target_id in scored[:AUTOMATIC_LIMIT]:
+            target_record, _tvec, _tnorm, target_fp = by_id[target_id]
+            edges.append(
+                DerivedEdge(
+                    source_id=source_id,
+                    target_id=target_id,
+                    relation="similar",
+                    origin=ORIGIN_AUTOMATIC,
+                    via=VIA_EMBEDDING,
+                    score=score,
+                    backend=space.backend,
+                    model=space.model,
+                    dimensions=int(space.dimensions),
+                    algorithm=space.algorithm,
+                    space_key=space.key,
+                    source_fingerprint=source_fp,
+                    target_fingerprint=target_fp,
+                )
+            )
+    return edges
+
+
+def recompute_automatic_links(
+    store: ScopeStore,
+    *,
+    refresh_embeddings: bool = True,
+) -> int:
+    """Recompute every automatic edge in this scope from fresh vectors.
+
+    A content, entity, membership, lifecycle or deletion change can alter
+    *other* records' rankings, so selection is scope-wide rather than local to
+    the changed record. ``refresh_embeddings`` first reconciles unknown legacy
+    metadata, stale content fingerprints and provider-space transitions; only
+    rows in the final effective space are eligible for comparison.
+    """
+    if refresh_embeddings:
+        store.refresh_embeddings()
+    edges = _automatic_edges(store)
+    with store.conn:
+        store.conn.execute("DELETE FROM memory_links WHERE origin = ?", (ORIGIN_AUTOMATIC,))
+    _insert_edges(store, edges)
+    return len(edges)
+
+
+def refresh_scope_links(
+    store: ScopeStore,
+    *,
+    refresh_embeddings: bool = True,
+) -> dict[str, int]:
+    """Rebuild authored and automatic edges for one scope.
+
+    Called after every managed write, deletion and sync pass. It never writes
+    canonical Markdown, so repeated calls converge to the same derived state
+    without churn or unrelated-record rewrites.
+    """
+    explicit = replace_explicit_links(store)
+    automatic = recompute_automatic_links(store, refresh_embeddings=refresh_embeddings)
+    _mark_links_current(store)
+    return {"explicit": explicit, "automatic": automatic}
+
+
+# ---------------------------------------------------------------------------
+# Inspection API (consumed by graph/doctor surfaces)
+# ---------------------------------------------------------------------------
+
+
+def _row_to_link(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "source_id": row["source_id"],
+        "target_id": row["target_id"],
+        "relation": row["relation"],
+        "origin": row["origin"],
+        "via": row["via"],
+        "score": float(row["score"]) if row["score"] is not None else None,
+        "backend": row["backend"],
+        "model": row["model"],
+        "dimensions": row["dimensions"],
+        "algorithm": row["algorithm"],
+        "space_key": row["space_key"],
+        "dangling": bool(row["dangling"]),
+    }
+
+
+def get_memory_links(
+    store: ScopeStore,
+    memory_id: str | None = None,
+    *,
+    direction: str = "both",
+    origins: tuple[str, ...] | None = None,
+    include_dangling: bool = False,
+) -> list[dict[str, Any]]:
+    """Return derived edges for inspection without any canonical write."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if memory_id is not None:
+        if direction == "out":
+            clauses.append("source_id = ?")
+            params.append(memory_id)
+        elif direction == "in":
+            clauses.append("target_id = ?")
+            params.append(memory_id)
+        else:
+            clauses.append("(source_id = ? OR target_id = ?)")
+            params.extend([memory_id, memory_id])
+    if origins:
+        placeholders = ",".join("?" for _ in origins)
+        clauses.append(f"origin IN ({placeholders})")
+        params.extend(origins)
+    if not include_dangling:
+        clauses.append("dangling = 0")
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+    rows = store.conn.execute(
+        "SELECT * FROM memory_links" + where + " ORDER BY origin, source_id, target_id, relation",
+        tuple(params),
+    ).fetchall()
+    return [_row_to_link(row) for row in rows]
+
+
+def get_automatic_neighbors(store: ScopeStore, memory_id: str) -> list[dict[str, Any]]:
+    """Automatic neighbors of ``memory_id`` in deterministic selection order."""
+    rows = store.conn.execute(
+        "SELECT * FROM memory_links WHERE source_id = ? AND origin = ? AND dangling = 0 "
+        "ORDER BY score DESC, target_id",
+        (memory_id, ORIGIN_AUTOMATIC),
+    ).fetchall()
+    return [_row_to_link(row) for row in rows]
+
+
+def get_dangling_memory_links(
+    store: ScopeStore,
+    memory_id: str | None = None,
+) -> list[dict[str, Any]]:
+    """Authored links that do not resolve to a same-scope memory ID."""
+    clauses = ["dangling = 1"]
+    params: list[Any] = []
+    if memory_id is not None:
+        clauses.append("source_id = ?")
+        params.append(memory_id)
+    rows = store.conn.execute(
+        "SELECT * FROM memory_links WHERE "
+        + " AND ".join(clauses)
+        + " ORDER BY source_id, target_id, relation, origin",
+        tuple(params),
+    ).fetchall()
+    return [_row_to_link(row) for row in rows]
+
+
+def link_status(store: ScopeStore) -> dict[str, Any]:
+    """Report effective backend metadata and derived-edge counts."""
+    space = store.current_embedding_space()
+    counts = {
+        str(row["origin"]): int(row["n"])
+        for row in store.conn.execute(
+            "SELECT origin, COUNT(*) AS n FROM memory_links GROUP BY origin"
+        ).fetchall()
+    }
+    dangling = int(
+        store.conn.execute("SELECT COUNT(*) AS n FROM memory_links WHERE dangling = 1").fetchone()[
+            "n"
+        ]
+    )
+    return {
+        "space": space.to_dict() if space is not None else None,
+        "origins": counts,
+        "dangling": dangling,
+    }

@@ -25,7 +25,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
-from . import embedding_index
+from . import embedding_index, memory_links
 from .config import ensure_scope_layout
 from .core_ownership import reconcile_core_ownership
 from .eligibility import is_eligible
@@ -593,6 +593,8 @@ class ScopeStore:
                     revisions TEXT NOT NULL DEFAULT '[]',
                     pending_amendment TEXT,
                     correction_kind TEXT,
+                    links TEXT NOT NULL DEFAULT '[]',
+                    evolution TEXT NOT NULL DEFAULT '[]',
                     updated_at TEXT NOT NULL
                 );
 
@@ -665,6 +667,22 @@ class ScopeStore:
             self._ensure_security_columns()
             self._ensure_vector_columns()
             self._ensure_revision_columns()
+            self._ensure_link_columns()
+            memory_links.ensure_memory_links_schema(self.conn)
+
+    def _ensure_link_columns(self) -> None:
+        """Additively add authored link/evolution columns to older databases."""
+        columns = {
+            str(row["name"]) for row in self.conn.execute("PRAGMA table_info(memories)").fetchall()
+        }
+        additions = {
+            "links": "TEXT NOT NULL DEFAULT '[]'",
+            "evolution": "TEXT NOT NULL DEFAULT '[]'",
+        }
+        with self.conn:
+            for name, kind in additions.items():
+                if name not in columns:
+                    self.conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {kind}")
 
     def _ensure_revision_columns(self) -> None:
         """Additively add canonical revision/validity columns to older databases.
@@ -874,6 +892,8 @@ class ScopeStore:
         record.revisions = redact_structure(list(record.revisions or []))  # type: ignore[assignment]
         if record.pending_amendment is not None:
             record.pending_amendment = redact_structure(record.pending_amendment)  # type: ignore[assignment]
+        record.links = redact_structure(list(record.links or []))  # type: ignore[assignment]
+        record.evolution = redact_structure(list(record.evolution or []))  # type: ignore[assignment]
 
         # 1b. Payload-bound review. An approval covers the exact payload the
         #     reviewer accepted; a meaningful edit restages it. Telemetry,
@@ -932,6 +952,12 @@ class ScopeStore:
             self._store_explicit_embedding(record, embedding)
         else:
             self.refresh_embedding(record)
+
+        # 7. Derived graph edges. Authored links resolve by exact same-scope
+        #    ID; automatic neighbors are selected scope-wide because this
+        #    record's content, entities or lifecycle can change *other*
+        #    records' top-three rankings. Nothing here writes Markdown.
+        self.refresh_memory_links()
 
         return record
 
@@ -1011,6 +1037,9 @@ class ScopeStore:
                     abs_path.unlink()
         with contextlib.suppress(Exception):
             reconcile_core_ownership(self)
+        # Derived endpoints must never retain a deleted record, and authored
+        # links from other records to it become dangling rather than wrong.
+        self.refresh_memory_links()
         return True
 
     def archive_record(
@@ -1055,6 +1084,7 @@ class ScopeStore:
                 self.conn.execute("DELETE FROM memories_fts")
                 self.conn.execute("DELETE FROM entity_graph")
                 self.conn.execute("DELETE FROM vector_embeddings")
+                self.conn.execute("DELETE FROM memory_links")
 
         existing: dict[str, tuple[int, str]] = {
             row["rel_path"]: (row["mtime_ns"], row["sha256"])
@@ -1136,6 +1166,20 @@ class ScopeStore:
         core = reconcile_core_ownership(self)
         errors.extend(str(item) for item in core.get("errors", []))
         refreshed = self.refresh_embeddings()
+        # One pass per sync/rebuild, not per indexed file. Read-only passes
+        # over an unchanged scope skip the rebuild entirely so search latency
+        # does not scale with the derived graph. Embeddings were just
+        # reconciled above.
+        if (
+            rebuild
+            or added
+            or updated
+            or removed
+            or refreshed
+            or errors
+            or memory_links.links_pending(self)
+        ):
+            self.refresh_memory_links(refresh_embeddings=False)
 
         result: dict[str, Any] = {"added": added, "updated": updated, "removed": removed}
         if refreshed:
@@ -1258,6 +1302,16 @@ class ScopeStore:
     refresh_embeddings = embedding_index.refresh_embeddings
     embedding_status = embedding_index.embedding_status
     search_vectors = embedding_index.search_vectors
+
+    # ---------------------------------------------------------------- links
+    # Derived explicit/automatic graph edges live in ``memory_links`` so this
+    # module stays focused on canonical Markdown/SQLite persistence.
+    refresh_memory_links = memory_links.refresh_scope_links
+    recompute_automatic_links = memory_links.recompute_automatic_links
+    get_memory_links = memory_links.get_memory_links
+    get_automatic_neighbors = memory_links.get_automatic_neighbors
+    get_dangling_memory_links = memory_links.get_dangling_memory_links
+    link_status = memory_links.link_status
 
     # ------------------------------------------------------------------ core
 
@@ -1404,6 +1458,8 @@ class ScopeStore:
         pending_payload = (
             json.dumps(record.pending_amendment, default=str) if record.pending_amendment else None
         )
+        links_payload = json.dumps(list(record.links or []), default=str)
+        evolution_payload = json.dumps(list(record.evolution or []), default=str)
         with self.conn:
             self.conn.execute(
                 """
@@ -1414,10 +1470,10 @@ class ScopeStore:
                     ttl_policy, trigger_json, success_rate, extra_provenance,
                     version, security_findings, security_scan, effective_from,
                     effective_to, revisions, pending_amendment, correction_kind,
-                    updated_at
+                    links, evolution, updated_at
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                    ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?
                 )
                 ON CONFLICT(id) DO UPDATE SET
                     type = excluded.type,
@@ -1447,6 +1503,8 @@ class ScopeStore:
                     revisions = excluded.revisions,
                     pending_amendment = excluded.pending_amendment,
                     correction_kind = excluded.correction_kind,
+                    links = excluded.links,
+                    evolution = excluded.evolution,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -1478,6 +1536,8 @@ class ScopeStore:
                     revisions_payload,
                     pending_payload,
                     record.correction_kind,
+                    links_payload,
+                    evolution_payload,
                     utc_now_iso(),
                 ),
             )
@@ -1672,6 +1732,8 @@ class ScopeStore:
         record.revisions = redact_structure(list(record.revisions or []))  # type: ignore[assignment]
         if record.pending_amendment is not None:
             record.pending_amendment = redact_structure(record.pending_amendment)  # type: ignore[assignment]
+        record.links = redact_structure(list(record.links or []))  # type: ignore[assignment]
+        record.evolution = redact_structure(list(record.evolution or []))  # type: ignore[assignment]
         # External Markdown (a git pull, a hand-edited file, or a legacy
         # record) enters the active index through this path. A scanner-positive
         # payload must be quarantined before it can affect retrieval, so the
@@ -1803,6 +1865,28 @@ class ScopeStore:
             parsed_revisions = []
         if isinstance(parsed_revisions, list):
             revisions = [dict(item) for item in parsed_revisions if isinstance(item, dict)]
+        links: list[dict[str, Any]] = []
+        try:
+            parsed_links = json.loads(data.get("links") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            parsed_links = []
+        if isinstance(parsed_links, list):
+            for item in parsed_links:
+                if isinstance(item, dict):
+                    links.append(dict(item))
+                elif isinstance(item, str):
+                    links.append({"target": item})
+        evolution: list[dict[str, Any]] = []
+        try:
+            parsed_evolution = json.loads(data.get("evolution") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            parsed_evolution = []
+        if isinstance(parsed_evolution, list):
+            for item in parsed_evolution:
+                if isinstance(item, dict):
+                    evolution.append(dict(item))
+                elif isinstance(item, str):
+                    evolution.append({"target": item})
         pending_raw = data.get("pending_amendment")
         pending_amendment: dict[str, Any] | None = None
         if isinstance(pending_raw, str) and pending_raw:
@@ -1843,6 +1927,8 @@ class ScopeStore:
             revisions=revisions,
             pending_amendment=pending_amendment,
             correction_kind=data.get("correction_kind"),
+            links=links,
+            evolution=evolution,
         )
 
     @staticmethod

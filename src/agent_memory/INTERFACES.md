@@ -49,8 +49,9 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
     - Redacts secrets in `record.summary` and `record.body` via `redact_secrets`.
     - Enforces payload-bound review: a meaningful edit to a previously approved payload restages it; telemetry/version/provenance/location changes do not invalidate the approval.
     - Writes Markdown atomically (`tempfile` + `os.replace`) to `self.scope_dir / rel_path` (if `record.rel_path` changed, removes the old file).
-    - Updates `memories`, `memories_fts`, `file_index`, `entity_graph` (co-occurring entities from eligible records only), and `vector_embeddings`.
+    - Updates `memories`, `memories_fts`, `file_index`, `entity_graph` (co-occurring entities from eligible records only), `vector_embeddings`, and derived `memory_links` edges.
     - Embedding input is always the normalized redacted summary/body content from `embedding_preparation`; telemetry-only writes reuse a fresh vector, while content edits, unknown legacy metadata and backend changes are recomputed under the actual effective space.
+    - After the write it refreshes scope-derived explicit/automatic links (see `memory_links.py`) without modifying any unrelated Markdown.
   - `get_record(self, memory_id: str) -> MemoryRecord | None`
   - `list_records(self, status: str | None = None, type: str | None = None, include_archived: bool = False) -> list[MemoryRecord]`
   - `delete_record(self, memory_id: str) -> bool`: deletes markdown file and all DB rows; retracts durably owned `core.md` bullets.
@@ -59,7 +60,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
     - Scans `memories/{semantic,episodic,skills,staging,archive}` for `.md` files (excluding `core.md`).
     - Compares `(rel_path, mtime_ns, sha256)` against `file_index`.
     - Re-indexes added/modified files, removes DB entries for deleted files, returns `{"added": ..., "updated": ..., "removed": ...}` (plus `"errors"` when a sidecar bundle could not be reconciled safely).
-    - Also reconciles every indexed skill's exact sibling `check.sh` (identity/presence/hash) so sidecar-only add/modify/remove is detected even when `SKILL.md` is unchanged, and retracts ineligible generated `core.md` bullets.
+    - Also reconciles every indexed skill's exact sibling `check.sh` (identity/presence/hash) so sidecar-only add/modify/remove is detected even when `SKILL.md` is unchanged, retracts ineligible generated `core.md` bullets, and rebuilds derived explicit/automatic `memory_links` once per pass.
   - `search_fts(self, query: str, type_filter: str | None = None, limit: int = 30) -> list[tuple[MemoryRecord, float]]`:
     - Runs FTS5 BM25 query (sanitizing FTS5 special characters safely) with `status NOT IN ('archived', 'staged') AND superseded_by IS NULL`.
   - `get_related_entities(self, entities: list[str], limit: int = 10) -> list[str]`: 1-hop expansion from `entity_graph`; only content from eligible (non-staged, non-archived, non-superseded) records contributes.
@@ -101,6 +102,15 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 
 ### Contract for `src/agent_memory/embedding_index.py`
 - `ScopeStore` delegates `upsert_embedding`, `refresh_embedding(s)`, `current_embedding_space`, `embedding_status` and `search_vectors` here. The module reads vector metadata once per refresh pass, never compares rows with a different space key, and regenerates mixed-space rows after a mid-pass provider fallback.
+
+### Contract for `src/agent_memory/memory_links.py`
+- Canonical authored fields on `MemoryRecord`: `links` and `evolution` (lists of `{target, relation?, reason?, at?}` objects; `target`/`id`/`from` accepted on read). Both are serialized only by `to_frontmatter_dict(include_history=True)`, so public recall output and legacy files keep their shape.
+- `normalize_entity(value)` / `normalized_entities(record)`: trimmed, whitespace-collapsed, lower-cased entity/tag labels used to decide shared membership.
+- `parse_wikilinks(text)`: deduplicated memory-ID targets only; titles, paths, inline code spans and fenced code blocks produce nothing. `[[id|label]]` resolves to `id`.
+- `replace_explicit_links(store)`: rebuilds `memory_links` rows with `origin = explicit` from one batched record read; a `via` column records `frontmatter`, `wikilink` or `evolution`. Resolution is exact same-scope ID only; unknown targets stay as `dangling=1` rows and are never traversal candidates. `supersedes`/`superseded_by` produce evolution edges (`promotes` for L3 clones).
+- `recompute_automatic_links(store, *, refresh_embeddings=True)`: scope-wide selection of at most `AUTOMATIC_LIMIT = 3` neighbors per eligible record (`origin = automatic`, `via = embedding`), requiring a shared normalized entity/tag, fresh vectors in the current effective space (fingerprint + dimension exact) and cosine `>= AUTOMATIC_THRESHOLD = 0.65`. Deterministic order is descending cosine then target ID. Rows store score plus effective backend/model/dimensions/algorithm/space key and source/target fingerprints. `None`/zero/non-finite/foreign-space vectors are excluded.
+- `refresh_scope_links(store, *, refresh_embeddings=True)`: rebuilds both authored and automatic edges and returns `{"explicit": n, "automatic": m}`. `ScopeStore.upsert_record`, `delete_record` and `sync` call it so content, entity, membership, lifecycle, deletion and provider changes update every affected source's ranking. It never writes Markdown. A derived `memory_link_state` marker records the effective space, and `links_pending(store)` lets a read-only sync over an unchanged scope skip the rebuild entirely.
+- Inspection: `get_memory_links(store, memory_id=None, *, direction="both", origins=None, include_dangling=False)`, `get_automatic_neighbors(store, id)`, `get_dangling_memory_links(store, id=None)` and `link_status(store)` (effective space + origin counts + dangling count). `ScopeStore` exposes the same names as methods.
 
 ### Contract for `src/agent_memory/retrieval.py`
 - `understand_query(query: str) -> dict[str, Any]`:
