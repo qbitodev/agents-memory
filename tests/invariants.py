@@ -179,8 +179,9 @@ def _scope_violations(
         out.append(f"L4: {row[1]} staged L3 candidates supersede {row[0]}")
 
     # --- Law 6: nonrecursive revision/proposal history --------------------
-    for memory_id, revisions_raw, pending_raw, created_at in q(
-        "SELECT id, revisions, pending_amendment, created_at FROM memories"
+    for memory_id, revisions_raw, pending_raw, created_at, eff_from, eff_to in q(
+        "SELECT id, revisions, pending_amendment, created_at, effective_from, "
+        "effective_to FROM memories"
     ):
         revisions = _json_list(revisions_raw)
         for index, revision in enumerate(revisions):
@@ -193,6 +194,18 @@ def _scope_violations(
             end = _parse_timestamp(revision.get("effective_to"))
             if start is not None and end is not None and end < start:
                 out.append(f"L6: {memory_id} revision {index} interval ends before it starts")
+        # As-of selection relies on a well-formed current interval, and on the
+        # newest snapshot closing exactly where the current revision starts.
+        current_start = _parse_timestamp(eff_from or created_at)
+        current_end = _parse_timestamp(eff_to)
+        if current_start is not None and current_end is not None and current_end < current_start:
+            out.append(f"L6: {memory_id} current interval ends before it starts")
+        if revisions and current_start is not None:
+            newest = revisions[-1]
+            if isinstance(newest, dict):
+                newest_end = _parse_timestamp(newest.get("effective_to"))
+                if newest_end is not None and newest_end != current_start:
+                    out.append(f"L6: {memory_id} newest revision does not meet current activation")
         pending = _json_dict(pending_raw)
         if pending is not None and ("revisions" in pending or "pending_amendment" in pending):
             out.append(f"L6: {memory_id} pending proposal embeds recursive history")

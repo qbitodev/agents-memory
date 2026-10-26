@@ -14,6 +14,7 @@ from .config import RetrievalConfig
 from .eligibility import is_eligible
 from .embedding_preparation import prepare_query_embedding
 from .embeddings import EmbeddingProvider, get_embedding_provider
+from .history import parse_timestamp, select_revision
 from .models import MemoryRecord, SearchResult, SessionWorkingState
 
 if TYPE_CHECKING:  # pragma: no cover - type-only, avoids store import at runtime
@@ -132,18 +133,7 @@ def _utc_now() -> datetime:
 
 
 def _parse_iso(value: str | None) -> datetime | None:
-    if not value:
-        return None
-    try:
-        text = str(value).strip()
-        if text.endswith("Z"):
-            text = text[:-1] + "+00:00"
-        parsed = datetime.fromisoformat(text)
-    except (ValueError, TypeError):
-        return None
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=UTC)
-    return parsed
+    return parse_timestamp(value)
 
 
 def _parse_as_of(value: str | None) -> datetime | None:
@@ -270,36 +260,17 @@ def _eligible(record: MemoryRecord) -> bool:
 
 def _eligible_temporal(
     record: MemoryRecord,
-    as_of_dt: datetime | None = None,
     include_archived: bool = False,
-    store: Any = None,
 ) -> bool:
-    """Return True when ``record`` is eligible under bi-temporal / archive rules."""
-    if as_of_dt is None and not include_archived:
+    """Return True when ``record`` may appear in a current (non-as-of) read.
+
+    As-of reads never use this helper: they select the revision whose
+    half-open validity interval contains the requested instant and therefore
+    match historical content instead of the current FTS row.
+    """
+    if not include_archived:
         return _eligible(record)
-    if record.status == "staged":
-        return False
-    if as_of_dt is not None:
-        created_dt = _parse_iso(record.created_at)
-        if created_dt is not None and created_dt > as_of_dt:
-            return False
-        if record.superseded_by and not include_archived:
-            sup = (
-                _safe_call(store.get_record, record.superseded_by, default=None)
-                if store is not None
-                else None
-            )
-            if isinstance(sup, MemoryRecord):
-                sup_created = _parse_iso(sup.created_at)
-                if sup_created is not None:
-                    return sup_created > as_of_dt
-            updated_dt = _parse_iso(getattr(record, "updated_at", None))
-            return not (updated_dt is not None and updated_dt <= as_of_dt)
-        if record.status == "archived" and not record.superseded_by and not include_archived:
-            updated_dt = _parse_iso(getattr(record, "updated_at", None))
-            return not (updated_dt is not None and updated_dt <= as_of_dt)
-        return True
-    return True
+    return record.status != "staged"
 
 
 def check_record_staleness(
@@ -507,6 +478,68 @@ def _dedupe_records(records: list[MemoryRecord]) -> list[MemoryRecord]:
     return kept
 
 
+def _historical_matches(
+    store: ScopeStore,
+    *,
+    query: str,
+    understood: dict[str, Any],
+    as_of: datetime,
+    type_filter: str | None,
+    candidate_limit: int,
+) -> list[tuple[float, float, MemoryRecord, set[str]]]:
+    """Batch-scan canonical records whose revision was valid at ``as_of``.
+
+    The FTS and vector indexes only describe current content, so scoring
+    historical reads from them would leak future text. Query entity
+    expansion is skipped for the same reason: the derived co-occurrence
+    graph reflects current relationships, not those that existed at the
+    requested instant. Staged (quarantined or pending) records never
+    participate because :func:`select_revision` excludes them.
+    """
+    all_records = _safe_call(
+        store.list_records, type=type_filter, include_archived=True, default=None
+    )
+    if all_records is None:
+        all_records = _safe_call(store.list_records, include_archived=True, default=None)
+    if all_records is None:
+        all_records = _safe_call(store.list_records, default=[])
+    records = [rec for rec in all_records or [] if isinstance(rec, MemoryRecord)]
+    by_id = {rec.id: rec for rec in records}
+
+    q_tokens = [str(token) for token in understood["tokens"]]
+    q_quoted = [str(phrase).lower() for phrase in understood["quoted"]]
+    q_raw = query.strip().lower()
+    expanded_lower = {str(entity).lower() for entity in understood["entities"]}
+    matches: list[tuple[float, float, MemoryRecord, set[str]]] = []
+    for rec in records:
+        if type_filter is not None and rec.type != type_filter:
+            continue
+        selected = select_revision(rec, as_of, by_id=by_id)
+        if selected is None:
+            continue
+        historical = selected.record
+        haystack = f"{historical.summary} {historical.body} {' '.join(historical.entities)}".lower()
+        rec_tokens = {_norm_token(t) for t in TOKEN_RE.findall(haystack) if _norm_token(t)}
+        rec_entities = {str(e).strip().lower() for e in (historical.entities or [])}
+        token_hits = sum(1 for t in q_tokens if t in rec_tokens or t in haystack)
+        phrase_hits = sum(1 for p in q_quoted if p and p in haystack)
+        entity_hits = sum(1 for e in expanded_lower if e in rec_entities or e in haystack)
+        raw_hit = 1 if (q_raw and q_raw in haystack) else 0
+        total_hits = entity_hits * 2 + token_hits + phrase_hits * 2 + raw_hit
+        if total_hits <= 0 and (q_tokens or expanded_lower or q_quoted or q_raw):
+            continue
+        matched: set[str] = set()
+        if token_hits > 0 or phrase_hits > 0 or raw_hit > 0 or not (q_tokens or expanded_lower):
+            matched.add("fts")
+        if entity_hits > 0:
+            matched.add("entity")
+        start_ts = selected.valid_from.timestamp() if selected.valid_from is not None else 0.0
+        matches.append((float(total_hits), start_ts, historical, matched))
+
+    matches.sort(key=lambda item: (-item[0], -item[1], item[2].id))
+    return matches[:candidate_limit]
+
+
 def hybrid_search(
     query: str,
     stores: list[ScopeStore],
@@ -523,8 +556,14 @@ def hybrid_search(
     gathers FTS / entity-recall / vector candidates, fuses ranks with RRF
     (``k = config.rrf_k``), boosts project-scope stores 1.15x over global,
     then applies the deterministic reranker. Archived, staged, and
-    superseded records are filtered out unless ``as_of`` or
-    ``include_archived`` is supplied.
+    superseded records are filtered out unless ``include_archived`` is
+    supplied.
+
+    With ``as_of`` the search is historical: each record's revision valid at
+    that instant is selected through its half-open activation interval and
+    matched by one batch lexical/entity scan. Current-only FTS, vector and
+    entity-graph channels are skipped for that request so future content
+    cannot leak into the past and no historical vector index is required.
     """
     cfg = config or RetrievalConfig()
     provider = embedding_provider or get_embedding_provider()
@@ -555,6 +594,23 @@ def hybrid_search(
         if isinstance(scope, str) and scope in _SCOPE_BOOST:
             boost = _SCOPE_BOOST[scope]
 
+        if as_of_dt is not None:
+            for rank, (_hits, _start, rec, historical_channels) in enumerate(
+                _historical_matches(
+                    store,
+                    query=query,
+                    understood=understood,
+                    as_of=as_of_dt,
+                    type_filter=type_filter,
+                    candidate_limit=candidate_limit,
+                )
+            ):
+                for ch in historical_channels:
+                    rrf_scores[rec.id] += boost / (cfg.rrf_k + rank + 1)
+                    channels[rec.id].add(ch)
+                records[rec.id] = rec
+            continue
+
         expanded: set[str] = {str(entity) for entity in entities}
         related = _safe_call(store.get_related_entities, entities, limit=10, default=[])
         for entity in related or []:
@@ -568,7 +624,7 @@ def hybrid_search(
             if parsed is None:
                 continue
             record = parsed[0]
-            if not _eligible_temporal(record, as_of_dt, include_archived, store):
+            if not _eligible_temporal(record, include_archived):
                 continue
             rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
             records[record.id] = record
@@ -578,7 +634,7 @@ def hybrid_search(
             recalled = _safe_call(store.recall_by_entity, entity, limit=20, default=[])
             for rank, record in enumerate(recalled or []):
                 if not isinstance(record, MemoryRecord) or not _eligible_temporal(
-                    record, as_of_dt, include_archived, store
+                    record, include_archived
                 ):
                     continue
                 rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
@@ -599,13 +655,13 @@ def hybrid_search(
                 if parsed is None:
                     continue
                 record = parsed[0]
-                if not _eligible_temporal(record, as_of_dt, include_archived, store):
+                if not _eligible_temporal(record, include_archived):
                     continue
                 rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
                 records[record.id] = record
                 channels[record.id].add("vector")
 
-        if as_of_dt is not None or include_archived:
+        if include_archived:
             all_records = _safe_call(
                 store.list_records,
                 type=type_filter,
@@ -626,7 +682,7 @@ def hybrid_search(
                     continue
                 if type_filter is not None and rec.type != type_filter:
                     continue
-                if not _eligible_temporal(rec, as_of_dt, include_archived, store):
+                if not _eligible_temporal(rec, include_archived):
                     continue
                 if rec.id in records:
                     continue

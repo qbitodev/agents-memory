@@ -25,6 +25,7 @@ from agent_memory.corrections import (
     close_correction_predecessor,
     is_correction_replacement,
     list_pending_amendments,
+    precise_now_iso,
     reject_pending_amendment,
 )
 from agent_memory.models import (
@@ -1480,6 +1481,13 @@ def review_staging(
         # replacement itself is safely active. L3 promotion clones carry
         # ``supersedes`` too but never replace their source.
         replaces_predecessor = bool(record.supersedes and is_correction_replacement(record))
+        # Activation happens now, not when the staged proposal was created:
+        # historical reads must not see the replacement as valid between its
+        # proposal and this approval. Both sides share one timestamp so the
+        # half-open intervals meet exactly.
+        activation_time = precise_now_iso()
+        if replaces_predecessor:
+            record.effective_from = activation_time
         descriptors = descriptors_for_target(script_state, target_rel)
         bind_payload_approval(record, scripts=descriptors)
         try:
@@ -1502,7 +1510,9 @@ def review_staging(
             }
         predecessor_closure: dict[str, Any] | None = None
         if replaces_predecessor and record.supersedes:
-            predecessor_closure = close_correction_predecessor(store, record.supersedes, saved.id)
+            predecessor_closure = close_correction_predecessor(
+                store, record.supersedes, saved.id, now=activation_time
+            )
             if not predecessor_closure.get("ok"):
                 # The replacement is our own just-approved candidate. Revert it
                 # to staging so the good predecessor stays the only active
