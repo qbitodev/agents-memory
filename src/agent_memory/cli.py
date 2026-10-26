@@ -74,6 +74,15 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["user-stated", "agent-inferred", "verified"],
         default="user-stated",
     )
+    p_add.add_argument(
+        "--trust",
+        choices=["user", "verified_agent"],
+        default="user",
+        help=(
+            "Provenance claim for direct input (default: user). Trust is not "
+            "authentication and never bypasses scanning."
+        ),
+    )
     p_add.add_argument("--entity", action="append", dest="entities", default=None)
     p_add.add_argument(
         "--agent", type=str, default="cli", help="Agent identifier recorded in provenance"
@@ -557,10 +566,19 @@ def _main_impl(argv: list[str] | None = None) -> int:
             entities=args.entities,
             agent=args.agent,
             session_id=args.session_id,
+            trust=args.trust,
         )
         print(
             json.dumps(
-                {"id": rec.id, "status": rec.status, "scope": rec.scope, "rel_path": rec.rel_path},
+                {
+                    "id": rec.id,
+                    "status": rec.status,
+                    "scope": rec.scope,
+                    "rel_path": rec.rel_path,
+                    "trust": rec.source.trust,
+                    "quarantined": rec.is_quarantined,
+                    "security_findings": [dict(item) for item in (rec.security_findings or [])],
+                },
                 indent=2,
             )
         )
@@ -732,6 +750,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     "status": evolved.status,
                     "supersedes": evolved.supersedes,
                     "rel_path": evolved.rel_path,
+                    "trust": evolved.source.trust,
+                    "quarantined": evolved.is_quarantined,
+                    "security_findings": [dict(item) for item in (evolved.security_findings or [])],
                 },
                 indent=2,
             )
@@ -758,7 +779,16 @@ def _main_impl(argv: list[str] | None = None) -> int:
     if args.command == "import-docs":
         repo = Path(args.repo).resolve() if args.repo else None
         recs = eng.import_project_docs(repo_root=repo)
-        print(json.dumps({"imported": len(recs), "ids": [r.id for r in recs]}, indent=2))
+        print(
+            json.dumps(
+                {
+                    "imported": len(recs),
+                    "ids": [r.id for r in recs],
+                    "quarantined": [r.id for r in recs if r.is_quarantined],
+                },
+                indent=2,
+            )
+        )
         return 0
 
     if args.command == "import-transcripts":

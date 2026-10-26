@@ -77,8 +77,9 @@ def memory_add(
     entities: list[str] | None = None,
     session_id: str = "mcp",
     agent: str = "mcp",
+    trust: Literal["user", "verified_agent"] = "user",
 ) -> str:
-    """Explicitly store a memory record (user-stated indexes as verified; agent-inferred indexes as provisional or stages skills)."""
+    """Explicitly store a memory record (user-stated indexes as verified; agent-inferred indexes as provisional or stages skills). ``trust`` (user or verified_agent) is a provenance claim, not authentication, and never bypasses poisoning scanning: scanner-positive payloads are returned with status ``staged``."""
     eng = _engine()
     rec = eng.add(
         content=content,
@@ -88,6 +89,7 @@ def memory_add(
         entities=entities,
         session_id=session_id,
         agent=agent,
+        trust=trust,
     )
     return json.dumps(
         {
@@ -96,6 +98,9 @@ def memory_add(
             "status": rec.status,
             "scope": rec.scope,
             "rel_path": rec.rel_path,
+            "trust": rec.source.trust,
+            "quarantined": rec.is_quarantined,
+            "security_findings": [dict(item) for item in (rec.security_findings or [])],
         },
         indent=2,
     )

@@ -12,6 +12,7 @@ import subprocess
 import urllib.error
 import urllib.request
 from collections.abc import Sequence
+from dataclasses import replace as dataclass_replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
@@ -21,11 +22,13 @@ from agent_memory.models import (
     CandidateAtom,
     MemoryRecord,
     MemorySource,
-    SessionWorkingState,
     TelemetryItem,
+    TrustLevel,
     generate_memory_id,
     utc_now_iso,
 )
+from agent_memory.open_loops import save_open_loops
+from agent_memory.security import apply_quarantine, scan_record
 
 MergeThresholds = tuple[float, float]
 
@@ -743,14 +746,20 @@ def _thresholds(config: RetrievalConfig | None) -> MergeThresholds:
     return (0.88, 0.75)
 
 
-def _atom_record(atom: CandidateAtom, session_id: str, agent: str = "cli") -> MemoryRecord:
-    """Fresh L1 record for an atom, carrying the atom's confidence into its source."""
+def _atom_record(
+    atom: CandidateAtom,
+    session_id: str,
+    agent: str = "cli",
+    trust: TrustLevel = "transcript",
+) -> MemoryRecord:
+    """Fresh L1 record for an atom, carrying its confidence and origin trust."""
     anchor = getattr(atom, "transcript_anchor", None)
     src = MemorySource(
         agent=agent,
         session_id=session_id,
         confidence=atom.confidence,
         transcript_anchor=str(anchor) if anchor else None,
+        trust=trust,
     )
     rec = MemoryRecord(
         id=generate_memory_id(),
@@ -832,7 +841,12 @@ def _stage_l3_candidate(
         status="staged",
         scope=record.scope,
         entities=list(record.entities),
-        source=MemorySource(agent=agent, session_id=session_id),
+        source=MemorySource(
+            agent=agent,
+            session_id=session_id,
+            confidence=record.source.confidence,
+            trust=record.source.trust,
+        ),
         trigger=record.trigger,
         supersedes=record.id,
         ttl_policy="permanent",
@@ -908,13 +922,19 @@ def _merge_atom_into_record(
     session_id: str,
     config: RetrievalConfig | None,
     embedding_provider: Any = None,
-) -> MemoryRecord:
-    """L1 -> L2 deterministic lazy merge: fold the new observation into ``target``."""
-    target.level = "L2"
-    target.recall_count += 1
-    target.version += 1
-    target.last_recalled_at = utc_now_iso()
-    target.entities = list(dict.fromkeys(list(target.entities) + list(atom.entities)))
+    trust: TrustLevel = "transcript",
+    agent: str = "cli",
+) -> tuple[MemoryRecord, list[dict[str, str]]]:
+    """L1 -> L2 deterministic lazy merge: fold the new observation into ``target``.
+
+    The combined payload is scanned before it replaces ``target``. If merging
+    would introduce scanner findings (for example because an unscanned legacy
+    target carries an injection string), the atom is staged as a quarantine
+    record instead and the existing record is left byte-for-byte unchanged.
+    Returns ``(saved_record, findings)``; a non-empty findings list means the
+    merge was refused and ``saved_record`` is the staged atom.
+    """
+    pending = _atom_record(atom, session_id, agent=agent, trust=trust)
     provenance: dict[str, Any] = {
         "merged_session_id": session_id,
         "merged_at": utc_now_iso(),
@@ -923,7 +943,6 @@ def _merge_atom_into_record(
     anchor = getattr(atom, "transcript_anchor", None)
     if anchor:
         provenance["transcript_anchor"] = str(anchor)
-    target.extra_provenance = list(target.extra_provenance) + [provenance]
     combined_body = (target.body or "").strip()
     addition = atom.summary.strip()
     if addition and addition.lower() not in (target.summary or "").lower():
@@ -931,10 +950,27 @@ def _merge_atom_into_record(
             combined_body = f"{combined_body}\n- {addition}"
         else:
             combined_body = f"- {addition}"
-        target.body = combined_body
-    vector = _first_vector(embedding_provider, [target.content]) if embedding_provider else None
-    saved = store.upsert_record(target, embedding=vector)
-    return saved if isinstance(saved, MemoryRecord) else target
+    merged = dataclass_replace(
+        target,
+        level="L2",
+        recall_count=target.recall_count + 1,
+        version=target.version + 1,
+        last_recalled_at=utc_now_iso(),
+        entities=list(dict.fromkeys(list(target.entities) + list(atom.entities))),
+        extra_provenance=list(target.extra_provenance) + [provenance],
+        body=combined_body,
+    )
+    findings = scan_record(merged)
+    if findings:
+        apply_quarantine(pending, findings)
+        saved_pending = store.upsert_record(
+            pending, embedding=_maybe_embedding(embedding_provider, pending.content)
+        )
+        saved = saved_pending if isinstance(saved_pending, MemoryRecord) else pending
+        return saved, [finding.to_dict() for finding in findings]
+    vector = _first_vector(embedding_provider, [merged.content]) if embedding_provider else None
+    saved = store.upsert_record(merged, embedding=vector)
+    return (saved if isinstance(saved, MemoryRecord) else merged), []
 
 
 def ingest_extracted_atoms(
@@ -946,15 +982,25 @@ def ingest_extracted_atoms(
     config: RetrievalConfig | None = None,
     embedding_provider: Any = None,
     agent: str = "cli",
+    trust: TrustLevel = "transcript",
 ) -> dict[str, Any]:
     """Apply the L0 -> L1 -> L2 -> L3 gate rules to extracted atoms.
 
-    Returns a summary dict describing created, merged, staged, suppressed, and superseded
-    memory ids plus the working state written for the session.
+    Every atom is scanned before it can merge into a good record, supersede a
+    predecessor, or append to ``core.md``. Scanner-positive atoms are written
+    as staged quarantine records with stable finding codes; they are reported
+    in both ``staged`` (so existing callers see them pending) and
+    ``quarantined``. ``trust`` describes the extraction origin and defaults to
+    ``transcript`` because atoms come from session text, never direct input.
+
+    Returns a summary dict describing created, merged, staged, quarantined,
+    suppressed, and superseded memory ids plus the working state written for
+    the session.
     """
     created: list[str] = []
     merged: list[str] = []
     staged: list[str] = []
+    quarantined: list[str] = []
     superseded: list[str] = []
     skipped: list[str] = []
     threshold = _thresholds(config)
@@ -975,12 +1021,25 @@ def ingest_extracted_atoms(
             skipped.append("empty-summary")
             continue
 
+        # Scan the full atom payload before any duplicate/contradiction/core
+        # effect. A suspicious atom must not mutate or retire a good record.
+        preview = _atom_record(atom, session_id, agent=agent, trust=trust)
+        findings = scan_record(preview)
+        if findings:
+            apply_quarantine(preview, findings)
+            store.upsert_record(
+                preview, embedding=_maybe_embedding(embedding_provider, preview.content)
+            )
+            quarantined.append(preview.id)
+            staged.append(preview.id)
+            continue
+
         contradiction_target = (
             _get_active(store, atom.contradicts_id) if atom.contradicts_id else None
         )
         if contradiction_target is not None:
             outcome = _handle_contradiction(
-                store, contradiction_target, atom, session_id, agent=agent
+                store, contradiction_target, atom, session_id, agent=agent, trust=trust
             )
             if outcome is None:
                 skipped.append(atom.contradicts_id or "contradiction")
@@ -995,9 +1054,20 @@ def ingest_extracted_atoms(
 
         duplicate = _find_duplicate(store, atom, threshold, embedding_provider)
         if duplicate is not None and not _contradicts(atom, duplicate):
-            merged_record = _merge_atom_into_record(
-                store, duplicate, atom, session_id, config, embedding_provider
+            merged_record, merge_findings_list = _merge_atom_into_record(
+                store,
+                duplicate,
+                atom,
+                session_id,
+                config,
+                embedding_provider,
+                trust=trust,
+                agent=agent,
             )
+            if merge_findings_list:
+                quarantined.append(merged_record.id)
+                staged.append(merged_record.id)
+                continue
             merged.append(merged_record.id)
             if merged_record.recall_count >= promotion_threshold:
                 candidate = _stage_l3_candidate(
@@ -1007,7 +1077,7 @@ def ingest_extracted_atoms(
                     staged.append(candidate.id)
             continue
 
-        record = _atom_record(atom, session_id, agent=agent)
+        record = preview
         action = _apply_status_gate(record)
         vector = _maybe_embedding(embedding_provider, record.content)
         store.upsert_record(record, embedding=vector)
@@ -1018,7 +1088,12 @@ def ingest_extracted_atoms(
         if action == "verified_core":
             _append_core_bullet(store, record)
 
-    state = _save_open_loops(store, session_id, open_loops or [], agent=agent)
+    state, quarantined_loops = save_open_loops(
+        store, session_id, open_loops or [], agent=agent, trust=trust
+    )
+    if quarantined_loops:
+        quarantined.extend(quarantined_loops)
+        staged.extend(quarantined_loops)
     telemetry_summary = apply_telemetry(
         store,
         telemetry or [],
@@ -1032,6 +1107,8 @@ def ingest_extracted_atoms(
         "created": created,
         "merged": merged,
         "staged": staged,
+        "quarantined": quarantined,
+        "quarantined_open_loops": quarantined_loops,
         "superseded": superseded,
         "skipped": skipped,
         "open_loops": (open_loops or [])[:5],
@@ -1257,11 +1334,12 @@ def _handle_contradiction(
     session_id: str,
     embedding_provider: Any = None,
     agent: str = "cli",
+    trust: TrustLevel = "transcript",
 ) -> tuple[MemoryRecord, str] | None:
     """Contradiction handling for provisional (supersede) vs verified (stage) targets."""
     if target.status not in ("provisional", "verified"):
         return None
-    new_record = _atom_record(atom, session_id, agent=agent)
+    new_record = _atom_record(atom, session_id, agent=agent, trust=trust)
     new_record.supersedes = target.id
     new_record.summary = atom.summary
     new_record.status = "provisional" if target.status == "provisional" else "staged"
@@ -1280,81 +1358,6 @@ def _handle_contradiction(
         return saved, "supersede"
     _safe_log_event(store, session_id, saved.id, "harmful", "contradicts verified " + target.id)
     return saved, "stage"
-
-
-def _save_open_loops(
-    store: Any, session_id: str, open_loops: list[str], agent: str = "cli"
-) -> SessionWorkingState | None:
-    """Persist open loops to working state, plus an episodic summary for the session."""
-    loops: list[str] = []
-    for raw_loop in open_loops:
-        s = str(raw_loop).strip()
-        if s.startswith("[") and s.endswith("]"):
-            try:
-                parsed = json.loads(s)
-                if isinstance(parsed, list):
-                    loops.extend(str(x).strip() for x in parsed if str(x).strip())
-                    continue
-            except json.JSONDecodeError:
-                pass
-        if s:
-            loops.append(s)
-    if not loops:
-        return None
-    state: SessionWorkingState | None = None
-    try:
-        existing = store.load_working_state(session_id)
-    except Exception:
-        existing = None
-    base = existing if existing is not None else SessionWorkingState(session_id=session_id)
-    base.open_loops = list(dict.fromkeys(list(base.open_loops) + loops))[:10]
-    base.updated_at = utc_now_iso()
-    try:
-        store.save_working_state(base)
-        state = base
-    except Exception:
-        state = None
-    try:
-        existing_episodic = _find_session_summary(store, session_id)
-        body = "\n".join(f"- {loop}" for loop in loops)
-        if existing_episodic is None:
-            store.upsert_record(
-                MemoryRecord(
-                    id=generate_memory_id(),
-                    type="episodic",
-                    summary=f"Open loops for session {session_id}",
-                    body=body,
-                    level="L1",
-                    status="provisional",
-                    source=MemorySource(agent=agent, session_id=session_id),
-                    ttl_policy="30d",
-                )
-            )
-        else:
-            existing_episodic.body = body
-            existing_episodic.version += 1
-            store.upsert_record(existing_episodic)
-    except Exception:
-        pass
-    return state
-
-
-def _find_session_summary(store: Any, session_id: str) -> MemoryRecord | None:
-    try:
-        records = store.list_records(type="episodic", include_archived=False)
-    except TypeError:
-        records = store.list_records(type="episodic")
-    except Exception:
-        return None
-    for record in records or []:
-        if not isinstance(record, MemoryRecord):
-            continue
-        if session_id in (record.summary or ""):
-            return record
-        if record.source is not None and getattr(record.source, "session_id", "") == session_id:
-            if record.summary.lower().startswith("open loops"):
-                return record
-    return None
 
 
 # ---------------------------------------------------------------------------
@@ -1527,6 +1530,8 @@ def review_staging(
                     "status": r.status,
                     "summary": r.summary,
                     "supersedes": r.supersedes,
+                    "trust": r.source.trust,
+                    "security_findings": [dict(item) for item in (r.security_findings or [])],
                 }
                 for r in staged or []
             ],
@@ -1575,7 +1580,7 @@ def review_staging(
 
 def run_gc(store: Any, archive_days: int = 90) -> dict[str, int]:
     """Garbage-collect a scope: archive stale memories, merge near-duplicates, rotate transcripts."""
-    metrics = {"archived": 0, "merged": 0, "transcripts_rotated": 0, "removed": 0}
+    metrics = {"archived": 0, "merged": 0, "quarantined": 0, "transcripts_rotated": 0, "removed": 0}
     try:
         records = store.list_records(include_archived=False)
     except TypeError:
@@ -1593,7 +1598,9 @@ def run_gc(store: Any, archive_days: int = 90) -> dict[str, int]:
                 metrics["archived"] += 1
             except Exception:
                 pass
-    metrics["merged"] = _merge_near_duplicates(store, active)
+    merged, quarantined = _merge_near_duplicates(store, active)
+    metrics["merged"] = merged
+    metrics["quarantined"] = quarantined
     try:
         scope_dir = Path(store.scope_dir)
     except Exception:
@@ -1611,10 +1618,17 @@ def _is_stale(record: MemoryRecord, cutoff: datetime) -> bool:
     return anchor is not None and anchor < cutoff and record.recall_count == 0
 
 
-def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> int:
-    """Merge near-duplicate active records (same type, extremely high similarity)."""
+def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int, int]:
+    """Merge near-duplicate active records (same type, extremely high similarity).
+
+    Both records are scanned before merging. Scanner-positive content is
+    quarantined instead of merged, so a suspicious legacy duplicate can never
+    be folded into (or retire) a good active record. Returns
+    ``(merged_count, quarantined_count)``.
+    """
     embeddings = _embeddings_module()
     merged = 0
+    quarantined = 0
     by_type: dict[str, list[MemoryRecord]] = {}
     for record in records:
         if record.status not in ("archived", "staged") and not record.superseded_by:
@@ -1625,6 +1639,16 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> int:
                 continue
             for other in group[index + 1 :]:
                 if other.superseded_by or other.status == "archived":
+                    continue
+                findings = scan_record(record) or scan_record(other)
+                if findings:
+                    victim = other if scan_record(other) else record
+                    apply_quarantine(victim, findings)
+                    try:
+                        store.upsert_record(victim)
+                        quarantined += 1
+                    except Exception:
+                        pass
                     continue
                 try:
                     jaccard = embeddings.jaccard_similarity(
@@ -1653,7 +1677,7 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> int:
                         merged += 1
                     except Exception:
                         pass
-    return merged
+    return merged, quarantined
 
 
 def _choose_keeper(a: MemoryRecord, b: MemoryRecord) -> tuple[MemoryRecord, MemoryRecord]:
@@ -1714,7 +1738,7 @@ def import_docs(store: Any, repo_root: Path) -> list[MemoryRecord]:
             status="verified",
             scope="project",
             entities=[f"path:{rel}"] + _entities_from_text(title + "\n" + body)[:8],
-            source=MemorySource(agent="cli", session_id="import"),
+            source=MemorySource(agent="cli", session_id="import", trust="untrusted"),
             ttl_policy="permanent",
             extra_provenance=[
                 {
@@ -1724,6 +1748,9 @@ def import_docs(store: Any, repo_root: Path) -> list[MemoryRecord]:
                 }
             ],
         )
+        findings = scan_record(record)
+        if findings:
+            apply_quarantine(record, findings)
         try:
             imported.append(store.upsert_record(record))
         except Exception:
@@ -1836,7 +1863,7 @@ def import_transcripts(
             seen.add(f.resolve())
             unique.append(f)
 
-    scanned = total_created = total_merged = total_staged = 0
+    scanned = total_created = total_merged = total_staged = total_quarantined = 0
     imported_ids: list[str] = []
     for fpath in unique[: max(1, int(max_sessions))]:
         scanned += 1
@@ -1864,10 +1891,12 @@ def import_transcripts(
             open_loops=extracted.get("open_loops", []),
             embedding_provider=embedding_provider,
             agent=agent,
+            trust="transcript",
         )
         total_created += len(ingested.get("created", []))
         total_merged += len(ingested.get("merged", []))
         total_staged += len(ingested.get("staged", []))
+        total_quarantined += len(ingested.get("quarantined", []))
         imported_ids.append(sid)
 
     return {
@@ -1876,5 +1905,6 @@ def import_transcripts(
         "created": total_created,
         "merged": total_merged,
         "staged": total_staged,
+        "quarantined": total_quarantined,
         "session_ids": imported_ids,
     }

@@ -24,11 +24,12 @@ from .models import (
     ConfidenceType,
     MemoryRecord,
     MemorySource,
-    MemoryStatus,
+    TrustLevel,
     generate_memory_id,
     utc_now_iso,
 )
 from .redaction import redact_secrets
+from .security import apply_quarantine, scan_record
 
 if TYPE_CHECKING:
     from .store import ScopeStore
@@ -235,6 +236,7 @@ def create_skill(
     record_id: str | None = None,
     agent: str = "agent-memory",
     session_id: str = "skill-capture",
+    trust: TrustLevel = "verified_agent",
 ) -> MemoryRecord:
     """Create a procedural skill, index it in ``store``, and return its record.
 
@@ -243,15 +245,40 @@ def create_skill(
     (or ``memories/staging/skills/<slug>/SKILL.md`` when the skill is
     agent-inferred and not yet verified). ``record.summary`` carries the clean
     human-readable title rather than the slug.
+
+    The full payload (steps, trigger, and ``check_script``) is scanned before
+    any file is written. A scanner-positive skill is forced into staging with
+    findings and never writes an active ``SKILL.md``; ``check.sh`` is redacted
+    before it is persisted.
     """
     slug = _slugify(name)
     title = _human_title(name, steps_markdown)
-    staged = (not verified) and (confidence == "agent-inferred")
-    status: MemoryStatus = "staged" if staged else "verified"
+    inferred = (not verified) and (confidence == "agent-inferred")
+    scripts = {"script": str(check_script)} if check_script else None
+    candidate = MemoryRecord(
+        id=record_id if (record_id and str(record_id).startswith("mem_")) else generate_memory_id(),
+        type="procedural",
+        summary=title,
+        body=str(steps_markdown).strip(),
+        status="staged" if inferred else "verified",
+        scope=_store_scope(store),  # type: ignore[arg-type]
+        entities=[f"skill:{slug}"],
+        source=MemorySource(
+            agent=agent,
+            session_id=session_id,
+            turn=0,
+            confidence=confidence,
+            trust=trust,
+        ),
+        trigger=dict(trigger or {}),
+        success_rate=1.0,
+    )
+    findings = scan_record(candidate, scripts=scripts)
+    staged = inferred or bool(findings)
     rel_path = _skill_rel_path(slug, staged)
-    chosen_id = record_id if (record_id and str(record_id).startswith("mem_")) else None
+    chosen_id = candidate.id
     version = 1
-    if chosen_id is None:
+    if not (record_id and str(record_id).startswith("mem_")):
         existing_row = store.conn.execute(
             "SELECT id, version FROM memories WHERE rel_path = ? AND status != 'archived'",
             (rel_path,),
@@ -259,27 +286,19 @@ def create_skill(
         if existing_row is not None:
             chosen_id = str(existing_row[0])
             version = int(existing_row[1] or 1) + 1
-    record = MemoryRecord(
-        id=chosen_id or generate_memory_id(),
-        type="procedural",
-        summary=title,
-        body=str(steps_markdown).strip(),
-        status=status,
-        scope=_store_scope(store),  # type: ignore[arg-type]
-        entities=[f"skill:{slug}"],
-        source=MemorySource(agent=agent, session_id=session_id, turn=0, confidence=confidence),
-        trigger=dict(trigger or {}),
-        success_rate=1.0,
-        version=version,
-    )
-    record = store.upsert_record(record)
+    candidate.id = chosen_id
+    candidate.version = version
+    candidate.status = "staged" if staged else "verified"
+    if findings:
+        apply_quarantine(candidate, findings)
+    record = store.upsert_record(candidate)
     skill_md = Path(store.scope_dir) / rel_path
     _write_atomic(skill_md, _render_skill_md(record, title))
     record.rel_path = rel_path
     store._replace_file_index_row(record, skill_md)
     if check_script:
         check_sh = skill_md.parent / "check.sh"
-        _write_atomic(check_sh, str(check_script))
+        _write_atomic(check_sh, redact_secrets(str(check_script)))
         os.chmod(check_sh, 0o755)
     return record
 
@@ -450,6 +469,27 @@ def _skill_md_candidates(store: ScopeStore, record: MemoryRecord) -> list[Path]:
     return paths
 
 
+def _skill_script_texts(store: ScopeStore, record: MemoryRecord) -> dict[str, str]:
+    """Read every sibling ``check.sh`` for ``record`` so it can be scanned.
+
+    Skill scripts are part of the security-relevant payload: an evolved skill
+    keeps the parent's check script, so a suspicious script must block
+    activation rather than being silently preserved.
+    """
+    scripts: dict[str, str] = {}
+    scope_dir = Path(store.scope_dir)
+    for skill_md in _skill_md_candidates(store, record):
+        script = skill_md.parent / "check.sh"
+        if not script.is_file():
+            continue
+        try:
+            rel = script.relative_to(scope_dir).as_posix()
+            scripts[rel] = script.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+    return scripts
+
+
 def _build_evolved_body(
     parent_body: str,
     pitfall_note: str | None = None,
@@ -483,6 +523,7 @@ def evolve_skill(
     session_id: str = "skill-evolve",
     agent: str = "agent-memory",
     auto_approve: bool = False,
+    trust: TrustLevel = "verified_agent",
 ) -> MemoryRecord | None:
     """Create a versioned self-healing patch (`v+1`) for an existing procedural skill.
 
@@ -492,6 +533,11 @@ def evolve_skill(
     the parent record is archived (`superseded_by=evolved.id`) and the new
     version is promoted directly to `memories/skills/<slug>/SKILL.md` with
     `status="verified"`.
+
+    The evolved body, merged trigger, pitfall note, and any preserved sibling
+    ``check.sh`` are scanned before activation. Scanner-positive content is
+    always staged with findings: ``auto_approve`` is ignored and the good
+    parent is left active and unmodified.
     """
     parent = _resolve_skill(store, skill_id_or_name)
     if parent is None:
@@ -512,8 +558,32 @@ def evolve_skill(
     }
     extra_provenance = [*(parent.extra_provenance or []), provenance_entry]
     scope_dir = Path(store.scope_dir)
+    scripts = _skill_script_texts(store, parent)
+    preview = MemoryRecord(
+        id=generate_memory_id(),
+        type="procedural",
+        summary=parent.summary,
+        body=evolved_body,
+        level=parent.level,
+        status="staged",
+        scope=_store_scope(store),  # type: ignore[arg-type]
+        entities=entities,
+        source=MemorySource(
+            agent=agent,
+            session_id=session_id,
+            turn=0,
+            confidence="agent-inferred",
+            trust=trust,
+        ),
+        supersedes=parent.id,
+        version=new_version,
+        trigger=merged_trigger,
+        extra_provenance=extra_provenance,
+    )
+    preview_findings = scan_record(preview, scripts=scripts)
+    approve = auto_approve and not preview_findings
 
-    if auto_approve:
+    if approve:
         evolved = MemoryRecord(
             id=generate_memory_id(),
             type="procedural",
@@ -528,6 +598,7 @@ def evolve_skill(
                 session_id=session_id,
                 turn=0,
                 confidence="verified",
+                trust=trust,
             ),
             supersedes=parent.id,
             version=new_version,
@@ -606,6 +677,7 @@ def evolve_skill(
             session_id=session_id,
             turn=0,
             confidence="agent-inferred",
+            trust=trust,
         ),
         supersedes=parent.id,
         version=new_version,
@@ -613,6 +685,9 @@ def evolve_skill(
         success_rate=parent.success_rate if parent.success_rate is not None else 1.0,
         extra_provenance=extra_provenance,
     )
+    findings = scan_record(evolved, scripts=scripts)
+    if findings:
+        apply_quarantine(evolved, findings)
     evolved = store.upsert_record(evolved)
     skill_md = scope_dir / rel_path
     _write_atomic(skill_md, _render_skill_md(evolved, parent.summary))
@@ -682,9 +757,19 @@ def record_skill_outcome(
             ]
             record = store.upsert_record(record)
 
+    scope_dir = Path(store.scope_dir)
+    allowed_rels = {rel for rel in (record.rel_path, store.target_rel_path(record)) if rel}
     for skill_md in _skill_md_candidates(store, record):
+        try:
+            rel = skill_md.relative_to(scope_dir).as_posix()
+        except ValueError:
+            continue
+        if rel not in allowed_rels:
+            # A quarantined or staged patch must never rewrite the active
+            # skill artifact just because it shares the skill slug.
+            continue
         _write_atomic(skill_md, _render_skill_md(record, record.summary))
-        if record.rel_path and skill_md == Path(store.scope_dir) / record.rel_path:
+        if record.rel_path and skill_md == scope_dir / record.rel_path:
             store._replace_file_index_row(record, skill_md)
     return record
 
@@ -923,6 +1008,8 @@ def auto_evolve_skills_from_turns(
                     target_skill.id,
                     pitfall_note=pitfall_note,
                     session_id=session_id,
+                    agent="skill-recovery",
+                    trust="transcript",
                 )
                 if patch is not None:
                     staged_patches.append(patch)

@@ -108,6 +108,8 @@ Field semantics:
 | `status` | `provisional` (auto-indexed, decays), `verified` (trusted), `staged` (pending human review), `archived` (cold) |
 | `entities` | `kind:value` tags (`path:…`, `repo:…`, `topic:…`, `error:…`, `symbol:…`, `tool:…`) feeding FTS and the entity graph |
 | `source` | Provenance: which agent, session, turn, and extraction confidence produced the record |
+| `source.trust` | Claimed origin: `user`, `verified_agent`, `transcript`, or `untrusted` (legacy records default to `untrusted`) |
+| `security_findings` / `security_scan` | Scanner results for quarantined records: stable codes with field names, plus `{scanner, version, scanned_at}` metadata |
 | `recall_count` / `ignored_count` | Closed-loop telemetry counters (Section 5.5) |
 | `supersedes` / `superseded_by` | Version chain for contradiction handling (Section 5.3) |
 | `trigger` / `success_rate` / `version` | Skill metadata (Section 6) |
@@ -291,6 +293,21 @@ All storage is strictly local. In agent-driven MCP mode the memory server makes 
 4. **High-entropy assignments for secret-named keys**: `(api_key|secret|password|token|client_secret)\s*[:=]\s*['"]?[A-Za-z0-9_\-/+=]{16,}['"]?`.
 
 `contains_secret(text)` reports whether `redact_secrets` would change a string. Because redaction is a pure regex pass, it is cheap enough to run inline on every transcript line and memory write.
+
+**Recursive redaction.** Content is not only free text: skills carry `trigger` dicts and `extra_provenance` entries, working state carries plans, todos, and open loops. `redact_structure` walks those nested dict/list values so secret-shaped strings are scrubbed wherever they appear before canonical files or the SQLite mirror are written.
+
+**Provenance trust is a claim, not authentication.** Every record records `source.trust` (`user`, `verified_agent`, `transcript`, `untrusted`). Direct CLI/MCP writes default to `user`; imported docs default to `untrusted`; transcript extraction and watcher/auto-skill recovery default to `transcript`; agent-authored skills default to `verified_agent`. A caller can assert `--trust verified_agent`, so the field is honest provenance metadata, not a cryptographic guarantee: it never gates access, only informs review. Records written before the field existed read back as `untrusted` and are rewritten canonically on the next upsert.
+
+**Poisoning scanner and staged quarantine.** `security.py` is dependency-free and heuristic. It scans summary, body, entities, triggers, skill scripts, provenance, and working-state values for instruction override, system-prompt or credential exfiltration, role hijack, deception, safety bypass, destructive/remote-code commands, privilege escalation, hidden Unicode, and base64-encoded instruction payloads (blobs of 80+ characters that decode to mostly-printable text). Findings are stable codes plus a field name, with **no matched text echoed**, so quarantine metadata cannot re-leak the payload. Any scanner-positive payload is written as `status="staged"` (reusing the existing human-review quarantine) instead of being indexed as active memory, and named ingress routes check *before* side effects:
+
+- `memory add` (including procedural add → `create_skill`) and promotion across scopes;
+- consolidation atoms before they merge into an active predecessor, contradiction replacement, and GC near-duplicate merges (a suspicious merge refuses and stages the incoming atom instead of touching the good record);
+- docs/transcript imports and the transcript watcher;
+- markdown dropped into `memories/` and then `sync`/`rebuild` (external files are quarantined and moved out of the active tree); rebuilds do not re-flag findings a human already approved;
+- skill creation/evolution, including auto-approved evolutions (a suspicious preview never rewrites the active skill asset) and recovery from turns;
+- hook working state (suspicious loops are withheld from the live state, clean loops are kept).
+
+The scanner is a false-positive/false-negative-prone heuristic, not a security boundary: novel phrasing, other languages, other encodings, or multi-turn assembly can evade it, and benign docs quoting attack text will be quarantined for review. Only scanner-positive payloads create a new quarantine; clean content keeps its pre-existing confidence/status behavior.
 
 **Physical scope isolation:** project A (`<repo-A>/.agent-memory/memory.db`) and project B (`<repo-B>/.agent-memory/memory.db`) are separate databases. Queries open only the current repo's DB and the global `~/.agent-memory/memory.db`, so cross-project leakage is impossible by construction. In project scopes, git is the audit log: `memories/` and `config.yaml` are committable while `memory.db*`, `working/`, and `transcripts/` are gitignored.
 

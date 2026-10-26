@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from .models import SessionWorkingState, generate_memory_id, utc_now_iso
+from .security import SecurityFinding, merge_findings, quarantine_texts, scan_texts
 from .skills import match_skills
 
 if TYPE_CHECKING:
@@ -154,19 +155,84 @@ def handle_hook_event(
             "matched_skill_ids": [s.id for s in skills],
             "injection": "\n\n".join(s.format_for_injection() for s in skills),
         }
-    state = _working_state(project_store, session_id, payload)
+    clean_payload, suspicious, findings = _filter_working_payload(payload)
+    state = _working_state(project_store, session_id, clean_payload)
     if project_store is not None:
         project_store.save_working_state(state)
+    quarantine_id: str | None = None
+    if suspicious and project_store is not None:
+        staged = quarantine_texts(
+            project_store,
+            suspicious,
+            field="working_state",
+            trust="transcript",
+            agent=str(payload.get("agent") or "hook"),
+            session_id=session_id,
+            summary=f"Quarantined hook working state for session {session_id}",
+        )
+        quarantine_id = staged.id if staged is not None else None
+    security_payload = {
+        "quarantine_id": quarantine_id,
+        "security_findings": [finding.to_dict() for finding in findings],
+    }
     if event == "session-start":
-        return {"ok": True, "event": event, "session_id": session_id, "bundle": bundle}
+        return {
+            "ok": True,
+            "event": event,
+            "session_id": session_id,
+            "bundle": bundle,
+            **security_payload,
+        }
     if event == "post-response":
-        return {"ok": True, "event": event, "session_id": session_id}
+        return {"ok": True, "event": event, "session_id": session_id, **security_payload}
     return {
         "ok": True,
         "event": event,
         "session_id": session_id,
         "consolidation": {"session_id": session_id, "status": "pending_consolidation"},
+        **security_payload,
     }
+
+
+_WORKING_STRING_KEYS = ("plan", "todos", "open_files", "recent_decisions", "open_loops")
+
+
+def _filter_working_payload(
+    payload: dict[str, Any],
+) -> tuple[dict[str, Any], list[str], list[SecurityFinding]]:
+    """Drop scanner-positive working-state values before they reach disk.
+
+    Hook payloads carry free-form session text (plans, todos, open loops) that
+    is injected at the next session start. Suspicious values are withheld from
+    the working state and staged as a quarantine record instead. Returns the
+    filtered payload, the withheld strings, and the findings.
+    """
+    clean = dict(payload)
+    suspicious: list[str] = []
+    findings: list[SecurityFinding] = []
+    for key in _WORKING_STRING_KEYS:
+        if key not in payload:
+            continue
+        value = payload[key]
+        if isinstance(value, list):
+            kept: list[Any] = []
+            for item in value:
+                text = str(item)
+                item_findings = scan_texts({key: text})
+                if item_findings:
+                    suspicious.append(text)
+                    findings = merge_findings(findings, item_findings)
+                else:
+                    kept.append(item)
+            clean[key] = kept
+            continue
+        text = str(value)
+        value_findings = scan_texts({key: text})
+        if value_findings:
+            suspicious.append(text)
+            findings = merge_findings(findings, value_findings)
+            clean[key] = [] if isinstance(value, list) else ""
+    return clean, suspicious, findings
 
 
 def _working_state(
@@ -329,7 +395,12 @@ class TranscriptWatcher:
             if turns:
                 atoms = extract_atoms_fallback(turns)
                 ingest_extracted_atoms(
-                    store, session_id, atoms.get("atoms") or [], atoms.get("open_loops") or []
+                    store,
+                    session_id,
+                    atoms.get("atoms") or [],
+                    atoms.get("open_loops") or [],
+                    agent="transcript-watch",
+                    trust="transcript",
                 )
         except Exception:
             pass

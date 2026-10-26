@@ -6,6 +6,30 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- Provenance trust metadata: `source.trust` (`user | verified_agent | transcript |
+  untrusted`) round-trips through Markdown and SQLite; legacy records read back as
+  `untrusted`. Direct CLI/MCP writes default to `user`, imports to `untrusted`,
+  transcript extraction to `transcript`. Trust is provenance, not authentication.
+- Dependency-free poisoning scanner (`src/agent_memory/security.py`): instruction
+  override, exfiltration, role hijack, deception, safety bypass, destructive and
+  remote-code commands, privilege escalation, hidden Unicode, and base64-encoded
+  instruction payloads. Findings store stable codes and field names only.
+- Staged quarantine on every named ingress route: `memory add`, promotion,
+  imports/watch, markdown sync/rebuild, consolidation merges and contradictions,
+  GC near-duplicate merges, skill creation/evolution/recovery, and hook working
+  state. Scanner-positive payloads are staged for `memory review` before side
+  effects and never overwrite good active predecessors or active skill assets.
+- `memory add --trust` / `memory_add(trust=...)`; `add`, `import-docs`, and
+  `import-transcripts` report `quarantined`; `explain` exposes findings.
+- Recursive secret redaction for nested triggers, provenance, and working state.
+
+### Changed
+- `memory import-docs` now attributes documents to `untrusted` provenance and
+  stages scanner-positive content instead of indexing it.
+- Rebuilds do not re-stage findings a human already reviewed; approved records
+  keep their findings metadata for auditability.
+
 ## [0.2.0] - 2026-10-26
 
 ### Added

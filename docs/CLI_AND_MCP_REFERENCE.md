@@ -35,7 +35,7 @@
 
 | Tool Name | Summary |
 | --- | --- |
-| `memory_add` | Explicitly store a memory record (user-stated indexes as verified; agent-inferred indexes as provisional or stages skills). |
+| `memory_add` | Explicitly store a memory record (user-stated indexes as verified; agent-inferred indexes as provisional or stages skills). ``trust`` (user or verified_agent) is a provenance claim, not authentication, and never bypasses poisoning scanning: scanner-positive payloads are returned with status ``staged``. |
 | `memory_consolidate` | Dual-mode L1 session consolidation. Call with no atoms to receive the extraction schema/prompt, or pass extracted atoms + telemetry to ingest them. |
 | `memory_dispute` | Challenge an inaccurate or harmful memory -> demotes it immediately to staging for human review. |
 | `memory_forget` | Delete a memory record by ID from both the markdown store and SQLite index. |

@@ -16,6 +16,9 @@ MemoryScope = Literal["global", "project"]
 ConfidenceType = Literal["user-stated", "agent-inferred", "verified"]
 TTLPolicy = Literal["session", "30d", "90d", "permanent"]
 TelemetryLabel = Literal["used", "ignored", "harmful"]
+TrustLevel = Literal["user", "verified_agent", "transcript", "untrusted"]
+
+TRUST_LEVELS: tuple[TrustLevel, ...] = ("user", "verified_agent", "transcript", "untrusted")
 
 
 def utc_now_iso() -> str:
@@ -30,6 +33,17 @@ def generate_memory_id(prefix: str = "mem") -> str:
     return f"{prefix}_{ts:012x}_{rand}"
 
 
+def _dict_list(value: Any) -> list[dict[str, Any]]:
+    """Defensively normalize a frontmatter value into a list of dicts."""
+    if not isinstance(value, list):
+        return []
+    return [dict(item) for item in value if isinstance(item, dict)]
+
+
+def _dict_or_none(value: Any) -> dict[str, Any] | None:
+    return dict(value) if isinstance(value, dict) else None
+
+
 @dataclass
 class MemorySource:
     agent: str = "cli"
@@ -38,6 +52,15 @@ class MemorySource:
     confidence: ConfidenceType = "user-stated"
     transcript_path: str | None = None
     transcript_anchor: str | None = None
+    trust: TrustLevel = "untrusted"
+    """Provenance claim about where this content came from.
+
+    This is *not* authentication and it is deliberately independent of
+    ``confidence``: a record written directly through the CLI/MCP ``add``
+    surface is caller-claimed ``user`` trust, extraction/transcript input is
+    ``transcript``, and unknown/imported Markdown is ``untrusted``. Legacy
+    records without the field default conservatively to ``untrusted``.
+    """
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -45,6 +68,7 @@ class MemorySource:
             "session_id": self.session_id,
             "turn": self.turn,
             "confidence": self.confidence,
+            "trust": self.trust,
         }
         if self.transcript_path is not None:
             out["transcript_path"] = self.transcript_path
@@ -56,6 +80,8 @@ class MemorySource:
     def from_dict(cls, data: dict[str, Any] | None) -> MemorySource:
         if not data:
             return cls()
+        raw_trust = str(data.get("trust", "")).strip()
+        trust: TrustLevel = raw_trust if raw_trust in TRUST_LEVELS else "untrusted"
         return cls(
             agent=str(data.get("agent", "cli")),
             session_id=str(data.get("session_id", "manual")),
@@ -67,6 +93,7 @@ class MemorySource:
             transcript_anchor=str(data["transcript_anchor"])
             if data.get("transcript_anchor") is not None
             else None,
+            trust=trust,
         )
 
 
@@ -92,6 +119,8 @@ class MemoryRecord:
     success_rate: float | None = None
     version: int = 1
     extra_provenance: list[dict[str, Any]] = field(default_factory=list)
+    security_findings: list[dict[str, Any]] = field(default_factory=list)
+    security_scan: dict[str, Any] | None = None
     rel_path: str | None = None
 
     @property
@@ -100,6 +129,11 @@ class MemoryRecord:
         if self.body and self.body.strip():
             return f"{self.summary.strip()}\n\n{self.body.strip()}"
         return self.summary.strip()
+
+    @property
+    def is_quarantined(self) -> bool:
+        """True when this record was staged because the poisoning scanner flagged it."""
+        return bool(self.security_findings)
 
     def to_frontmatter_dict(self) -> dict[str, Any]:
         meta: dict[str, Any] = {
@@ -125,6 +159,10 @@ class MemoryRecord:
             meta["success_rate"] = self.success_rate
         if self.extra_provenance:
             meta["extra_provenance"] = self.extra_provenance
+        if self.security_findings:
+            meta["security_findings"] = [dict(item) for item in self.security_findings]
+        if self.security_scan:
+            meta["security_scan"] = dict(self.security_scan)
         return meta
 
     def to_markdown(self) -> str:
@@ -214,6 +252,8 @@ class MemoryRecord:
             else None,
             version=int(meta.get("version", 1)),
             extra_provenance=list(meta.get("extra_provenance") or []),
+            security_findings=_dict_list(meta.get("security_findings")),
+            security_scan=_dict_or_none(meta.get("security_scan")),
             rel_path=rel_path,
         )
 

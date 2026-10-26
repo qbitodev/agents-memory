@@ -33,7 +33,15 @@ from .models import (
     SessionWorkingState,
     utc_now_iso,
 )
-from .redaction import redact_secrets
+from .redaction import redact_secrets, redact_structure
+from .security import (
+    SCANNER_NAME,
+    SCANNER_VERSION,
+    apply_quarantine,
+    has_current_scan,
+    merge_findings,
+    scan_record,
+)
 
 __all__ = ["ScopeStore", "tokenize_entities_and_terms"]
 
@@ -628,6 +636,8 @@ class ScopeStore:
                     success_rate REAL,
                     extra_provenance TEXT NOT NULL DEFAULT '[]',
                     version INTEGER NOT NULL DEFAULT 1,
+                    security_findings TEXT NOT NULL DEFAULT '[]',
+                    security_scan TEXT,
                     updated_at TEXT NOT NULL
                 );
 
@@ -693,6 +703,26 @@ class ScopeStore:
                     # Extension loaded but the vec0 module name is not
                     # available in this sqlite build; fall back to JSON.
                     self._vec_available = False
+            self._ensure_security_columns()
+
+    def _ensure_security_columns(self) -> None:
+        """Additively migrate pre-0.3 databases with the security metadata columns.
+
+        ``CREATE TABLE IF NOT EXISTS`` does not add columns to an existing
+        database, so a store created before provenance findings existed must
+        be upgraded in place. Defaults keep legacy rows readable without
+        rewriting their Markdown.
+        """
+        columns = {
+            str(row["name"]) for row in self.conn.execute("PRAGMA table_info(memories)").fetchall()
+        }
+        with self.conn:
+            if "security_findings" not in columns:
+                self.conn.execute(
+                    "ALTER TABLE memories ADD COLUMN security_findings TEXT NOT NULL DEFAULT '[]'"
+                )
+            if "security_scan" not in columns:
+                self.conn.execute("ALTER TABLE memories ADD COLUMN security_scan TEXT")
 
     # ----------------------------------------------------------------- lifecycle
 
@@ -821,6 +851,15 @@ class ScopeStore:
             redact_secrets(str(entity)) if isinstance(entity, str) else entity
             for entity in (record.entities or [])
         ]
+        # Nested frontmatter (trigger, provenance, findings, scan metadata)
+        # can also carry secret material — a recovered command in a trigger or
+        # a merged summary in provenance. Redact the whole structure.
+        if record.trigger is not None:
+            record.trigger = redact_structure(record.trigger)  # type: ignore[assignment]
+        record.extra_provenance = redact_structure(list(record.extra_provenance or []))  # type: ignore[assignment]
+        record.security_findings = redact_structure(list(record.security_findings or []))  # type: ignore[assignment]
+        if record.security_scan is not None:
+            record.security_scan = redact_structure(record.security_scan)  # type: ignore[assignment]
 
         # 2. Resolve canonical path (always — callers may set
         #    ``record.rel_path`` for round-tripping, but the canonical path
@@ -1299,7 +1338,8 @@ class ScopeStore:
         working = self.scope_dir / "working"
         working.mkdir(parents=True, exist_ok=True)
         path = working / f"{state.session_id}.json"
-        _atomic_write_text(path, json.dumps(state.to_dict(), indent=2, sort_keys=False))
+        payload = redact_structure(state.to_dict())
+        _atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=False))
         return path
 
     def load_working_state(self, session_id: str = "latest") -> SessionWorkingState | None:
@@ -1403,6 +1443,10 @@ class ScopeStore:
             trigger_payload = json.dumps(record.trigger, default=str)
         success_rate = record.success_rate
         extra = json.dumps(list(record.extra_provenance), default=str)
+        findings = json.dumps(list(record.security_findings or []), default=str)
+        scan_payload = (
+            json.dumps(record.security_scan, default=str) if record.security_scan else None
+        )
         with self.conn:
             self.conn.execute(
                 """
@@ -1411,9 +1455,9 @@ class ScopeStore:
                     entities, source, rel_path, created_at, last_recalled_at,
                     recall_count, ignored_count, supersedes, superseded_by,
                     ttl_policy, trigger_json, success_rate, extra_provenance,
-                    version, updated_at
+                    version, security_findings, security_scan, updated_at
                 ) VALUES (
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 )
                 ON CONFLICT(id) DO UPDATE SET
                     type = excluded.type,
@@ -1436,6 +1480,8 @@ class ScopeStore:
                     success_rate = excluded.success_rate,
                     extra_provenance = excluded.extra_provenance,
                     version = excluded.version,
+                    security_findings = excluded.security_findings,
+                    security_scan = excluded.security_scan,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -1460,6 +1506,8 @@ class ScopeStore:
                     success_rate,
                     extra,
                     int(record.version),
+                    findings,
+                    scan_payload,
                     utc_now_iso(),
                 ),
             )
@@ -1601,6 +1649,19 @@ class ScopeStore:
             redact_secrets(str(entity)) if isinstance(entity, str) else entity
             for entity in (record.entities or [])
         ]
+        if record.trigger is not None:
+            record.trigger = redact_structure(record.trigger)  # type: ignore[assignment]
+        record.extra_provenance = redact_structure(list(record.extra_provenance or []))  # type: ignore[assignment]
+        record.security_findings = redact_structure(list(record.security_findings or []))  # type: ignore[assignment]
+        if record.security_scan is not None:
+            record.security_scan = redact_structure(record.security_scan)  # type: ignore[assignment]
+        # External Markdown (a git pull, a hand-edited file, or a legacy
+        # record) enters the active index through this path. A scanner-positive
+        # payload must be quarantined before it can affect retrieval, so the
+        # canonical file is rewritten under staging/ with its findings.
+        if self._apply_ingress_security(record):
+            self._quarantine_indexed_file(record, abs_path, rel)
+            return True
         # Re-tokenise if ``record.entities`` is empty so FTS5 has something to
         # search; otherwise trust the persisted frontmatter.
         if not record.entities:
@@ -1621,6 +1682,37 @@ class ScopeStore:
         if prior is None:
             self.upsert_embedding(record.id, _fallback_embedding(record))
         return True
+
+    def _apply_ingress_security(self, record: MemoryRecord) -> bool:
+        """Quarantine a scanner-positive record that arrived through sync.
+
+        Returns ``True`` when the record was newly quarantined (the caller must
+        persist it through :meth:`upsert_record`). Records that already carry
+        current scan metadata are left exactly as stored, so an explicitly
+        approved payload is not silently restaged on every rebuild. A scanner
+        version bump re-scans previously flagged payloads, matching the
+        documented "new findings require review" rule.
+        """
+        stored = list(record.security_findings or [])
+        if has_current_scan(record):
+            return False
+        findings = scan_record(record)
+        if not findings:
+            return False
+        apply_quarantine(record, merge_findings(stored, findings))
+        record.security_scan = {
+            "scanner": SCANNER_NAME,
+            "version": SCANNER_VERSION,
+            "scanned_at": utc_now_iso(),
+        }
+        return True
+
+    def _quarantine_indexed_file(self, record: MemoryRecord, abs_path: Path, rel: str) -> None:
+        """Persist a quarantined record and remove the original active file."""
+        self.upsert_record(record)
+        if record.rel_path and record.rel_path != rel and abs_path.is_file():
+            with contextlib.suppress(OSError):
+                abs_path.unlink()
 
     def _row_to_record(self, row: sqlite3.Row | dict[str, Any] | None) -> MemoryRecord:
         if row is None:
@@ -1646,6 +1738,23 @@ class ScopeStore:
             extra_provenance = []
         if not isinstance(extra_provenance, list):
             extra_provenance = []
+        try:
+            security_findings = json.loads(data.get("security_findings") or "[]")
+        except json.JSONDecodeError:
+            security_findings = []
+        if not isinstance(security_findings, list):
+            security_findings = []
+        security_scan_raw = data.get("security_scan")
+        security_scan: dict[str, Any] | None = None
+        if isinstance(security_scan_raw, str) and security_scan_raw:
+            try:
+                parsed_scan = json.loads(security_scan_raw)
+            except json.JSONDecodeError:
+                parsed_scan = None
+            if isinstance(parsed_scan, dict):
+                security_scan = parsed_scan
+        elif isinstance(security_scan_raw, dict):
+            security_scan = dict(security_scan_raw)
         return MemoryRecord(
             id=data["id"],
             type=data["type"],
@@ -1667,6 +1776,8 @@ class ScopeStore:
             success_rate=data.get("success_rate"),
             version=int(data.get("version") or 1),
             extra_provenance=[dict(e) for e in extra_provenance if isinstance(e, dict)],
+            security_findings=[dict(e) for e in security_findings if isinstance(e, dict)],
+            security_scan=security_scan,
             rel_path=data.get("rel_path"),
         )
 

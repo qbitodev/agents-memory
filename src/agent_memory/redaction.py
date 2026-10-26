@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 from typing import Final
 
-__all__ = ["redact_secrets", "contains_secret"]
+__all__ = ["redact_secrets", "contains_secret", "redact_structure"]
 
 
 # PEM private key blocks (multi-line, bounded by BEGIN/END markers).
@@ -111,3 +111,21 @@ def redact_secrets(text: str) -> str:
 def contains_secret(text: str) -> bool:
     """Return ``True`` when ``text`` would be modified by :func:`redact_secrets`."""
     return redact_secrets(text) != text
+
+
+def redact_structure(value: object) -> object:
+    """Recursively redact every string inside a JSON-like structure.
+
+    Frontmatter carries nested provenance, trigger payloads, and security
+    metadata in addition to the human-readable summary/body. Redacting the
+    whole structure — not just the top-level strings — keeps seeded secrets
+    out of ``extra_provenance``, triggers, skill scripts, and finding records.
+    Non-string scalars are returned unchanged.
+    """
+    if isinstance(value, str):
+        return redact_secrets(value)
+    if isinstance(value, list):
+        return [redact_structure(item) for item in value]
+    if isinstance(value, dict):
+        return {redact_secrets(str(key)): redact_structure(item) for key, item in value.items()}
+    return value

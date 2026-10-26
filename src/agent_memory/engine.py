@@ -35,6 +35,7 @@ from agent_memory.models import (
     MemoryType,
     SearchResult,
     TelemetryItem,
+    TrustLevel,
     generate_memory_id,
 )
 from agent_memory.retrieval import (
@@ -43,6 +44,7 @@ from agent_memory.retrieval import (
     format_results_within_budget,
     hybrid_search,
 )
+from agent_memory.security import apply_quarantine, has_current_scan, scan_record
 from agent_memory.skills import auto_evolve_skills_from_turns, create_skill, evolve_skill
 from agent_memory.store import ScopeStore, tokenize_entities_and_terms
 
@@ -387,7 +389,17 @@ class MemoryEngine:
         agent: str = "cli",
         turn: int = 0,
         trigger: dict[str, Any] | None = None,
+        trust: TrustLevel = "user",
     ) -> MemoryRecord:
+        """Explicitly add a memory record.
+
+        ``trust`` records the caller's provenance claim (``user`` for direct
+        CLI/MCP input, ``verified_agent`` when an agent explicitly submits its
+        own verified output). Trust is independent of confidence and is never
+        an authentication proof. The complete payload is scanned before the
+        write; scanner-positive content is staged with findings and returned
+        with ``status="staged"`` instead of being indexed as active.
+        """
         store = self.target_store(scope)
         lines = [ln for ln in content.strip().splitlines() if ln.strip()]
         summary = lines[0].lstrip("#").strip() if lines else content.strip()
@@ -407,6 +419,7 @@ class MemoryEngine:
                     verified=(confidence in ("user-stated", "verified")),
                     agent=agent,
                     session_id=session_id,
+                    trust=trust,
                 )
             except TypeError:
                 return create_skill(
@@ -450,14 +463,20 @@ class MemoryEngine:
                 session_id=session_id,
                 turn=turn,
                 confidence=confidence,
+                trust=trust,
             ),
             extra_provenance=extra_prov,
+            trigger=trigger,
         )
+        findings = scan_record(rec)
+        if findings:
+            apply_quarantine(rec, findings)
         vec = None
         if self.embedding_provider is not None:
             vec = self.embedding_provider.embed_query(rec.summary)
         record_analytics_event("memory.add", {"type": type, "scope": store.scope})
-        return store.upsert_record(rec, embedding=vec)
+        saved = store.upsert_record(rec, embedding=vec)
+        return saved if isinstance(saved, MemoryRecord) else rec
 
     def forget(self, memory_id: str) -> bool:
         for store in self.active_stores():
@@ -499,6 +518,36 @@ class MemoryEngine:
             return {"ok": False, "error": "id_exists_in_target", "id": memory_id}
 
         promoted = dataclass_replace(record, scope=target.scope, rel_path=None)
+        # An already-reviewed (or already-quarantined) payload keeps its
+        # payload-bound review state across a scope transfer. Fresh content
+        # is scanned before it can become active in the target scope.
+        findings = [] if has_current_scan(record) else scan_record(promoted)
+        if findings:
+            # Never move suspicious content into the target as active memory,
+            # and never remove the source record: the reviewable copy is
+            # staged in the target and the original stays untouched.
+            apply_quarantine(promoted, findings)
+            vec = (
+                self.embedding_provider.embed_query(promoted.summary)
+                if self.embedding_provider is not None
+                else None
+            )
+            staged = target.upsert_record(promoted, embedding=vec)
+            record_analytics_event(
+                "memory.promote", {"from": source_store.scope, "to": target.scope, "copy": True}
+            )
+            return {
+                "ok": False,
+                "error": "quarantined",
+                "id": staged.id,
+                "from_scope": source_store.scope,
+                "to_scope": target.scope,
+                "rel_path": staged.rel_path,
+                "status": staged.status,
+                "quarantined": True,
+                "source_preserved": True,
+                "security_findings": [dict(item) for item in staged.security_findings],
+            }
         vec = (
             self.embedding_provider.embed_query(promoted.summary)
             if self.embedding_provider is not None
@@ -658,6 +707,9 @@ class MemoryEngine:
                     "file_path": str(store.scope_dir / rec.rel_path) if rec.rel_path else None,
                     "source": rec.source.to_dict(),
                     "extra_provenance": rec.extra_provenance,
+                    "security_findings": [dict(item) for item in (rec.security_findings or [])],
+                    "security_scan": rec.security_scan,
+                    "quarantined": rec.is_quarantined,
                     "supersedes_chain": chain,
                     "superseded_by": rec.superseded_by,
                     "recall_count": rec.recall_count,
@@ -680,6 +732,7 @@ class MemoryEngine:
         auto_approve: bool = False,
         scope: MemoryScope = "project",
         session_id: str = "cli",
+        trust: TrustLevel = "user",
     ) -> MemoryRecord | None:
         return evolve_skill(
             self.target_store(scope),
@@ -689,6 +742,7 @@ class MemoryEngine:
             trigger_updates=trigger_updates,
             session_id=session_id,
             auto_approve=auto_approve,
+            trust=trust,
         )
 
     def import_session_transcripts(

@@ -150,15 +150,16 @@ Options: `--limit N` (default 20).
 
 ### `memory add <content>`
 
-Explicitly store a memory. `user-stated` confidence indexes as `verified`; `agent-inferred` indexes as `provisional`; procedural content becomes a staged skill.
+Explicitly store a memory. `user-stated` confidence indexes as `verified`; `agent-inferred` indexes as `provisional`; procedural content becomes a staged skill. Direct writes carry `trust=user` by default. A scanner-positive payload (prompt injection, exfiltration, destructive commands, hidden or encoded instructions) is saved as `staged` for `memory review` instead of being indexed as active memory, and the output reports `quarantined` with stable finding codes.
 
 ```bash
 memory add "Always run pnpm dlx instead of npx" --type semantic --scope project
 memory add "Fixed EADDRINUSE by freeing port 8080" --type episodic --entity path:src/server.py
 memory add "Always use .venv/bin/pytest" --agent droid --session-id ses_8f3a
+memory add "Docs mirror is canonical" --trust verified_agent
 ```
 
-Options: `--type {semantic,episodic,procedural}` (default `semantic`), `--scope {project,global}` (default `project`), `--confidence {user-stated,agent-inferred,verified}` (default `user-stated`), `--entity <entity>` (repeatable), `--agent <agent>` (default `cli`), `--session-id <session>` (default `manual`). `--agent` and `--session-id` are recorded in the memory's provenance.
+Options: `--type {semantic,episodic,procedural}` (default `semantic`), `--scope {project,global}` (default `project`), `--confidence {user-stated,agent-inferred,verified}` (default `user-stated`), `--trust {user,verified_agent}` (default `user`; provenance metadata, not authentication), `--entity <entity>` (repeatable), `--agent <agent>` (default `cli`), `--session-id <session>` (default `manual`). `--agent` and `--session-id` are recorded in the memory's provenance.
 
 ### `memory forget <id>`
 
@@ -464,13 +465,13 @@ Retrieve all active memories and 1-hop related entities for an entity (e.g. `pat
 {"entity": "path:src/auth/jwt.py", "limit": 20}
 ```
 
-### `memory_add(content, type?, scope?, confidence?, entities?, session_id?, agent?)`
+### `memory_add(content, type?, scope?, confidence?, trust?, entities?, session_id?, agent?)`
 
-Explicitly store a memory record (`user-stated` indexes as `verified`; `agent-inferred` indexes as `provisional` or stages skills). Returns the new record's id, status, scope, and path. `session_id` and `agent` (both default `mcp`) are recorded in the record's provenance — they are the MCP counterparts of the CLI's `memory add --session-id` and `--agent` flags, and `memory explain <id>` reads them back.
+Explicitly store a memory record (`user-stated` indexes as `verified`; `agent-inferred` indexes as `provisional` or stages skills). Returns the new record's id, status, scope, and path. `trust` (`user` or `verified_agent`, default `user`) is provenance metadata, not authentication. A scanner-positive payload is returned with `quarantined: true` and staged for review instead of being indexed. `session_id` and `agent` (both default `mcp`) are recorded in the record's provenance — they are the MCP counterparts of the CLI's `memory add --session-id` and `--agent` flags, and `memory explain <id>` reads them back.
 
 ```json
 {"content": "Always use pnpm instead of npx", "type": "semantic", "scope": "project",
- "confidence": "user-stated", "entities": ["topic:tooling"], "session_id": "ses_8f3a", "agent": "droid"}
+ "confidence": "user-stated", "trust": "verified_agent", "entities": ["topic:tooling"], "session_id": "ses_8f3a", "agent": "droid"}
 ```
 
 ### `memory_forget(id)`
@@ -569,7 +570,9 @@ Targets: Recall@5 (semantic) ≥ 0.85, Recall@5 (episodic) ≥ 0.70, Precision@5
 
 ## Privacy & Security
 
-All storage is strictly local; the memory server itself makes zero external network calls. Secrets (API keys, bearer tokens, PEM blocks, high-entropy `api_key = ...` assignments) are redacted to `[REDACTED]` before anything touches disk — in transcripts and in memory content alike. Project scopes are physically isolated SQLite databases, so cross-project leakage is impossible by construction. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#security--secret-redaction) for the full redaction pipeline.
+All storage is strictly local; the memory server itself makes zero external network calls. Secrets (API keys, bearer tokens, PEM blocks, high-entropy `api_key = ...` assignments) are redacted to `[REDACTED]` before anything touches disk — in transcripts, memory content, nested skill triggers, provenance, and working state alike. Project scopes are physically isolated SQLite databases, so cross-project leakage is impossible by construction.
+
+Records also carry `source.trust` (`user`, `verified_agent`, `transcript`, `untrusted`) as provenance metadata, not authentication. A dependency-free heuristic scanner stages scanner-positive payloads (prompt injection, exfiltration, destructive commands, hidden or encoded instructions) for `memory review` instead of indexing them as active memory; findings record stable codes only, never the matched text. Detection is best-effort, so a clean scan is not proof of safety. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#security--secret-redaction) for the redaction pipeline, quarantine ingress routes, and scanner limitations.
 
 ## Contributing
 

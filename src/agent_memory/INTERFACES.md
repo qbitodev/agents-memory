@@ -126,22 +126,24 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
   - Tier 1 (Agent-driven MCP): returns instructions, JSON schema for `atoms` (`<=10`), `open_loops`, and `telemetry` (`used | ignored | harmful`) for the active agent to extract.
 - `extract_atoms_fallback(transcript_turns: list[dict[str, Any]], config: ExtractorConfig | None = None) -> dict[str, Any]`:
   - Implements Tier 2 (headless CLI subprocess if `config.cli_command` is set), Tier 3 (`urllib.request` POST to `config.api_base_url` if set), and deterministic heuristic extraction fallback (extracting user preference statements, resolved errors, decisions, and open TODOs from transcript turns when no external CLI/API is configured).
-- `ingest_extracted_atoms(store: ScopeStore, session_id: str, atoms: list[CandidateAtom | dict[str, Any]], open_loops: list[str] | None = None, telemetry: list[TelemetryItem | dict[str, Any]] | None = None, config: RetrievalConfig | None = None, embedding_provider: Any = None) -> dict[str, Any]`:
+- `ingest_extracted_atoms(store: ScopeStore, session_id: str, atoms: list[CandidateAtom | dict[str, Any]], open_loops: list[str] | None = None, telemetry: list[TelemetryItem | dict[str, Any]] | None = None, config: RetrievalConfig | None = None, embedding_provider: Any = None, agent: str = "cli", trust: TrustLevel = "transcript") -> dict[str, Any]`:
   - Applies L0 -> L1 -> L2 -> L3 gate rules:
-    1. **L1 -> L2 deterministic lazy merge**: checks existing active records in `store`. If cosine similarity >= `0.88` or `jaccard_similarity >= 0.75` (same type and non-contradicting), merges the new observation into the existing record (`level="L2"`, increments `recall_count`, merges `entities` and `extra_provenance`). If `recall_count >= 3`, also creates/stages an L3 promotion candidate in `memories/staging/`.
+    0. **Ingress scan**: the full atom payload (summary, body, entities, trigger, provenance) is scanned before any duplicate/contradiction/core effect. Scanner-positive atoms are written as `status="staged"` quarantine records with findings, never merged or used to retire a good predecessor; they appear in both `staged` and `quarantined`.
+    1. **L1 -> L2 deterministic lazy merge**: checks existing active records in `store`. If cosine similarity >= `0.88` or `jaccard_similarity >= 0.75` (same type and non-contradicting), merges the new observation into the existing record (`level="L2"`, increments `recall_count`, merges `entities` and `extra_provenance`). If the merge result scans positive, the target is left untouched and the atom is staged instead. If `recall_count >= 3`, also creates/stages an L3 promotion candidate in `memories/staging/`.
     2. **Contradiction handling**: if `atom.contradicts_id` is set (or opposite preference detected on identical entity/topic):
        - If target record has `status == "provisional"`, creates new record with `supersedes=target.id` and calls `store.archive_record(target.id, superseded_by=new_record.id)`.
        - If target record has `status == "verified"`, writes candidate to `memories/staging/` (`status="staged"`) so human `memory review` decides.
+       - The new candidate is scanned first; a suspicious candidate cannot supersede the target.
     3. **Normal L1 indexing**:
        - `type == "procedural"` -> written with `status="staged"` (`memories/staging/`).
        - `confidence == "user-stated"` -> written with `status="verified"` (and staged for `core.md` if foundational).
        - Otherwise (`agent-inferred`, `episodic` or `semantic`) -> written with `status="provisional"` and indexed immediately.
-    4. **Open loops**: saves `open_loops` to working state / episodic summary.
+    4. **Open loops**: splits clean loops (working state + episodic summary) from scanner-positive loops (quarantined record), so suspicious text never enters active working memory.
     5. **Telemetry (`apply_telemetry`)**: processes `telemetry` list (`used` -> `recall_count++`, `last_recalled_at=utc_now_iso()`, stages for L3 if `recall_count >= 3`; `ignored` -> `ignored_count++`; `harmful` -> demotes record to `status="staged"` for review).
 - `dispute_memory(store: ScopeStore, memory_id: str, reason: str, session_id: str = "manual") -> MemoryRecord | None`:
   - Logs `harmful` recall event, changes `status` to `"staged"`, moves file to `memories/staging/`, records dispute reason.
 - `review_staging(store: ScopeStore, action: Literal["list", "approve", "reject"] = "list", memory_id: str | None = None, promote_to_core: bool = False) -> dict[str, Any]`:
-  - Lists staged items (`status="staged"`), approves (`status="verified"`, moves from `staging/` to active folder, optionally appends concise bullet to `core.md` respecting <=20 lines), or rejects (`store.delete_record(memory_id)`).
+  - Lists staged items (`status="staged"`, including each item's `trust` and `security_findings`), approves (`status="verified"`, moves from `staging/` to active folder, optionally appends concise bullet to `core.md` respecting <=20 lines), or rejects (`store.delete_record(memory_id)`). Approval keeps the recorded trust and findings metadata for auditability.
 - `run_gc(store: ScopeStore, archive_days: int = 90) -> dict[str, int]`:
   - Archives unrecalled episodic/provisional memories older than `archive_days`, merges near-duplicates, rotates transcripts older than `archive_days`.
 - `import_docs(store: ScopeStore, repo_root: Path) -> list[MemoryRecord]`:
