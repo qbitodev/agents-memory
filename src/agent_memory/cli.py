@@ -21,6 +21,7 @@ from agent_memory.disclosure import (
     project_record,
     project_search_results,
 )
+from agent_memory.doctor import DoctorError, run_doctor
 from agent_memory.engine import MemoryEngine
 from agent_memory.eval_harness import run_eval
 from agent_memory.install import check_all, install_all, uninstall_all
@@ -405,6 +406,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_snap_restore.add_argument("--reason", type=str, default=None)
 
+    # doctor
+    p_doctor = sub.add_parser(
+        "doctor",
+        parents=[sub_common],
+        help="Diagnose canonical and derived vault health without synchronizing",
+    )
+    p_doctor.add_argument("--scope", choices=["project", "global"], default="project")
+    p_doctor.add_argument(
+        "--fix",
+        action="store_true",
+        help="Rebuild only repairable derived index/vector/link drift, then report what remains",
+    )
+
     # drill-down
     p_dd = sub.add_parser(
         "drill-down",
@@ -687,6 +701,24 @@ def _run_snapshot(args: argparse.Namespace) -> int:
     return 0 if result.get("ok") else 1
 
 
+def _run_doctor(args: argparse.Namespace) -> int:
+    """Dispatch doctor before any MemoryEngine construction.
+
+    Diagnosis may open an existing database read-only, but it must never
+    initialize a missing scope, create a layout, synchronize an index or
+    repair anything implicitly. ``--fix`` rebuilds only derived state inside
+    :mod:`agent_memory.doctor`.
+    """
+    try:
+        result = run_doctor(scope=args.scope, fix=args.fix, cwd=args.cwd)
+    except DoctorError as exc:
+        result = exc.as_result()
+    print(json.dumps(result, indent=2, default=str))
+    if not result.get("ok"):
+        return 1
+    return 0 if result.get("health") == "ok" else 1
+
+
 def _main_impl(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -694,6 +726,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
     # which would create missing scopes, a database and runtime directories.
     if args.command == "snapshot":
         return _run_snapshot(args)
+    if args.command == "doctor":
+        return _run_doctor(args)
     eng = MemoryEngine(cwd=args.cwd)
 
     if args.command == "search":

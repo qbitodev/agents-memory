@@ -25,7 +25,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import embedding_index, memory_links
+from . import derived_rebuild, embedding_index, memory_links
 from .config import ensure_scope_layout
 from .core_ownership import reconcile_core_ownership
 from .eligibility import is_eligible
@@ -1331,6 +1331,9 @@ class ScopeStore:
     refresh_embeddings = embedding_index.refresh_embeddings
     embedding_status = embedding_index.embedding_status
     search_vectors = embedding_index.search_vectors
+    # Derived-only repair (doctor ``--fix``): rebuild index/vector/link rows
+    # without any canonical Markdown, core or skill-script side effects.
+    rebuild_derived_state = derived_rebuild.rebuild_derived_state
 
     # ---------------------------------------------------------------- links
     # Derived explicit/automatic graph edges live in ``memory_links`` so this
@@ -1587,7 +1590,13 @@ class ScopeStore:
                 ),
             )
 
-    def _replace_file_index_row(self, record: MemoryRecord, abs_path: Path) -> None:
+    def _replace_file_index_row(
+        self,
+        record: MemoryRecord,
+        abs_path: Path,
+        *,
+        prune_previous: bool = True,
+    ) -> None:
         try:
             stat = abs_path.stat()
             sha = _sha256_file(abs_path)
@@ -1602,13 +1611,17 @@ class ScopeStore:
                 "mtime_ns = excluded.mtime_ns, sha256 = excluded.sha256, memory_id = excluded.memory_id",
                 (rel, stat.st_mtime_ns, sha, record.id),
             )
-            # Drop rows left at the record's previous location (e.g. after a
-            # move to staging/archive) so a later sync() never treats the
-            # moved record as deleted-from-disk and purges it.
-            self.conn.execute(
-                "DELETE FROM file_index WHERE memory_id = ? AND rel_path != ?",
-                (record.id, rel),
-            )
+            if prune_previous:
+                # Drop rows left at the record's previous location (e.g. after a
+                # move to staging/archive) so a later sync() never treats the
+                # moved record as deleted-from-disk and purges it. A derived
+                # rebuild keeps every canonical mirror path instead, because
+                # deleting one would report an intentional skill mirror as
+                # index drift immediately after repair.
+                self.conn.execute(
+                    "DELETE FROM file_index WHERE memory_id = ? AND rel_path != ?",
+                    (record.id, rel),
+                )
 
     def _entity_graph_state(self, memory_id: str) -> tuple[bool, list[str]]:
         """Prior graph contribution: (was eligible, entities) for ``memory_id``."""
@@ -1719,6 +1732,32 @@ class ScopeStore:
                 return True
         return False
 
+    @staticmethod
+    def _redact_record_fields(record: MemoryRecord) -> None:
+        """Scrub secrets from every field that reaches disk or the index.
+
+        A manual edit or another concurrent writer can insert cleartext
+        secrets into frontmatter values, so the sync/rebuild boundary applies
+        the same belt-and-braces redaction before persisting a record.
+        """
+        record.summary = redact_secrets(record.summary or "")
+        record.body = redact_secrets(record.body or "")
+        record.entities = [
+            redact_secrets(str(entity)) if isinstance(entity, str) else entity
+            for entity in (record.entities or [])
+        ]
+        if record.trigger is not None:
+            record.trigger = redact_structure(record.trigger)  # type: ignore[assignment]
+        record.extra_provenance = redact_structure(list(record.extra_provenance or []))  # type: ignore[assignment]
+        record.security_findings = redact_structure(list(record.security_findings or []))  # type: ignore[assignment]
+        if record.security_scan is not None:
+            record.security_scan = redact_structure(record.security_scan)  # type: ignore[assignment]
+        record.revisions = redact_structure(list(record.revisions or []))  # type: ignore[assignment]
+        if record.pending_amendment is not None:
+            record.pending_amendment = redact_structure(record.pending_amendment)  # type: ignore[assignment]
+        record.links = redact_structure(list(record.links or []))  # type: ignore[assignment]
+        record.evolution = redact_structure(list(record.evolution or []))  # type: ignore[assignment]
+
     def _index_markdown_file(
         self,
         abs_path: Path,
@@ -1740,29 +1779,7 @@ class ScopeStore:
         except Exception:
             # A corrupted or stray .md file in memories/ must not crash sync().
             return False
-        # Belt-and-braces redaction on the sync path. ``upsert_record``
-        # redacts before writing the file, so we expect redacted content
-        # here too; but if a manual edit or another concurrent writer
-        # inserted a cleartext secret into the entities list on disk, this
-        # pass scrubs it before it lands in ``memories`` /
-        # ``entity_graph`` / ``memories_fts`` rows.
-        record.summary = redact_secrets(record.summary or "")
-        record.body = redact_secrets(record.body or "")
-        record.entities = [
-            redact_secrets(str(entity)) if isinstance(entity, str) else entity
-            for entity in (record.entities or [])
-        ]
-        if record.trigger is not None:
-            record.trigger = redact_structure(record.trigger)  # type: ignore[assignment]
-        record.extra_provenance = redact_structure(list(record.extra_provenance or []))  # type: ignore[assignment]
-        record.security_findings = redact_structure(list(record.security_findings or []))  # type: ignore[assignment]
-        if record.security_scan is not None:
-            record.security_scan = redact_structure(record.security_scan)  # type: ignore[assignment]
-        record.revisions = redact_structure(list(record.revisions or []))  # type: ignore[assignment]
-        if record.pending_amendment is not None:
-            record.pending_amendment = redact_structure(record.pending_amendment)  # type: ignore[assignment]
-        record.links = redact_structure(list(record.links or []))  # type: ignore[assignment]
-        record.evolution = redact_structure(list(record.evolution or []))  # type: ignore[assignment]
+        self._redact_record_fields(record)
         # External Markdown (a git pull, a hand-edited file, or a legacy
         # record) enters the active index through this path. A scanner-positive
         # payload must be quarantined before it can affect retrieval, so the

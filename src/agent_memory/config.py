@@ -45,6 +45,13 @@ class RetrievalConfig:
     l2_merge_jaccard_threshold: float = 0.75
     l3_promotion_recall_threshold: int = 3
     episodic_archive_days: int = 90
+    core_token_budget: int = 400
+    """Token ceiling reported by ``memory doctor`` for ``memories/core.md``.
+
+    The 20-line core budget remains the hard structural limit; this figure is
+    the size at which injected core context becomes expensive. It is advisory
+    diagnostics only and never truncates or rewrites core content.
+    """
 
 
 @dataclass
@@ -168,6 +175,7 @@ def ensure_scope_layout(scope_dir: Path, is_project: bool = False) -> Path:
                 "l2_merge_jaccard_threshold": 0.75,
                 "l3_promotion_recall_threshold": 3,
                 "episodic_archive_days": 90,
+                "core_token_budget": 400,
             },
         }
         config_path.write_text(yaml.safe_dump(default_cfg, sort_keys=False), encoding="utf-8")
@@ -257,6 +265,7 @@ def load_config(
             l2_merge_jaccard_threshold=float(ret_raw.get("l2_merge_jaccard_threshold", 0.75)),
             l3_promotion_recall_threshold=int(ret_raw.get("l3_promotion_recall_threshold", 3)),
             episodic_archive_days=int(ret_raw.get("episodic_archive_days", 90)),
+            core_token_budget=int(ret_raw.get("core_token_budget", 400)),
         ),
         flags=FeatureFlags(
             hybrid_rrf=bool(flags_raw.get("hybrid_rrf", True)),

@@ -280,8 +280,13 @@ def _entry_target(entry: Any) -> str:
     return ""
 
 
-def _authored_edges(record: MemoryRecord, known_ids: set[str]) -> list[DerivedEdge]:
-    """Collect a record's authored explicit/wikilink/evolution edges."""
+def authored_edges(record: MemoryRecord, known_ids: set[str]) -> list[DerivedEdge]:
+    """Collect a record's authored explicit/wikilink/evolution edges.
+
+    ``known_ids`` is the set of memory IDs that exist in the same scope. A
+    target outside it is still returned, marked ``dangling``, so inspection
+    can report it without ever traversing it.
+    """
     edges: list[DerivedEdge] = []
     seen: set[tuple[str, str, str, str]] = set()
 
@@ -362,7 +367,7 @@ def replace_explicit_links(store: ScopeStore) -> int:
     rows = store.conn.execute("SELECT * FROM memories").fetchall()
     records = [store._row_to_record(row) for row in rows]
     known_ids = {record.id for record in records}
-    edges = _merge_edges(edge for record in records for edge in _authored_edges(record, known_ids))
+    edges = _merge_edges(edge for record in records for edge in authored_edges(record, known_ids))
     with store.conn:
         store.conn.execute("DELETE FROM memory_links WHERE origin = ?", (ORIGIN_EXPLICIT,))
     _insert_edges(store, edges)

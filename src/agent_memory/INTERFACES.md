@@ -233,7 +233,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `src/agent_memory/engine.py` (High-level `MemoryEngine` unifying `project_store` + `global_store` + all MCP/CLI operations + `explain(memory_id)`)
 - `src/agent_memory/mcp_server.py` (MCP stdio server exposing `memory_search`, `memory_recall`, `memory_add`, `memory_correct`, `memory_forget`, `memory_dispute`, `memory_promote`, `memory_consolidate`, `memory_review`)
 - `src/agent_memory/install.py` (Multi-agent installer behind `memory install`/`uninstall`: per-agent MCP/hook dialects, detection, backups, dry-run, `--check` status)
-- `src/agent_memory/cli.py` (CLI `memory` with 27 subcommands: `search`, `recall`, `add`, `correct`, `forget`, `dispute`, `promote`, `consolidate`, `telemetry`, `review`, `sync`, `remote-sync`, `explain`, `graph`, `snapshot`, `drill-down`, `evolve-skill`, `session-start`, `gc`, `import-docs`, `import-transcripts`, `eval`, `adapter-config`, `install`, `uninstall`, `hook`, `watch`)
+- `src/agent_memory/cli.py` (CLI `memory` with 28 subcommands: `search`, `recall`, `add`, `correct`, `forget`, `dispute`, `promote`, `consolidate`, `telemetry`, `review`, `sync`, `remote-sync`, `explain`, `graph`, `snapshot`, `doctor`, `drill-down`, `evolve-skill`, `session-start`, `gc`, `import-docs`, `import-transcripts`, `eval`, `adapter-config`, `install`, `uninstall`, `hook`, `watch`)
 - `tests/test_surface_and_wire.py` (End-to-end integration tests)
 - `tests/test_install_adapters.py` (Installer + adapter dialect tests)
 
@@ -251,3 +251,21 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `preview_restore(snapshot_id, ...)`: read-only plan (`additions`/`replacements`/`deletions`, unchanged count, config presence) after strict manifest/path/type/size/hash/inventory/symlink validation.
 - `restore_snapshot(snapshot_id, *, reason=None, ...)`: under the shared `corrections.scope_mutation` lock, publish a mandatory `pre-restore` snapshot, re-verify baseline hashes, apply only planned canonical operations, prune empty directories, reload `load_config`, and rebuild the selected scope with `ScopeStore(..., initialize_layout=False).sync(rebuild=True)`. Conflicts are reported without overwriting external edits; application/rebuild faults recover touched canonical paths from the safety payload and report `recovered`, `post_restore_changes`, `safety_restaged`, and `derived_state`. Restored scanner-positive content is quarantined by the normal ingress.
 - `SnapshotFile`/`SnapshotManifest` are the versioned manifest records; `_validate_snapshot_id` accepts a single safe path name only. The module never runs Git commands.
+
+---
+
+## Doctor module (`doctor.py`)
+**Owned files:**
+- `src/agent_memory/doctor.py`
+- `src/agent_memory/canonical_files.py`
+- `tests/test_doctor.py`
+
+### Contract for `src/agent_memory/doctor.py`
+- `run_doctor(*, scope="project", fix=False, cwd=None, global_dir=None, project_dir=None, config=None) -> dict`: resolve exactly one existing scope, diagnose it, and optionally repair only derived drift. Dispatched by the CLI before `MemoryEngine` construction; never initializes a vault, layout, database or runtime directory. Absent project/global scopes raise `DoctorError` (`project_scope_unavailable`, `scope_not_found`) without fallback; error payloads are `{"ok": False, "error": ..., "detail": ...}`.
+- Diagnosis reads canonical files through `canonical_files.parse_canonical_file` and opens an existing `memory.db` with `mode=ro`. Six categories are always present in order: `links`, `anchors`, `duplicates`, `queue`, `core`, `drift`. Findings have stable `code`, `severity`, `subject` and `detail`; they are bounded per category (`MAX_FINDINGS_PER_CATEGORY = 100`) while counts use all findings.
+- Score policy `six-category-v1`: category score `max(0, 100 - 60*errors - 20*warnings)` (info 0), unavailable category = 0, overall = half-up `(sum + 3) // 6`. The report includes the full `scoring` explanation, `health`, `counts`, `malformed_files`, `indexed_record_ids` and the effective embedding space. Exit 0 only for `health == "ok"`; any warning, error, unavailable check or command failure returns 1 while still printing the report.
+- `fix=True` runs only when derived `drift` findings exist. `_rebuild_derived` constructs `ScopeStore(..., initialize_layout=False)` and calls `ScopeStore.rebuild_derived_state()`, which rebuilds only the index/vector/link tables, skips malformed files, preserves canonical mirror `file_index` rows and keeps scanner-positive unapproved payloads ineligible in memory (`safety_held`). It never writes Markdown/config/core/scripts, approves, merges, deletes or touches another scope. Output adds `fix` with `performed`, `repaired`, `before`, `after`, `errors`, `unresolved`, `unrepairable_codes`, `safety_held` and `sync`; a rebuild exception returns `{"ok": False, "error": "fix_failed"}` with the baseline report and errors.
+
+### Contract for `src/agent_memory/canonical_files.py`
+- `iter_canonical_paths(scope_dir)`: stable walk of `memories/{semantic,episodic,skills,staging,archive}/**/*.md`, excluding `core.md`.
+- `parse_canonical_file(path, rel_path)` / `parse_canonical_text(text, *, rel_path, path=None)`: strict envelope validation (opening/closing `---`, YAML mapping, non-empty string `id` and `created_at`, successful record parse, matching ID). Returns `CanonicalFile(rel_path, path, meta, record, problem)` with a stable `problem` code (`missing_frontmatter`, `unterminated_frontmatter`, `invalid_yaml`, `invalid_frontmatter`, `missing_id`, `invalid_id`, `missing_created_at`, `unparsable_record`, `identity_mismatch`, `unreadable`, `invalid_encoding`) instead of synthesizing an ID or timestamp. No filesystem writes.

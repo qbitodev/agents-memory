@@ -97,7 +97,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full data model, scorin
 
 Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
-The CLI has exactly 27 subcommands:
+The CLI has exactly 28 subcommands:
 
 | # | Subcommand | Purpose |
 |---|---|---|
@@ -128,6 +128,7 @@ The CLI has exactly 27 subcommands:
 | 25 | `memory remote-sync` | Git-backed synchronization of canonical Markdown memories |
 | 26 | `memory graph [id]` | Inspect scoped link edges, automatic neighbors and dangling links |
 | 27 | `memory snapshot <create\|list\|diff\|restore>` | Immutable canonical snapshots with preview, safety backup and derived rebuild |
+| 28 | `memory doctor [--fix]` | Read-only six-category diagnosis and conservative derived-only repair |
 
 ### `memory search <query>`
 
@@ -488,6 +489,34 @@ memory snapshot list --scope global                   # explicit global scope on
 Each published snapshot stores a versioned `manifest.json` (ID, UTC time, scope, reason, sorted relative paths with sizes/SHA-256, captured absence) and a `payload/` tree under `<scope>/snapshots/<id>/`. Publication is atomic: an interrupted temporary directory is never listed. `list`, `diff` and `--preview` do not initialize a vault, open the SQLite index or change canonical bytes.
 
 An actual restore validates every manifest path, payload type, size and hash plus symlink ancestry before replacing anything. It then publishes a mandatory `pre-restore` safety snapshot, replaces only the owned canonical set (including file deletions and `config.yaml` absence), reloads the scope configuration and rebuilds the selected index, vectors and link edges. Current safety gating is applied during that rebuild, so restored scanner-positive content is quarantined instead of becoming active; the response lists any files rewritten or moved by that gate. Other scopes, existing runtime content, previous snapshots and Git metadata are left alone (restore may create the normal cooperative `<scope>/working/.mutation.lock` file). Invalid input, conflicting writes and deterministic backup/application/rebuild failures fail without silently half-applying a restore; application and rebuild faults recover the canonical state from the safety snapshot and report any incomplete derived recovery.
+
+### `memory doctor [--fix]`
+
+Read-only diagnosis of one vault, followed by optional repair of *derived* drift only.
+
+```bash
+memory doctor                         # diagnose the project vault (default)
+memory doctor --scope global          # explicit global vault; no fallback
+memory doctor --json                  # always JSON, for tooling
+memory doctor --fix                   # rebuild derived drift, then re-diagnose
+```
+
+The doctor reads raw canonical Markdown with a strict frontmatter parser and opens an existing SQLite index read-only. It is dispatched before `MemoryEngine` construction, so it never creates a missing scope, layout, database or runtime directory, and it never synchronizes before looking. A missing project vault returns `project_scope_unavailable`; it is not initialized and the global vault is never substituted. `--scope global` selects only the global vault.
+
+Six fixed categories are always reported in this order:
+
+| Category | Findings |
+|---|---|
+| `links` | Broken authored links (`links.broken_explicit`) and broken correction/supersession targets (`links.broken_correction`) |
+| `anchors` | Explicit provenance anchors whose transcript source is missing/unreadable, is malformed, or points past the recorded turns |
+| `duplicates` | Duplicate active IDs (`duplicates.active_id`) and identical active content (`duplicates.active_content`), with intentional skill mirrors and L3 promotion clones reported as non-error exemptions |
+| `queue` | Staged/quarantined review items and pending amendment proposals |
+| `core` | `core.md` over the 20-line structural limit or the configured `retrieval.core_token_budget` |
+| `drift` | Malformed canonical frontmatter plus Markdown/index/vector/link drift |
+
+Findings have stable codes, severities (`error`, `warning`, `info`) and sorted subjects. The 0-100 score is deterministic: each category starts at 100 and loses 60 per error and 20 per warning (info costs nothing), floored at 0; an unavailable check scores 0 because missing evidence is not health. The overall score is the half-up rounded mean of the six category scores. The complete policy is returned in the report's `scoring` object. Exit status is 0 only for a healthy report; any warning, error, unavailable check or command-level failure returns 1 while still printing the full JSON diagnosis.
+
+`--fix` only runs when derived drift is present. It rebuilds the selected scope's SQLite index, vectors and link edges from the existing canonical files, then diagnoses again and reports remaining findings, `fix.errors` and `fix.unrepairable_codes`. It never deletes, approves, merges, truncates or rewrites memories, `core.md`, `config.yaml` or another scope; scanner-positive unapproved content stays out of the rebuilt active index and is reported through `fix.safety_held` for the normal review path.
 
 ## MCP Server
 

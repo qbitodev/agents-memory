@@ -11,6 +11,7 @@
 | `memory consolidate` | usage: memory consolidate [-h] [--session-id SESSION_ID] [--agent AGENT] |
 | `memory correct` | usage: memory correct [-h] [--mode {amend,supersede}] |
 | `memory dispute` | usage: memory dispute [-h] [--id FLAG_ID] [--reason FLAG_REASON] [id] [reason] |
+| `memory doctor` | usage: memory doctor [-h] [--scope {project,global}] [--fix] |
 | `memory drill-down` | usage: memory drill-down [-h] [--id FLAG_ID] [--context-turns CONTEXT_TURNS] |
 | `memory eval` | usage: memory eval [-h] [--fixtures FIXTURES] |
 | `memory evolve-skill` | usage: memory evolve-skill [-h] [--pitfall PITFALL] [--steps STEPS] |

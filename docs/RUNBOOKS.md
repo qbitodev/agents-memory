@@ -35,11 +35,21 @@ This document provides incident response playbooks, health-check procedures, and
 ### FTS5 or Vector Index Drift
 **Symptom**: `low_retrieval_recall` alert triggers or `memory search` misses records present on disk under `.agent-memory/memories/`.
 1. Markdown files are the canonical source of truth; `.agent-memory/memory.db` is strictly a derived cache.
-2. Force a clean rebuild of `memories`, `memories_fts`, `file_index`, `entity_graph`, and `vector_embeddings`:
+2. Diagnose raw canonical files and the existing index without initializing or synchronizing anything:
+   ```bash
+   .venv/bin/memory doctor
+   ```
+   The JSON report lists the six categories, stable finding codes and the documented 0-100 score. A nonzero exit means at least one warning/error/unavailable check.
+3. Repair only derived index/vector/link drift, then re-read the remaining findings:
+   ```bash
+   .venv/bin/memory doctor --fix
+   ```
+   `--fix` never edits memories, `core.md`, `config.yaml` or another scope. If it reports `unrepairable_codes` or `fix.errors`, follow that finding (for example review a quarantined payload) rather than forcing a canonical rewrite.
+4. For a deliberate full rebuild outside diagnosis (for example after bulk external edits):
    ```bash
    .venv/bin/memory sync --rebuild
    ```
-3. Inspect a specific record's provenance and channel scores:
+5. Inspect a specific record's provenance and channel scores:
    ```bash
    .venv/bin/memory explain <memory_id>
    ```

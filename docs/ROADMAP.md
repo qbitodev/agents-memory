@@ -30,13 +30,14 @@ Snapshot of `v0.2.0` (2026-10-26). For the original design spec see
 - Closed-loop recall telemetry (`used | ignored | harmful`) feeding rerank
   and L3 promotion/demotion.
 
-### CLI (`memory`, 27 subcommands)
+### CLI (`memory`, 28 subcommands)
 - Memory ops: `add`, `search`, `recall`, `forget`, `dispute`, `promote`,
   `explain`, `drill-down`, `review`, `sync`, `remote-sync`.
 - Lifecycle: `consolidate`, `telemetry`, `session-start`, `gc`, `evolve-skill`.
 - Cold start: `import-docs`, `import-transcripts`.
 - Ops/quality: `eval` (exits non-zero on regression), `watch`, `snapshot`
-  (`create`/`list`/`diff`/`restore` with read-only preview and safety backup).
+  (`create`/`list`/`diff`/`restore` with read-only preview and safety backup),
+  `doctor [--fix]` (six-category read-only diagnosis and derived-only repair).
 - Agent wiring: `adapter-config`, `install` (+`--check`), `uninstall`, `hook`.
 
 ### MCP stdio server (`agent-memory` / `agent-memory-mcp`)

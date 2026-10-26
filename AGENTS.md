@@ -51,6 +51,10 @@ Run all checks before committing:
   state, Git metadata and previous snapshots. Preview is read-only; restore validates paths
   and hashes, publishes a mandatory pre-restore safety snapshot, replaces exactly the owned
   canonical set (including deletions), reloads configuration and rebuilds the derived index.
+- `memory doctor [--fix]` — read-only six-category diagnosis (links, anchors, duplicates,
+  queue, core budget, index/vector/link drift) with stable codes and a documented 0-100
+  score; dispatched before engine construction and never initializing a missing vault.
+  `--fix` rebuilds only derived drift and reports remaining findings and errors.
 - `memory hook`, `memory adapter-config`, `memory evolve-skill`
 - `memory install` — wire the MCP server and the `SessionStart` / `Stop` hooks into every
   coding agent found on the machine, using each agent's own config file and dialect

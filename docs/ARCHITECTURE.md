@@ -16,7 +16,7 @@ Agent Memory exposes two programmatic surfaces over the same `MemoryEngine`: a C
 
 ### CLI (`memory`)
 
-The `memory` console script (`agent_memory.cli:main`) has exactly 27 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
+The `memory` console script (`agent_memory.cli:main`) has exactly 28 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
 | Subcommand | Purpose | Key flags |
 |---|---|---|
@@ -234,6 +234,23 @@ Each published `<scope>/snapshots/<id>/` contains a versioned `manifest.json` (I
 
 An actual restore then publishes a mandatory `pre-restore` snapshot (which does not touch `.gitignore`), re-verifies the baseline hashes (a concurrent edit becomes `conflicting_write`), applies only the planned canonical operations, prunes empty directories created by deletions, reloads the effective configuration and calls `ScopeStore.sync(rebuild=True)` with `initialize_layout=False` so captured `config.yaml` absence is not recreated. That rebuild re-applies the shared safety ingress: scanner-positive restored content is staged/quarantined, and the response reports `post_restore_changes` and `safety_restaged` instead of claiming byte-identical activation. Application failures restore touched paths from the safety payload without overwriting paths that were edited externally; rebuild failures keep the safety snapshot, recover canonical files the same way and report `derived_state: "incomplete"` plus a rebuild hint. Restore holds the shared `working/.mutation.lock` cooperative lock; it may create that normal runtime lock file but never rewrites runtime content, the other scope or Git metadata.
 
+### Doctor and conservative repair
+
+`doctor.py` implements `memory doctor [--fix]`. Like snapshot reads, it is dispatched in `_main_impl` before `MemoryEngine` construction, so it never creates a missing scope, layout, database or runtime directory. It loads configuration and reads canonical Markdown through `canonical_files.py`, which validates the raw frontmatter envelope, YAML mapping, ID and `created_at` before constructing a record. A malformed file is reported explicitly (never assigned a synthetic ID or timestamp) and is skipped by the derived rebuild. An existing SQLite file is opened with `mode=ro`; transient `-shm`/`-wal` bookkeeping may be created by SQLite but no logical row is altered. An absent project vault is `project_scope_unavailable`, never initialized and never replaced by the global vault.
+
+Diagnosis always reports six categories in fixed order: `links`, `anchors`, `duplicates`, `queue`, `core`, `drift`.
+
+- `links` compares authored frontmatter/wikilink/evolution edges with same-scope canonical IDs. A broken `supersedes`/`superseded_by` target is an error; any other dangling authored link is a warning and stays canonical.
+- `anchors` resolves explicit `transcript_anchor` provenance against the scope transcript files (or an explicit transcript path). Missing/unreadable sources, malformed anchors and ranges past the last recorded turn are warnings.
+- `duplicates` groups canonical files by ID and eligible records by normalized redacted content. Identical-ID files with identical content where one path is `SKILL.md` are an informational skill mirror; an identical-content group whose extra members are L3 clones pointing at the group source is an informational promotion clone. Other duplicate IDs are errors and other duplicate content is a warning.
+- `queue` reports staged records (`queue.staged` or `queue.quarantined` with stable finding codes only) and pending amendments (`queue.pending_amendment`, proposal ID only; no proposed body).
+- `core` counts non-comment/non-empty lines against the 20-line structural limit and estimates tokens against `retrieval.core_token_budget`. It never truncates or rewrites core; a missing or unreadable `core.md` is an unavailable check.
+- `drift` compares canonical files with `file_index` (missing/stale/identity/orphan), vectors with the current effective embedding space and content fingerprints (missing/stale/foreign-space/invalid/orphan), and derived links with canonical authored edges, endpoints and the link-state marker (pending/missing/extra/stale endpoint/foreign space). Missing or unreadable databases and missing schema tables are explicit unavailable checks.
+
+Findings carry a stable code, severity and subject and are sorted by fixed category order, then code, subject and detail. Each category scores `max(0, 100 - (60 * errors + 20 * warnings))` (info costs nothing; an unavailable check scores 0). The overall 0-100 score is the half-up rounded mean of the six category scores. Repeated unchanged inputs produce identical reports and scores. A completed diagnosis exits 0 only when every category is healthy; any warning, error, unavailable check or command-level failure exits 1 after printing the full JSON report.
+
+`--fix` is conservative: it runs only when derived `drift` findings exist, then calls `ScopeStore.rebuild_derived_state()`. That method clears and rebuilds only the disposable index/vector/link tables, uses the strict canonical parser, preserves every canonical mirror path in `file_index`, and applies the shared ingress safety decision in memory (scanner-positive unapproved content is indexed as ineligible, counted in `safety_held`, and left on disk for the normal review/quarantine path). It never writes Markdown or configuration, retracts core text, moves scripts, approves, merges or deletes content, or touches another scope. The post-fix diagnosis lists remaining findings, `fix.errors`, `fix.unrepairable_codes` and the rebuilt counts.
+
 ## Retrieval pipeline
 
 ```
@@ -407,6 +424,7 @@ retrieval:
   l2_merge_jaccard_threshold: 0.75
   l3_promotion_recall_threshold: 3
   episodic_archive_days: 90
+  core_token_budget: 400
 ```
 
 Environment overrides, highest precedence first:
