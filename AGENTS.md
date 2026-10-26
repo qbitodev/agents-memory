@@ -17,6 +17,9 @@ uv lock
 # Regenerate CLI & MCP reference documentation
 .venv/bin/python scripts/generate_docs.py
 
+# Regenerate requirements.txt from uv.lock (or --check in CI/local gate)
+.venv/bin/python scripts/sync_requirements.py
+
 # Validate AGENTS.md freshness, file sizes, TODO linkage, and DRY checks
 .venv/bin/python scripts/validate_docs.py
 ```
@@ -50,6 +53,7 @@ Run all checks before committing:
 - `memory uninstall` — remove the MCP server and hooks from agent configs, preserving
   everything else (`--agents`, `--no-hooks`, `--dry-run`)
 - `memory promote <id>` — move a memory between project and global scopes (`--to`, `--copy`)
+- `memory remote-sync` — Git-backed multi-machine synchronization for canonical Markdown memories (`--scope`, `--remote`, `--branch`, `--remote-url`, `--init`, `--no-pull`, `--no-push`)
 - `memory watch <dir>` — poll agent `.jsonl` transcripts into memory; the universal fallback
   for agents without hook/MCP support (`--once` for cron-style single passes)
 - MCP stdio server: `.venv/bin/agent-memory` (or `.venv/bin/agent-memory-mcp`)

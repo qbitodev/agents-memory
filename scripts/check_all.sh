@@ -1,38 +1,43 @@
 #!/usr/bin/env bash
 # Local quality gate — the full pipeline run without GitHub Actions minutes.
-# Mirrors .pre-commit-config.yaml plus the eval regression gate.
+# Mirrors .pre-commit-config.yaml plus the eval regression gate and tracks per-step timing.
 # Usage: ./scripts/check_all.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 BIN=.venv/bin
-step() { printf '\n==> %s\n' "$1"; }
+MAX_TOTAL_SECONDS=600
+PIPELINE_START_MS=$("$BIN/python" -c 'import time; print(int(time.time() * 1000))')
 
-step "ruff lint"
-"$BIN/ruff" check src tests benchmarks examples scripts
+run_step() {
+    local title="$1"
+    shift
+    printf '\n==> %s\n' "$title"
+    local start_ms end_ms elapsed_ms
+    start_ms=$("$BIN/python" -c 'import time; print(int(time.time() * 1000))')
+    "$@"
+    end_ms=$("$BIN/python" -c 'import time; print(int(time.time() * 1000))')
+    elapsed_ms=$((end_ms - start_ms))
+    printf '    [timing] %s: %dms\n' "$title" "$elapsed_ms"
+}
 
-step "ruff format check"
-"$BIN/ruff" format --check src tests benchmarks examples scripts
+run_step "ruff lint" "$BIN/ruff" check src tests benchmarks examples scripts
+run_step "ruff format check" "$BIN/ruff" format --check src tests benchmarks examples scripts
+run_step "mypy --strict" "$BIN/mypy" --strict src/agent_memory
+run_step "vulture dead code" "$BIN/vulture" src/agent_memory --min-confidence 80
+run_step "deptry dependency check" "$BIN/deptry" src
+run_step "AGENTS.md freshness / file sizes / tech-debt / DRY" "$BIN/python" scripts/validate_docs.py
+run_step "requirements.txt sync check" "$BIN/python" scripts/sync_requirements.py --check
+run_step "release notes & version parity check" "$BIN/python" scripts/release.py --check
+run_step "generated CLI & MCP docs are current" "$BIN/python" scripts/generate_docs.py --check
+run_step "pytest (coverage gate >=65% + invariant oracle)" "$BIN/python" -m pytest
+run_step "memory eval regression gate" bash -c '"$0" eval --json >/dev/null' "$BIN/memory"
 
-step "mypy --strict"
-"$BIN/mypy" --strict src/agent_memory
-
-step "vulture dead code"
-"$BIN/vulture" src/agent_memory --min-confidence 80
-
-step "deptry dependency check"
-"$BIN/deptry" src
-
-step "AGENTS.md freshness / file sizes / tech-debt / DRY"
-"$BIN/python" scripts/validate_docs.py
-
-step "generated CLI & MCP docs are current"
-"$BIN/python" scripts/generate_docs.py --check
-
-step "pytest (coverage gate >=65% + invariant oracle)"
-"$BIN/python" -m pytest
-
-step "memory eval regression gate"
-"$BIN/memory" eval --json >/dev/null
-
-printf '\nAll checks passed.\n'
+PIPELINE_END_MS=$("$BIN/python" -c 'import time; print(int(time.time() * 1000))')
+TOTAL_MS=$((PIPELINE_END_MS - PIPELINE_START_MS))
+TOTAL_SEC=$((TOTAL_MS / 1000))
+printf '\nAll checks passed in %dms (%ds, budget <= %ds).\n' "$TOTAL_MS" "$TOTAL_SEC" "$MAX_TOTAL_SECONDS"
+if (( TOTAL_SEC > MAX_TOTAL_SECONDS )); then
+    printf 'ERROR: Quality gate exceeded %ds budget (%ds).\n' "$MAX_TOTAL_SECONDS" "$TOTAL_SEC" >&2
+    exit 1
+fi

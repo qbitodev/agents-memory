@@ -16,7 +16,7 @@ Agent Memory exposes two programmatic surfaces over the same `MemoryEngine`: a C
 
 ### CLI (`memory`)
 
-The `memory` console script (`agent_memory.cli:main`) has exactly 23 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
+The `memory` console script (`agent_memory.cli:main`) has exactly 24 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
 | Subcommand | Purpose | Key flags |
 |---|---|---|
@@ -29,6 +29,7 @@ The `memory` console script (`agent_memory.cli:main`) has exactly 23 subcommands
 | `telemetry` | Record recall outcomes | `--session-id`, `--scope`, `--used`, `--ignored`, `--harmful`, `--telemetry-json` |
 | `review [action] [id]` | List, approve, or reject staging items | `--action`, `--id`, `--core`, `--scope` |
 | `sync` | Reconcile Markdown files with the SQLite index | `--rebuild` |
+| `remote-sync` | Synchronize canonical Markdown memories across machines via Git + rebuild SQLite | `--scope`, `--remote`, `--branch`, `--remote-url`, `--init`, `-m`, `--no-pull`, `--no-push` |
 | `explain <id>` | Provenance and supersession chain | — |
 | `drill-down <id>` | Drill into raw L0 transcript turns behind a memory | `--context` |
 | `evolve-skill <id>` | Stage or apply a v+1 skill patch | `--pitfall`, `--steps`, `--auto-approve`, `--scope` |
@@ -52,7 +53,7 @@ The provenance flags `--agent` and `--session-id` (on `add` and `consolidate`) a
 
 Two console scripts — `agent-memory` and `agent-memory-mcp` — both resolve to `agent_memory.mcp_server:main` and start the same stdio server. Either name may be used in an agent's MCP config; `memory adapter-config` emits `agent-memory-mcp`.
 
-The server exposes 7 tools: `memory_search`, `memory_recall`, `memory_add`, `memory_forget`, `memory_dispute`, `memory_consolidate`, `memory_review`.
+The server exposes 8 tools: `memory_search`, `memory_recall`, `memory_add`, `memory_forget`, `memory_dispute`, `memory_promote`, `memory_consolidate`, `memory_review`.
 
 Parameters that carry provenance and payloads:
 

@@ -25,7 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="memory",
         description="Local-first SQLite + Markdown memory system for coding agents",
     )
-    parser.add_argument("-V", "--version", action="version", version="%(prog)s 0.1.0")
+    parser.add_argument("-V", "--version", action="version", version="%(prog)s 0.2.0")
     parser.add_argument("--cwd", type=str, default=None, help="Working directory override")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
 
@@ -191,6 +191,56 @@ def build_parser() -> argparse.ArgumentParser:
         "sync", parents=[sub_common], help="Reconcile markdown files with SQLite index"
     )
     p_sync.add_argument("--rebuild", action="store_true", help="Force full index rebuild")
+
+    # remote-sync
+    p_rsync = sub.add_parser(
+        "remote-sync",
+        parents=[sub_common],
+        help="Git-based multi-machine sync for canonical Markdown memories + SQLite rebuild",
+    )
+    p_rsync.add_argument(
+        "--scope",
+        choices=["project", "global"],
+        default="global",
+        help="Scope to synchronize across machines (default: global)",
+    )
+    p_rsync.add_argument(
+        "--remote", type=str, default="origin", help="Git remote name (default: origin)"
+    )
+    p_rsync.add_argument(
+        "--branch",
+        type=str,
+        default=None,
+        help="Git branch name (default: current HEAD branch or main)",
+    )
+    p_rsync.add_argument(
+        "--remote-url",
+        type=str,
+        default=None,
+        help="Configure remote URL on the repository before syncing",
+    )
+    p_rsync.add_argument(
+        "--init",
+        action="store_true",
+        help="Initialize the scope directory as a Git repository if not already initialized",
+    )
+    p_rsync.add_argument(
+        "-m",
+        "--message",
+        type=str,
+        default=None,
+        help="Commit message for local memory changes",
+    )
+    p_rsync.add_argument(
+        "--no-pull",
+        action="store_true",
+        help="Skip git pull --rebase before rebuilding the SQLite index",
+    )
+    p_rsync.add_argument(
+        "--no-push",
+        action="store_true",
+        help="Skip git push after committing and rebuilding the SQLite index",
+    )
 
     # explain
     p_exp = sub.add_parser(
@@ -624,6 +674,20 @@ def _main_impl(argv: list[str] | None = None) -> int:
         res = eng.sync(rebuild=args.rebuild)
         print(json.dumps(res, indent=2))
         return 0
+
+    if args.command == "remote-sync":
+        res = eng.remote_sync(
+            scope=args.scope,
+            remote=args.remote,
+            branch=args.branch,
+            remote_url=args.remote_url,
+            init=args.init,
+            pull=not args.no_pull,
+            push=not args.no_push,
+            message=args.message,
+        )
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("ok") else 1
 
     if args.command == "explain":
         target_id = args.id or args.flag_id

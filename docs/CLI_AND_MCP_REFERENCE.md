@@ -22,6 +22,7 @@
 | `memory install` | usage: memory install [-h] [--agents AGENTS] [--mcp-command MCP_COMMAND] |
 | `memory promote` | usage: memory promote [-h] [--id FLAG_ID] [--to {project,global}] [--copy] |
 | `memory recall` | usage: memory recall [-h] [--limit LIMIT] entity |
+| `memory remote-sync` | usage: memory remote-sync [-h] [--scope {project,global}] [--remote REMOTE] |
 | `memory review` | usage: memory review [-h] [--action {list,approve,reject}] [--id FLAG_ID] |
 | `memory search` | usage: memory search [-h] [--type {semantic,episodic,procedural}] |
 | `memory session-start` | usage: memory session-start [-h] [--file FILES] [--task TASK] |
@@ -38,6 +39,7 @@
 | `memory_consolidate` | Dual-mode L1 session consolidation. Call with no atoms to receive the extraction schema/prompt, or pass extracted atoms + telemetry to ingest them. |
 | `memory_dispute` | Challenge an inaccurate or harmful memory -> demotes it immediately to staging for human review. |
 | `memory_forget` | Delete a memory record by ID from both the markdown store and SQLite index. |
+| `memory_promote` | Move or copy a memory record between project and global scopes. |
 | `memory_recall` | Retrieve all active memories and 1-hop related entities for an entity (e.g. path:src/auth.py, topic:auth), or drill down into L0 transcript turns when drill_down_id is provided. |
 | `memory_review` | List, approve, or reject pending candidate memories in staging/. |
 | `memory_search` | Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). |

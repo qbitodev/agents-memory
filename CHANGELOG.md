@@ -6,10 +6,15 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-10-26
+
 ### Added
 - MIT `LICENSE`, `CONTRIBUTING.md`, `SECURITY.md`, and this changelog.
-- `scripts/check_all.sh` — single-command local quality gate (lint, types,
-  dead code, deps, docs, tests, eval).
+- `scripts/check_all.sh` and `scripts/check_all.ps1` — single-command local
+  quality gates for POSIX and Windows PowerShell (lint, types, dead code,
+  deps, docs, requirements sync, tests, eval).
+- `scripts/sync_requirements.py` — regenerates `requirements.txt` from
+  `uv.lock` in canonical machine-independent form (with `--check` drift gate).
 - `py.typed` marker and PyPI classifiers/license/project URLs in `pyproject.toml`.
 - `memory eval` now exits non-zero when the benchmark suite fails, so it can
   act as a real regression gate.
@@ -21,14 +26,22 @@ All notable changes to this project are documented here. Format follows
 - `memory uninstall` — remove the Agent Memory MCP entry and hooks from agent
   configs while preserving unrelated servers and hooks (`--agents`,
   `--no-hooks`, `--include-missing`, `--dry-run`).
-- `memory promote <id>` — move a memory between project and global scopes,
-  keeping its id and provenance (`--to`, `--copy`).
+- `memory promote <id>` and `memory_promote` MCP tool — move or copy a memory
+  between project and global scopes while preserving its ID and provenance
+  (`--to`, `--copy`).
+- `memory remote-sync` — Git-based multi-machine synchronization for canonical
+  Markdown memories (`memories/`, `config.yaml`, `.gitignore`) with automatic
+  `git pull --rebase --autostash`, `memory sync --rebuild`, and `git push`
+  while keeping `memory.db*`, `working/`, and `transcripts/` machine-local.
 - `validate_docs.py` now guards `requirements.txt` against lockfile drift:
   every `name==version` pin must exist in `uv.lock`, and every pyproject
   runtime dependency must be pinned.
-- Eval fixture pack grew from 27 to 40 cases (paraphrase coverage for
-  under-tested records); 51 fixtures run per benchmark, matching the
-  plan.md ~50-query target.
+- Eval fixture pack expanded and diversified: 40 evaluation queries over 38
+  records (including 12 near-miss engineering distractors and multi-paragraph
+  noisy bodies); 51 fixtures run per benchmark.
+- Expanded in-process test suite covering CLI dispatch, adapter hooks,
+  `TranscriptWatcher`, Tier-2/3 consolidation extractors, skill evolution,
+  and multi-machine Git `remote-sync`.
 
 ### Fixed
 - Query intent classification gave episodic temporal markers ("last session")
@@ -36,8 +49,8 @@ All notable changes to this project are documented here. Format follows
   Recall@5 to 1.0 on the default suite (was 0.75, at the gate threshold).
 - `requirements.txt` no longer pins an absolute machine-local path.
 - `docs/RUNBOOKS.md` `memory gc` invocation corrected to `--days`.
-- `docs/ARCHITECTURE.md` and `AGENTS.md` command lists synced with the actual
-  23-subcommand CLI.
+- `docs/ARCHITECTURE.md` and `AGENTS.md` command lists synced with the
+  24-subcommand CLI and 8-tool MCP server.
 
 ## [0.1.0] - 2026-10-21
 

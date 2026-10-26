@@ -225,6 +225,18 @@ memory sync --rebuild
 
 Options: `--rebuild` (force full index rebuild).
 
+### `memory remote-sync`
+
+Synchronize canonical Markdown memories (`memories/`, `config.yaml`, `.gitignore`) across machines via Git and rebuild the local SQLite index (`memory.db`, `working/`, and `transcripts/` remain machine-local via `.gitignore`).
+
+```bash
+memory remote-sync --scope global --init --remote-url git@github.com:me/agent-memory-global.git
+memory remote-sync --scope global
+memory remote-sync --scope project --message "chore(memory): sync project memories"
+```
+
+Options: `--scope {project,global}` (default `global`), `--remote <name>` (default `origin`), `--branch <name>` (default current `HEAD` branch or `main`), `--remote-url <url>`, `--init`, `-m`/`--message <text>`, `--no-pull`, `--no-push`.
+
 ### `memory explain <id>`
 
 Show full provenance for a memory: source session/turn, recall telemetry, and the supersession chain.
@@ -434,7 +446,7 @@ AGENT_MEMORY_CWD=/path/to/repo agent-memory-mcp
 | `AGENT_MEMORY_PROJECT_DIR` | Overrides the project scope directory directly (normally `<repo>/.agent-memory`). Set by `memory adapter-config`. |
 | `AGENT_MEMORY_GLOBAL_DIR` | Overrides the global scope directory (normally `~/.agent-memory`). |
 
-The server exposes 7 tools:
+The server exposes 8 tools:
 
 ### `memory_search(query, type?, scope?, limit?)`
 
@@ -475,6 +487,14 @@ Challenge an inaccurate or harmful memory — demotes it immediately to `staging
 
 ```json
 {"id": "mem_01J8Z...", "reason": "Migrated from pnpm to bun"}
+```
+
+### `memory_promote(id, to_scope?, copy?)`
+
+Move or copy a memory record between `project` and `global` scopes while preserving its ID and provenance.
+
+```json
+{"id": "mem_01J8Z...", "to_scope": "global", "copy": false}
 ```
 
 ### `memory_consolidate(session_id?, atoms?, atoms_json?, telemetry?, open_loops?, agent?, scope?)`

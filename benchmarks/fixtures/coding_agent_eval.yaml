@@ -23,91 +23,142 @@ records:
   - id: bm_000
     type: semantic
     summary: "prefer tabs for indentation in python files"
-    body: "House style: tabs, never spaces. The .editorconfig enforces tab indentation for every python file in the repo."
+    body: >-
+      House style: tabs, never spaces. The .editorconfig enforces tab indentation
+      for every python file in the repo, while YAML and Markdown files remain
+      two-space indented due to parser constraints. Linters run in pre-commit to
+      reject mixed whitespace before review.
     days_ago: 14
     tags: ["preference", "style"]
   - id: bm_001
     type: semantic
     summary: "prefer pytest over unittest when writing new tests"
-    body: "The preferred framework for new tests is pytest: fixtures, plain asserts, and parametrize. The legacy unittest suite is frozen."
+    body: >-
+      The preferred framework for new tests is pytest: function-scoped fixtures,
+      plain assert statements, and @pytest.mark.parametrize tables. The legacy
+      unittest.TestCase suite under tests/legacy/ is frozen and only receives
+      mechanical import fixes during refactors.
     days_ago: 20
     tags: ["preference", "testing"]
   - id: bm_002
     type: semantic
     summary: "never push commits directly to main; always open a pull request"
-    body: "Policy: pushing commits directly to main is blocked by branch protection; every change ships through a reviewed pull request."
+    body: >-
+      Policy: pushing commits directly to main is blocked by branch protection
+      rules and required status checks; every change ships through a reviewed
+      pull request with passing CI and a linear squash merge.
     days_ago: 45
     tags: ["convention", "git"]
   # --- semantic: conventions -------------------------------------------
   - id: bm_003
     type: semantic
     summary: "all api endpoints must return json with a top-level data key"
-    body: "Envelope convention for api responses: json payloads wrap results in a top-level data key and errors in a top-level error key."
+    body: >-
+      Envelope convention for HTTP api responses: 2xx json payloads wrap
+      domain results in a top-level data key with pagination metadata under
+      meta, while 4xx/5xx responses wrap structured diagnostics in a top-level
+      error key with request_id.
     days_ago: 33
     tags: ["convention", "api"]
   - id: bm_004
     type: semantic
     summary: "database migrations require review by a second engineer"
-    body: "Convention: any database migration needs a second-engineer review before deploy; never run ad-hoc schema changes in prod."
+    body: >-
+      Convention: any Alembic or SQL database migration needs a second-engineer
+      review and a lock-timeout check before deploy; never run ad-hoc DDL
+      schema changes directly against production replicas.
     days_ago: 58
     tags: ["convention", "database"]
   - id: bm_005
     type: semantic
     summary: "commit messages must use conventional prefixes like fix or feat"
-    body: "Commit style: conventional commit prefixes such as fix: or feat: are required; the changelog is generated from these prefixes."
+    body: >-
+      Commit style: conventional commit prefixes such as fix:, feat:, chore:,
+      or refactor: are required on squash merges; the release changelog and
+      semver bump scripts parse these prefixes automatically.
     days_ago: 26
     tags: ["convention", "git"]
   # --- semantic: architecture ------------------------------------------
   - id: bm_006
     type: semantic
     summary: "the payments service owns the ledger and never calls the billing ui directly"
-    body: "Architecture boundary: the payments service owns the ledger; the billing ui reads ledger events over the public api and the payments service never calls the billing ui directly."
+    body: >-
+      Architecture boundary: the payments service owns the double-entry ledger
+      tables and publishes domain events; the billing ui reads ledger state
+      over the public read api and the payments service never calls the billing
+      ui directly or imports frontend display models.
     days_ago: 40
     tags: ["architecture", "payments"]
   - id: bm_007
     type: semantic
     summary: "postgres is the system of record and redis is only a cache"
-    body: "Durability contract: any datum that must survive restart lives in Postgres; redis holds best-effort cache keys only."
+    body: >-
+      Durability contract: any datum that must survive process restart or
+      failover lives in Postgres with WAL replication; redis holds ephemeral
+      TTL cache keys and rate-limit counters that can be rebuilt on cold start.
     days_ago: 52
     tags: ["architecture", "durability"]
   - id: bm_008
     type: semantic
     summary: "the auth gateway issues short-lived jwt access tokens and rotates refresh tokens on use"
-    body: "Token design: access tokens expire after fifteen minutes; the auth gateway rotates the refresh token on every use, so refresh tokens are single-use."
+    body: >-
+      Token design: stateless jwt access tokens expire after fifteen minutes;
+      the auth gateway rotates the opaque refresh token on every exchange and
+      revokes the token family if a consumed refresh token is replayed.
     days_ago: 30
     tags: ["architecture", "auth"]
   - id: bm_009
     type: semantic
     summary: "feature flags are served by the flags service over grpc"
-    body: "Flag delivery: clients fetch feature flags from the flags service over grpc every sixty seconds; no flag read goes to the database."
+    body: >-
+      Flag delivery: backend workers fetch feature flag snapshots from the
+      flags service over grpc every sixty seconds and evaluate targeting rules
+      in-memory; no request path queries the database for flag state.
     days_ago: 48
     tags: ["architecture", "flags"]
   # --- episodic: prior session bugs ------------------------------------
   - id: bm_010
     type: episodic
     summary: "fixed the checkout 500 by adding the missing tax_rate column to the orders table"
-    body: "Postmortem: the checkout endpoint returned 500 right after the tax engine release because its migration was skipped; adding the tax_rate column to orders fixed it."
+    body: >-
+      Postmortem (incident #204): the POST /v1/checkout endpoint returned HTTP
+      500 (ProgrammingError: column orders.tax_rate does not exist) right after
+      the tax engine release because migration 0042 was skipped in the deploy
+      manifest; applying the migration and adding the tax_rate column to orders
+      resolved the outage.
     days_ago: 2
     entities: ["error:500", "path:src/checkout/api.py"]
     tags: ["bug", "checkout"]
   - id: bm_011
     type: episodic
     summary: "the webhook retry storm was caused by missing idempotency keys"
-    body: "Postmortem: stripe webhook deliveries retried in a loop and double-issued refunds until idempotency keys were added to the webhook handler."
+    body: >-
+      Postmortem: stripe customer.subscription.updated webhook deliveries
+      retried in a tight loop during a downstream latency spike and
+      double-issued credit notes until deterministic event.id idempotency keys
+      were persisted in the webhook handler.
     days_ago: 4
     entities: ["tool:stripe"]
     tags: ["bug", "webhooks"]
   - id: bm_012
     type: episodic
     summary: "the mobile app crashed on launch because the flags client timed out"
-    body: "Bug fix: the mobile app crashed on launch while the flags client blocked on a network fetch with no timeout; the fetch is now async."
+    body: >-
+      Bug fix: the iOS/Android mobile app crashed on cold launch when the
+      bootstrap thread blocked synchronously on a flags client network fetch
+      with no socket timeout on flaky cellular links; the fetch is now async
+      with a 1500ms fallback to cached defaults.
     days_ago: 6
     tags: ["bug", "mobile"]
   # --- episodic: open loops --------------------------------------------
   - id: bm_013
     type: episodic
     summary: "open loop: migrate the legacy s3 bucket policy before the security audit"
-    body: "Carried open loop: the reports s3 bucket still allows public list; this migration must land before the security audit."
+    body: >-
+      Carried open loop: the legacy customer-reports s3 bucket in
+      infra/reports-bucket.json still permits broad list principals from the
+      2023 IAM role; this bucket policy migration must land before next month's
+      SOC2 security audit.
     days_ago: 3
     status: provisional
     entities: ["path:infra/reports-bucket.json"]
@@ -115,55 +166,81 @@ records:
   - id: bm_014
     type: episodic
     summary: "follow up with the data team about the nightly export failing at 02:00"
-    body: "Open loop from last week: the nightly export job dies when the source replica lags; the data team owns the next step."
+    body: >-
+      Open loop from last week: the nightly parquet warehouse export job dies
+      at 02:00 UTC whenever the reporting read replica lags behind the primary
+      vacuum window; the data team owns rescheduling the cron trigger.
     days_ago: 5
     tags: ["open-loop", "data"]
   # --- episodic: PR decisions ------------------------------------------
   - id: bm_015
     type: episodic
     summary: "PR 412 rejected the custom orm in favor of sqlalchemy"
-    body: "Decision: PR 412 closed the hand-rolled orm experiment; the team kept sqlalchemy instead of maintaining a custom orm."
+    body: >-
+      Decision: PR 412 closed the hand-rolled async orm experiment after
+      benchmarks showed connection pool leaks under cancellation; the team
+      kept sqlalchemy 2.0 core/orm instead of maintaining a custom data mapper.
     days_ago: 8
     tags: ["pr-decision", "orm"]
   - id: bm_016
     type: episodic
     summary: "PR 588 approved shipping the new checkout flow behind the cart_v2 flag"
-    body: "Rollout decision: the new checkout flow ships behind the cart_v2 feature flag at five percent traffic, watched against the error budget."
+    body: >-
+      Rollout decision: PR 588 approved shipping the redesigned one-page
+      checkout flow behind the cart_v2 feature flag at five percent canary
+      traffic, gated on checkout conversion and error budget SLOs.
     days_ago: 10
     entities: ["feature:cart_v2"]
     tags: ["pr-decision", "checkout"]
   - id: bm_017
     type: episodic
     summary: "chose opentelemetry over prometheus for tracing in the september design review"
-    body: "Decision log: tracing standardized on opentelemetry spans; prometheus stays for metrics only."
+    body: >-
+      Decision log: distributed request tracing standardized on opentelemetry
+      OTLP spans across gateway and worker services in the september design
+      review; prometheus remains in place strictly for counter/histogram metrics.
     days_ago: 21
     tags: ["decision", "observability"]
   # --- procedural: error->fix playbooks --------------------------------
   - id: bm_018
     type: procedural
     summary: "playbook: fix ECONNRESET from the redis pool with tcp keepalive and retry"
-    body: "Symptom: ECONNRESET from the redis connection pool under load. Fix: enable socket keepalive, set retry_on_timeout, and bound the retry backoff."
+    body: >-
+      Symptom: intermittent ECONNRESET exceptions raised by the redis
+      connection pool after idle NAT firewall timeouts. Fix: enable OS socket
+      tcp keepalive options, set retry_on_timeout=True on the client pool, and
+      cap exponential retry backoff at 2 seconds.
     days_ago: 12
     entities: ["error:ECONNRESET", "tool:redis"]
     tags: ["playbook", "redis"]
   - id: bm_019
     type: procedural
     summary: "playbook: resolve sqlite database is locked with wal mode and busy_timeout"
-    body: "Symptom: sqlite reports 'database is locked' under concurrent writers. Fix: enable wal mode and set busy_timeout to 5000."
+    body: >-
+      Symptom: sqlite raises OperationalError 'database is locked' when
+      background consolidation and foreground search overlap. Fix: set PRAGMA
+      journal_mode=WAL, PRAGMA synchronous=NORMAL, and PRAGMA busy_timeout=5000
+      on every connection.
     days_ago: 15
     entities: ["error:DatabaseLocked", "tool:sqlite"]
     tags: ["playbook", "sqlite"]
   - id: bm_020
     type: procedural
     summary: "playbook: fix pytest collection errors by reinstalling the editable package"
-    body: "Symptom: pytest fails during collection with import errors after a branch switch. Fix: reinstall the editable package to refresh the import path."
+    body: >-
+      Symptom: pytest fails during test collection with ModuleNotFoundError or
+      stale package metadata after switching branches that moved module paths.
+      Fix: run uv pip install -e '.[dev]' to refresh the editable egg/pth link.
     days_ago: 9
     entities: ["tool:pytest"]
     tags: ["playbook", "pytest"]
   - id: bm_021
     type: procedural
     summary: "playbook: regenerate poetry.lock instead of hand-resolving merge conflicts"
-    body: "Symptom: merge conflicts inside poetry.lock. Fix: take the target branch lockfile, regenerate with poetry lock --no-update, and commit the result."
+    body: >-
+      Symptom: git rebase or merge reports conflict markers inside poetry.lock
+      content hashes. Fix: checkout the target branch poetry.lock, run poetry
+      lock --no-update to recompute the dependency graph, and commit the result.
     days_ago: 18
     entities: ["file:poetry.lock"]
     tags: ["playbook", "dependencies"]
@@ -171,49 +248,138 @@ records:
   - id: bm_022
     type: procedural
     summary: "migration: upgrade postgres from 13 to 15 with pg_upgrade and a verified dump"
-    body: "Upgrade workflow: take a verified pg_dump, run pg_upgrade against a copy, replay on the replica, then cut over in the maintenance window."
+    body: >-
+      Upgrade workflow: take a checksum-verified pg_dump snapshot, dry-run
+      pg_upgrade --check and --link against a cloned volume, replay traffic on
+      the staging replica, then execute the cutover during the Sunday window.
     days_ago: 30
     entities: ["tool:postgres", "tool:pg_upgrade"]
     tags: ["migration", "postgres"]
   - id: bm_023
     type: procedural
     summary: "migration: move sessions from redis to postgres with a dual-write phase"
-    body: "Session migration workflow: phase one writes sessions to redis and postgres, phase two reads from postgres, phase three removes the redis writer."
+    body: >-
+      Session migration workflow: phase one dual-writes session blobs to both
+      redis and postgres, phase two switches reads to postgres with redis
+      fallback, and phase three removes the legacy redis session writer.
     days_ago: 35
     entities: ["tool:redis", "tool:postgres"]
     tags: ["migration", "sessions"]
   - id: bm_024
     type: procedural
     summary: "migration: rotate the stripe webhook signing key with an overlap window"
-    body: "Key rotation workflow: add the new stripe webhook signing key alongside the old one, verify both validate events, then drop the old key once deliveries confirm."
+    body: >-
+      Key rotation workflow: provision the new stripe webhook signing secret in
+      vault alongside the active secret, verify the handler accepts signatures
+      from either key during a 24h overlap window, then expire the old secret.
     days_ago: 40
     entities: ["tool:stripe"]
     tags: ["migration", "secrets"]
   - id: bm_025
     type: procedural
     summary: "deploy the payments service with fly deploy --strategy canary"
-    body: "Deploy workflow: check the error budget dashboard, then run fly deploy --strategy canary so the payments service rolls out at five percent for ten minutes before full rollout."
+    body: >-
+      Deploy workflow: verify the payments error budget dashboard is green,
+      then run fly deploy --strategy canary so one canary instance serves five
+      percent of live traffic for ten minutes before promoting the release.
     days_ago: 25
     entities: ["tool:fly", "path:services/payments"]
     tags: ["workflow", "deploy"]
-  # --- off-topic distractors (old, must not rank) ----------------------
+  # --- distractors: off-topic and near-miss engineering noise ----------
   - id: bm_026
     type: semantic
     summary: "the office espresso machine needs descaling every six weeks"
-    body: "Facilities reminder about the shared espresso machine in the kitchen."
+    body: "Facilities reminder about the shared espresso machine in the third-floor kitchen."
     days_ago: 200
     distractor: true
   - id: bm_027
     type: episodic
     summary: "team offsite featured a long debate about the company slogan"
-    body: "The offsite agenda was dominated by the slogan discussion."
+    body: "The Q1 offsite agenda was dominated by marketing's company slogan discussion."
     days_ago: 180
     distractor: true
   - id: bm_028
     type: procedural
     summary: "renew the domain registration before it lapses next quarter"
-    body: "Administrative reminder about the annual domain renewal."
+    body: "Administrative finance reminder about the annual corporate domain renewal."
     days_ago: 160
+    distractor: true
+  - id: bm_029
+    type: semantic
+    summary: "archived rfc: prototype graphql stitcher for internal admin analytics"
+    body: >-
+      Abandoned 2024 prototype note: considered a Node graphql schema stitcher
+      for internal analytics charts, but dropped it before implementation in
+      favor of direct REST json endpoints.
+    days_ago: 240
+    distractor: true
+  - id: bm_030
+    type: semantic
+    summary: "legacy python 2.7 unicode literals note from the archived monolith"
+    body: >-
+      Historical note from the decommissioned python 2.7 repository: modules
+      used six.text_type and future unicode_literals before the 2021 python 3
+      port removed all legacy compatibility shims.
+    days_ago: 300
+    distractor: true
+  - id: bm_031
+    type: semantic
+    summary: "deprecated memcached slab tuning on the decommissioned staging host"
+    body: >-
+      Historical infra note: the old memcached staging instance used 1MB slab
+      pages prior to decommissioning; nothing in the current stack runs
+      memcached.
+    days_ago: 280
+    distractor: true
+  - id: bm_032
+    type: episodic
+    summary: "resolved jenkins artifact cleanup on the retired macos build mini"
+    body: >-
+      Old build log: the retired macos mini ran out of scratch space during an
+      xcode archive build in 2024; the machine was later decommissioned when CI
+      moved to ephemeral Linux runners.
+    days_ago: 260
+    distractor: true
+  - id: bm_033
+    type: episodic
+    summary: "hackathon demo note: experimental websocket chat widget in sandbox"
+    body: >-
+      Internal hackathon demo: built a throwaway websocket chat widget over a
+      local memory dict during innovation week; never merged into any service.
+    days_ago: 220
+    distractor: true
+  - id: bm_034
+    type: episodic
+    summary: "staging alert noise from synthetic ping check during dns provider maintenance"
+    body: >-
+      False-positive alert log: synthetic ping monitors fired for three minutes
+      while the external dns registrar performed scheduled maintenance in 2024.
+    days_ago: 250
+    distractor: true
+  - id: bm_035
+    type: procedural
+    summary: "obsolete runbook: restart legacy vagrant virtualbox vm when nfs mount hangs"
+    body: >-
+      Retired local dev runbook: vagrant reload --provision was used on
+      virtualbox VMs in 2022 before the team switched to native local venvs and
+      containers.
+    days_ago: 320
+    distractor: true
+  - id: bm_036
+    type: procedural
+    summary: "obsolete runbook: rebuild bower frontend assets with grunt clean"
+    body: >-
+      Historical frontend note from the retired angularjs 1.x admin portal:
+      ran bower prune and grunt build before the portal was deleted.
+    days_ago: 340
+    distractor: true
+  - id: bm_037
+    type: procedural
+    summary: "obsolete runbook: export svn externals before cutting a vendor tarball"
+    body: >-
+      Legacy Subversion release checklist from 2020 prior to the git repository
+      migration; no active project uses svn externals.
+    days_ago: 360
     distractor: true
 
 cases:

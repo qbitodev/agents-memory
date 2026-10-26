@@ -38,6 +38,7 @@ MCP_TOOLS = {
     "memory_add",
     "memory_forget",
     "memory_dispute",
+    "memory_promote",
     "memory_consolidate",
     "memory_review",
 }
@@ -442,6 +443,11 @@ def test_mcp_tool_functions_in_process(wire: dict, monkeypatch: pytest.MonkeyPat
     disputed = json.loads(mcp_server.memory_dispute(added["id"], "outdated claim"))
     assert disputed["disputed"] is True and disputed["status"] == "staged"
 
+    promoted = json.loads(mcp_server.memory_promote(added["id"], to_scope="global", copy=True))
+    assert (
+        promoted["ok"] is True and promoted["to_scope"] == "global" and promoted["copied"] is True
+    )
+
     assert json.loads(mcp_server.memory_forget("mem_missing"))["deleted"] is False
     assert json.loads(mcp_server.memory_forget(added["id"]))["deleted"] is True
 
@@ -520,3 +526,544 @@ def test_wire_docs_and_bash_contract(wire: dict) -> None:
         )
         assert "memory hook" in script.read_text(encoding="utf-8")
     assert {p.stem.replace("_", "-") for p in scripts} == HOOK_EVENTS
+
+
+def test_cli_in_process_full_command_surface(
+    wire: dict, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """In-process execution of cli.main across subcommands for direct coverage."""
+    from agent_memory import cli
+    from agent_memory.consolidate import append_transcript
+
+    monkeypatch.setenv("AGENT_MEMORY_CWD", str(wire["cwd"]))
+    monkeypatch.setenv("AGENT_MEMORY_PROJECT_DIR", str(wire["am"]))
+    monkeypatch.setenv("AGENT_MEMORY_GLOBAL_DIR", wire["env"]["AGENT_MEMORY_GLOBAL_DIR"])
+
+    def call_main(*argv: str) -> tuple[int, str]:
+        capsys.readouterr()
+        rc = cli.main(["--cwd", str(wire["cwd"]), *argv])
+        captured = capsys.readouterr()
+        return rc, captured.out
+
+    # add semantic + procedural skill
+    rc, out = call_main(
+        "add",
+        "# Always validate schemas\nUse validate_docs.py before committing.",
+        "--entity",
+        "path:scripts/validate_docs.py",
+        "--session-id",
+        "ses_inp",
+    )
+    assert rc == 0
+    rec = json.loads(out)
+    mid = rec["id"]
+
+    rc, out = call_main(
+        "add",
+        "# Fix schema drift\n1. Run scripts/generate_docs.py\n2. Re-run pytest",
+        "--type",
+        "procedural",
+        "--confidence",
+        "user-stated",
+    )
+    assert rc == 0
+    skill = json.loads(out)
+    sid = skill["id"]
+
+    # search (text, json, and invalid --as-of)
+    rc, out = call_main("search", "validate schemas")
+    assert rc == 0 and "validate" in out.lower()
+    rc, out = call_main("--json", "search", "validate schemas")
+    assert rc == 0 and any(item["id"] == mid for item in json.loads(out))
+    rc, _ = call_main("search", "validate", "--as-of", "not-a-timestamp")
+    assert rc == 2
+
+    # recall (text and json)
+    rc, out = call_main("recall", "path:scripts/validate_docs.py")
+    assert rc == 0 and "validate" in out.lower()
+    rc, out = call_main("--json", "recall", "path:scripts/validate_docs.py")
+    assert rc == 0 and json.loads(out)["entity"] == "path:scripts/validate_docs.py"
+
+    # explain & drill-down (including missing id and not_found)
+    append_transcript(wire["am"], "ses_inp", 0, "user", "Please validate schemas.")
+    rc, out = call_main("explain", mid)
+    assert rc == 0 and json.loads(out)["id"] == mid
+    rc, _ = call_main("explain")
+    assert rc == 1
+    rc, _ = call_main("explain", "mem_nonexistent")
+    assert rc == 1
+
+    rc, out = call_main("drill-down", mid)
+    assert rc == 0 and json.loads(out)["memory_id"] == mid
+    rc, _ = call_main("drill-down")
+    assert rc == 1
+    rc, _ = call_main("drill-down", "mem_nonexistent")
+    assert rc == 1
+
+    # evolve-skill (found and not_found)
+    rc, out = call_main(
+        "evolve-skill",
+        sid,
+        "--pitfall",
+        "Ensure .venv is active first",
+        "--auto-approve",
+    )
+    assert rc == 0 and json.loads(out)["version"] >= 2
+    rc, _ = call_main("evolve-skill", "skill_nonexistent", "--pitfall", "none")
+    assert rc == 1
+
+    # session-start (text and json)
+    rc, out = call_main("session-start", "--task", "validate schemas")
+    assert rc == 0
+    rc, out = call_main("--json", "session-start", "--task", "validate schemas")
+    assert rc == 0 and "sections" in json.loads(out)
+
+    # consolidate & telemetry
+    rc, out = call_main("consolidate", "--session-id", "ses_inp", "--schema-only")
+    assert rc == 0 and "schema" in json.loads(out)
+    rc, out = call_main(
+        "consolidate",
+        "--session-id",
+        "ses_inp",
+        "--open-loop",
+        "Verify release notes",
+    )
+    assert rc == 0
+    rc, out = call_main(
+        "telemetry",
+        "--session-id",
+        "ses_inp",
+        "--used",
+        mid,
+        "--ignored",
+        sid,
+    )
+    assert rc == 0 and mid in json.loads(out)["telemetry"]["used"]
+
+    # dispute & review (approve, reject, list)
+    rc, _ = call_main("dispute")
+    assert rc == 1
+    rc, _ = call_main("dispute", "mem_nonexistent", "reason")
+    assert rc == 1
+    rc, out = call_main("dispute", mid, "check staging workflow")
+    assert rc == 0 and json.loads(out)["status"] == "staged"
+    rc, out = call_main("review", "approve", mid, "--core")
+    assert rc == 0 and json.loads(out)["ok"] is True
+
+    # promote (missing id, copy, move)
+    rc, _ = call_main("promote")
+    assert rc == 1
+    rc, out = call_main("promote", mid, "--to", "global", "--copy")
+    assert rc == 0 and json.loads(out)["copied"] is True
+
+    # import-docs, import-transcripts, gc, sync, adapter-config
+    rc, out = call_main("import-docs")
+    assert rc == 0 and json.loads(out)["imported"] >= 1
+
+    tdir = wire["cwd"] / "ext_transcripts"
+    tdir.mkdir(exist_ok=True)
+    (tdir / "s1.jsonl").write_text(
+        json.dumps({"role": "user", "content": "Always use ruff format before commit."}) + "\n",
+        encoding="utf-8",
+    )
+    rc, out = call_main("import-transcripts", str(tdir))
+    assert rc == 0 and "sessions_imported" in json.loads(out)
+
+    rc, out = call_main("gc", "--days", "30")
+    assert rc == 0 and "project" in json.loads(out)
+    rc, out = call_main("sync", "--rebuild")
+    assert rc == 0 and "project" in json.loads(out)
+    rc, out = call_main("adapter-config", "claude-code")
+    assert rc == 0 and json.loads(out)["agent"] == "claude-code"
+
+    # install (--check, --dry-run) & uninstall (--dry-run)
+    rc, out = call_main("install", "--check", "--agents", "claude-code")
+    assert rc == 0 and "agents" in json.loads(out)
+    rc, out = call_main(
+        "install",
+        "--dry-run",
+        "--include-missing",
+        "--agents",
+        "claude-code",
+        "--project-dir",
+        str(wire["am"]),
+    )
+    assert rc == 0 and json.loads(out)["dry_run"] is True
+    rc, out = call_main("uninstall", "--dry-run", "--include-missing", "--agents", "claude-code")
+    assert rc == 0 and json.loads(out)["dry_run"] is True
+
+    # hook (--text and json) & watch (--once and missing dir)
+    rc, out = call_main(
+        "hook",
+        "session-start",
+        "--text",
+        "--payload-json",
+        json.dumps({"session_id": "ses_inp", "task_hint": "validate"}),
+    )
+    assert rc == 0
+    rc, out = call_main("watch", str(tdir), "--once")
+    assert rc == 0 and json.loads(out)["ingested_turns"] >= 1
+    rc, _ = call_main("watch", str(wire["cwd"] / "missing_dir"), "--once")
+    assert rc == 2
+
+    # forget (missing id and valid id)
+    rc, _ = call_main("forget")
+    assert rc == 1
+    rc, out = call_main("forget", mid)
+    assert rc == 0 and json.loads(out)["deleted"] is True
+
+
+def test_adapters_hooks_and_watcher_in_process(tmp_path: Path) -> None:
+    """Directly exercise adapters.handle_hook_event and TranscriptWatcher in-process."""
+    from agent_memory.adapters import (
+        SUPPORTED_ADAPTERS,
+        TranscriptWatcher,
+        generate_agent_config,
+        handle_hook_event,
+    )
+    from agent_memory.store import ScopeStore
+
+    project_store = ScopeStore(
+        tmp_path / "proj" / ".agent-memory", scope="project", is_project=True
+    )
+    global_store = ScopeStore(tmp_path / "glob", scope="global", is_project=False)
+
+    for agent_name in SUPPORTED_ADAPTERS:
+        cfg = generate_agent_config(agent_name, project_root=tmp_path / "proj")
+        assert cfg["agent"] == agent_name and cfg["config_files"]
+    with pytest.raises(ValueError, match="unsupported agent"):
+        generate_agent_config("unknown-agent")
+
+    with pytest.raises(ValueError, match="unsupported hook event"):
+        handle_hook_event("invalid-event", {}, project_store, global_store)  # type: ignore[arg-type]
+
+    start_res = handle_hook_event(
+        "session-start",
+        {
+            "session_id": "ses_hook",
+            "plan": "ship v0.2.0",
+            "todos": ["tests"],
+            "open_files": ["src/agent_memory/cli.py"],
+            "task_hint": "coverage",
+        },
+        project_store,
+        global_store,
+    )
+    assert start_res["ok"] is True and "bundle" in start_res
+    loaded_ws = project_store.load_working_state("ses_hook")
+    assert loaded_ws is not None and loaded_ws.plan == "ship v0.2.0"
+
+    pre_res = handle_hook_event(
+        "pre-prompt",
+        {"session_id": "ses_hook", "prompt": "check coverage", "context": {"tool": "pytest"}},
+        project_store,
+        global_store,
+    )
+    assert pre_res["ok"] is True and "matched_skill_ids" in pre_res
+
+    post_res = handle_hook_event(
+        "post-response",
+        {"session_id": "ses_hook", "recent_decisions": ["use in-process tests"]},
+        project_store,
+        global_store,
+    )
+    assert post_res["ok"] is True
+
+    stop_res = handle_hook_event(
+        "stop",
+        {"session_id": "ses_hook", "open_loops": ["run check_all.sh"]},
+        project_store,
+        global_store,
+    )
+    assert stop_res["consolidation"]["status"] == "pending_consolidation"
+
+    # TranscriptWatcher: poll new turns, handle file truncation, and trigger idle timeout consolidation
+    watch_dir = tmp_path / "watch"
+    watch_dir.mkdir(parents=True)
+    tfile = watch_dir / "ses_watch.jsonl"
+    tfile.write_text(
+        "\n".join(
+            [
+                json.dumps(
+                    {
+                        "session_id": "ses_watch",
+                        "role": "user",
+                        "content": "We must always use strict mypy checks in CI.",
+                    }
+                ),
+                "not-valid-json-line",
+                json.dumps(
+                    {
+                        "session_id": "ses_watch",
+                        "role": "assistant",
+                        "content": "Resolved: configured mypy --strict in check_all.sh.",
+                    }
+                ),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    old_mtime = tfile.stat().st_mtime - 120.0
+    os.utime(tfile, (old_mtime, old_mtime))
+
+    watcher = TranscriptWatcher(
+        watch_dir,
+        project_store=project_store,
+        global_store=global_store,
+        session_timeout=5.0,
+    )
+    first_poll = watcher.poll_once()
+    assert first_poll["ingested_turns"] == 2
+    assert "ses_watch" in first_poll["completed_sessions"]
+
+    # Simulate log truncation/rotation by writing shorter content
+    tfile.write_text(
+        json.dumps({"session_id": "ses_watch", "role": "user", "content": "Rotated turn"}) + "\n",
+        encoding="utf-8",
+    )
+    second_poll = watcher.poll_once()
+    assert second_poll["ingested_turns"] == 1
+
+
+def test_remote_sync_git_multi_machine_roundtrip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Multi-machine git sync via `memory remote-sync`: init, commit, push, pull, and SQLite rebuild."""
+    from agent_memory import cli
+    from agent_memory.engine import MemoryEngine
+
+    bare_remote = tmp_path / "remote.git"
+    subprocess.run(
+        ["git", "init", "--bare", str(bare_remote)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    proj_a = tmp_path / "proj_a"
+    proj_a.mkdir()
+    global_a = tmp_path / "global_a"
+
+    eng_a = MemoryEngine(cwd=proj_a, global_dir=global_a, project_dir=proj_a / ".agent-memory")
+    # Without --init on a non-git directory, remote_sync returns not_a_git_repo
+    not_git = eng_a.remote_sync(scope="global")
+    assert not_git["ok"] is False and not_git["error"] == "not_a_git_repo"
+
+    rec_a = eng_a.add(
+        "Prefer snake_case across all Python modules",
+        type="semantic",
+        scope="global",
+        confidence="user-stated",
+    )
+    sync_a = eng_a.remote_sync(
+        scope="global",
+        init=True,
+        remote_url=str(bare_remote),
+        branch="main",
+        message="feat: initial global memories from machine A",
+    )
+    assert sync_a["ok"] is True
+    assert sync_a["initialized"] is True
+    assert sync_a["committed"] is True
+    assert sync_a["pushed"] is True
+    assert not (global_a / "memory.db").samefile(bare_remote)
+
+    # Machine B starts fresh, adds its own global memory, and syncs with the same bare remote
+    proj_b = tmp_path / "proj_b"
+    proj_b.mkdir()
+    global_b = tmp_path / "global_b"
+    eng_b = MemoryEngine(cwd=proj_b, global_dir=global_b, project_dir=proj_b / ".agent-memory")
+    rec_b = eng_b.add(
+        "Always run ruff check and mypy --strict before pushing",
+        type="semantic",
+        scope="global",
+        confidence="user-stated",
+    )
+
+    monkeypatch.setenv("AGENT_MEMORY_CWD", str(proj_b))
+    monkeypatch.setenv("AGENT_MEMORY_GLOBAL_DIR", str(global_b))
+    monkeypatch.setenv("AGENT_MEMORY_PROJECT_DIR", str(proj_b / ".agent-memory"))
+    capsys.readouterr()
+    rc = cli.main(
+        [
+            "--cwd",
+            str(proj_b),
+            "remote-sync",
+            "--scope",
+            "global",
+            "--init",
+            "--remote-url",
+            str(bare_remote),
+            "--branch",
+            "main",
+        ]
+    )
+    assert rc == 0
+    sync_b = json.loads(capsys.readouterr().out)
+    assert sync_b["ok"] is True
+    assert sync_b["pulled"] is True
+    assert sync_b["committed"] is True
+    assert sync_b["pushed"] is True
+
+    # Machine B's SQLite index now contains both Machine A's and Machine B's memories
+    hits_b = [r.record.id for r in eng_b.search("snake_case Python modules", scope="global")]
+    assert rec_a.id in hits_b
+
+    # Machine A pulls Machine B's new memory and rebuilds its SQLite index
+    sync_a2 = eng_a.remote_sync(scope="global", branch="main")
+    assert sync_a2["ok"] is True and sync_a2["pulled"] is True
+    hits_a = [r.record.id for r in eng_a.search("ruff check mypy strict", scope="global")]
+    assert rec_b.id in hits_a
+
+
+def test_consolidate_extractors_and_skills_outcomes_in_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In-process tests for _extract_cli, _extract_api, record_skill_outcome, and auto_evolve_skills_from_turns."""
+    import io
+    import urllib.request
+
+    from agent_memory.config import ExtractorConfig
+    from agent_memory.consolidate import _extract_api, _extract_cli, extract_atoms_fallback
+    from agent_memory.skills import (
+        _human_title,
+        auto_evolve_skills_from_turns,
+        create_skill,
+        record_skill_outcome,
+    )
+    from agent_memory.store import ScopeStore
+
+    store = ScopeStore(tmp_path / "proj" / ".agent-memory", scope="project", is_project=True)
+
+    # _human_title edge cases
+    assert _human_title("", "# 1. First step title\nBody") == "First step title"
+    assert _human_title("short-slug", "# Detailed human title for short slug\nBody") == (
+        "Detailed human title for short slug"
+    )
+    assert _human_title("Explicit Human Title", "# Different Heading") == "Explicit Human Title"
+
+    # create_skill + record_skill_outcome (success and failure with pitfall staging)
+    skill = create_skill(
+        store,
+        name="run-migrations",
+        steps_markdown="# Run database migrations\n1. Run alembic upgrade head",
+        trigger={"tool": "alembic", "error_class": "MigrationError"},
+        confidence="verified",
+    )
+    updated_ok = record_skill_outcome(store, skill.id, succeeded=True)
+    assert updated_ok is not None and updated_ok.recall_count == 1
+    updated_fail = record_skill_outcome(
+        store,
+        skill.id,
+        succeeded=False,
+        pitfall_note="Check database lock timeout before running alembic upgrade head",
+    )
+    assert updated_fail is not None and updated_fail.extra_provenance
+    assert record_skill_outcome(store, "skill_nonexistent", succeeded=True) is None
+
+    # auto_evolve_skills_from_turns on failure -> recovery sequence
+    turns = [
+        {
+            "turn": 1,
+            "role": "assistant",
+            "tool": "alembic",
+            "error_class": "MigrationError",
+            "exit_code": 1,
+            "output": "Error: MigrationError lock timeout exceeded",
+        },
+        {
+            "turn": 2,
+            "role": "assistant",
+            "tool": "alembic",
+            "command": "alembic upgrade head --sql",
+            "exit_code": 0,
+            "output": "Migration applied cleanly after setting lock_timeout",
+        },
+    ]
+    patches = auto_evolve_skills_from_turns(store, turns, session_id="ses_evolve")
+    assert patches and patches[0].version >= 2
+
+    # _extract_cli and _extract_api
+    cli_res = _extract_cli(
+        f"{os.sys.executable} -c \"import json; print(json.dumps({{'atoms': [], 'open_loops': ['check cli'], 'telemetry': []}}))\"",
+        "prompt",
+    )
+    assert cli_res is not None and cli_res["open_loops"] == ["check cli"]
+    assert _extract_cli("false", "prompt") is None
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self) -> "_FakeResp":
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            self.close()
+
+    api_payload = {
+        "choices": [
+            {
+                "message": {
+                    "content": json.dumps(
+                        {
+                            "atoms": [
+                                {
+                                    "type": "semantic",
+                                    "summary": "Extracted via API tier",
+                                    "confidence": "agent-inferred",
+                                }
+                            ],
+                            "open_loops": ["api open loop"],
+                            "telemetry": [],
+                        }
+                    )
+                }
+            }
+        ]
+    }
+    monkeypatch.setattr(
+        urllib.request,
+        "urlopen",
+        lambda req, timeout=120: _FakeResp(json.dumps(api_payload).encode("utf-8")),
+    )
+    cfg = ExtractorConfig(mode="api", api_base_url="http://127.0.0.1:9999/v1")
+    api_res = _extract_api(cfg, "extract prompt")
+    assert api_res is not None and api_res["open_loops"] == ["api open loop"]
+    fallback_res = extract_atoms_fallback(turns, config=cfg)
+    assert fallback_res["atoms"] and fallback_res["open_loops"] == ["api open loop"]
+
+
+def test_release_notes_and_release_bundle_scripts(tmp_path: Path) -> None:
+    """Verify local release-notes generator and release parity/bundle helper."""
+    import sys as _sys
+
+    scripts_dir = str(REPO / "scripts")
+    if scripts_dir not in _sys.path:
+        _sys.path.insert(0, scripts_dir)
+    import generate_release_notes
+    import release
+
+    md = generate_release_notes.render_release_notes_from_commits(
+        [
+            ("a1b2c3d", "feat(sync): add git remote-sync subcommand"),
+            ("b2c3d4e", "fix: resolve timestamp flake in recency test"),
+            ("c3d4e5f", "docs: document release scripts"),
+            ("d4e5f6a", "test: expand fixture corpus"),
+        ],
+        version="0.2.0",
+        release_date="2026-10-26",
+    )
+    assert "## [0.2.0] - 2026-10-26" in md
+    assert "### Added" in md and "**sync**: add git remote-sync subcommand" in md
+    assert "### Fixed" in md and "resolve timestamp flake" in md
+    assert "### Documentation" in md
+    assert "### Testing & Quality" in md
+
+    assert generate_release_notes.main(["--check"]) == 0
+    assert release.main(["--check"]) == 0
+
+    out_dir = tmp_path / "dist"
+    assert release.main(["--output-dir", str(out_dir), "--tag", "--dry-run"]) == 0
+    ver = generate_release_notes.read_project_version()
+    bundle = out_dir / f"release-notes-v{ver}.md"
+    assert bundle.is_file()
+    assert f"# agent-memory v{ver}" in bundle.read_text(encoding="utf-8")

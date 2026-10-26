@@ -1,4 +1,4 @@
-"""MCP Server (stdio) exposing the 7 Agent Memory tools."""
+"""MCP Server (stdio) exposing the 8 Agent Memory tools."""
 
 from __future__ import annotations
 
@@ -126,6 +126,18 @@ def memory_dispute(id: str, reason: str) -> str:
         },
         indent=2,
     )
+
+
+@mcp.tool()
+def memory_promote(
+    id: str,
+    to_scope: Literal["project", "global"] = "global",
+    copy: bool = False,
+) -> str:
+    """Move or copy a memory record between project and global scopes."""
+    eng = _engine()
+    res = eng.promote(id, to_scope=to_scope, copy=copy)
+    return json.dumps(res, indent=2)
 
 
 @mcp.tool()

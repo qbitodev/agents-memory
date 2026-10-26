@@ -139,21 +139,21 @@ def test_hybrid_search_project_scope_boost_and_recency_decay(tmp_path: Path):
         _record("identical sqlite wal notes", scope="global"),
         embedding=PROVIDER.embed_texts(["identical sqlite wal notes"])[0],
     )
+    fresh_ts = _iso(0)
+    stale_ts = _iso(400)
     project_store = _seed(
         tmp_path / "p",
         [
-            _record("identical sqlite wal notes", rid="fresh", created_at=_iso(0)),
-            _record("identical sqlite wal notes", rid="stale", created_at=_iso(400)),
+            _record("identical sqlite wal notes", rid="fresh", created_at=fresh_ts),
+            _record("identical sqlite wal notes", rid="stale", created_at=stale_ts),
         ],
     )
     results = hybrid_search("identical sqlite wal notes", [global_store, project_store], limit=3)
     # 1.15x project boost: the global record must never outrank both project
     # records, and recency decay must rank the fresh record above the stale one.
     assert results[0].record.scope == "project"
-    fresh = next(r for r in results if r.record.id == "fresh")
-    stale = next(r for r in results if r.record.id == "stale")
-    fresh = next(r for r in results if r.record.created_at == _iso(0))
-    stale = next(r for r in results if r.record.created_at == _iso(400))
+    fresh = next(r for r in results if r.record.id == "fresh" and r.record.created_at == fresh_ts)
+    stale = next(r for r in results if r.record.id == "stale" and r.record.created_at == stale_ts)
     assert fresh.score > stale.score
 
 

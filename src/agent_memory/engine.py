@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import subprocess
 from collections.abc import Sequence
 from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from typing import Any, Literal
 
-from agent_memory.config import MemoryConfig, load_config, resolve_project_root
+from agent_memory.config import DEFAULT_GITIGNORE, MemoryConfig, load_config, resolve_project_root
 from agent_memory.consolidate import (
     compute_record_heat,
     dispute_memory,
@@ -92,6 +93,201 @@ class MemoryEngine:
             out["project"] = self.project_store.sync(rebuild=rebuild)
         out["global"] = self.global_store.sync(rebuild=rebuild)
         return out
+
+    def remote_sync(
+        self,
+        scope: MemoryScope = "global",
+        remote: str = "origin",
+        branch: str | None = None,
+        remote_url: str | None = None,
+        init: bool = False,
+        pull: bool = True,
+        push: bool = True,
+        message: str | None = None,
+    ) -> dict[str, Any]:
+        """Synchronize canonical Markdown memories across machines via Git and rebuild SQLite."""
+        store = self.target_store(scope)
+        scope_dir = store.scope_dir
+        gitignore = scope_dir / ".gitignore"
+        if not gitignore.exists():
+            gitignore.write_text(DEFAULT_GITIGNORE, encoding="utf-8")
+
+        def _git(*args: str, cwd: Path = scope_dir) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["git", "-C", str(cwd), *args],
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=30,
+            )
+
+        initialized = False
+        if init and not (scope_dir / ".git").exists():
+            init_proc = _git("init", "-b", branch or "main")
+            if init_proc.returncode != 0:
+                init_proc = _git("init")
+            if init_proc.returncode != 0:
+                return {
+                    "ok": False,
+                    "scope": store.scope,
+                    "scope_dir": str(scope_dir),
+                    "error": "git_init_failed",
+                    "detail": init_proc.stderr.strip(),
+                }
+            initialized = True
+
+        top_proc = _git("rev-parse", "--show-toplevel")
+        if top_proc.returncode != 0:
+            return {
+                "ok": False,
+                "scope": store.scope,
+                "scope_dir": str(scope_dir),
+                "error": "not_a_git_repo",
+            }
+        repo_root = Path(top_proc.stdout.strip()).resolve()
+
+        if remote_url:
+            has_rem = _git("remote", "get-url", remote, cwd=repo_root).returncode == 0
+            rem_cmd = ("remote", "set-url" if has_rem else "add", remote, remote_url)
+            rem_proc = _git(*rem_cmd, cwd=repo_root)
+            if rem_proc.returncode != 0:
+                return {
+                    "ok": False,
+                    "scope": store.scope,
+                    "scope_dir": str(scope_dir),
+                    "error": "remote_config_failed",
+                    "detail": rem_proc.stderr.strip(),
+                }
+
+        has_remote = _git("remote", "get-url", remote, cwd=repo_root).returncode == 0
+        branch_name = branch
+        if not branch_name:
+            sym_proc = _git("symbolic-ref", "--short", "HEAD", cwd=repo_root)
+            branch_name = (
+                sym_proc.stdout.strip()
+                if sym_proc.returncode == 0 and sym_proc.stdout.strip()
+                else "main"
+            )
+
+        has_head = _git("rev-parse", "--verify", "HEAD", cwd=repo_root).returncode == 0
+        pulled = False
+        if pull and has_remote and not has_head:
+            ls_proc = _git("ls-remote", "--heads", remote, branch_name, cwd=repo_root)
+            if ls_proc.returncode != 0:
+                return {
+                    "ok": False,
+                    "scope": store.scope,
+                    "scope_dir": str(scope_dir),
+                    "error": "pull_failed",
+                    "detail": ls_proc.stderr.strip(),
+                }
+            if ls_proc.stdout.strip():
+                fetch_proc = _git("fetch", remote, branch_name, cwd=repo_root)
+                if fetch_proc.returncode != 0:
+                    return {
+                        "ok": False,
+                        "scope": store.scope,
+                        "scope_dir": str(scope_dir),
+                        "error": "pull_failed",
+                        "detail": fetch_proc.stderr.strip(),
+                    }
+                co_proc = _git("checkout", "-B", branch_name, "-f", "FETCH_HEAD", cwd=repo_root)
+                if co_proc.returncode != 0:
+                    return {
+                        "ok": False,
+                        "scope": store.scope,
+                        "scope_dir": str(scope_dir),
+                        "error": "pull_failed",
+                        "detail": co_proc.stderr.strip(),
+                    }
+                has_head = True
+                pulled = True
+
+        stage_paths = [
+            str(p)
+            for p in (scope_dir / "memories", scope_dir / "config.yaml", scope_dir / ".gitignore")
+            if p.exists()
+        ]
+        committed = False
+        if stage_paths:
+            add_proc = _git("add", "--", *stage_paths, cwd=repo_root)
+            if add_proc.returncode != 0:
+                return {
+                    "ok": False,
+                    "scope": store.scope,
+                    "scope_dir": str(scope_dir),
+                    "error": "stage_failed",
+                    "detail": add_proc.stderr.strip(),
+                }
+            diff_proc = _git("diff", "--cached", "--quiet", "--", *stage_paths, cwd=repo_root)
+            if diff_proc.returncode == 1:
+                commit_msg = message or f"chore(memory): sync {store.scope} memories"
+                commit_proc = _git("commit", "-m", commit_msg, "--", *stage_paths, cwd=repo_root)
+                if commit_proc.returncode != 0:
+                    return {
+                        "ok": False,
+                        "scope": store.scope,
+                        "scope_dir": str(scope_dir),
+                        "error": "commit_failed",
+                        "detail": commit_proc.stderr.strip(),
+                    }
+                committed = True
+                has_head = True
+
+        if pull and has_remote and not pulled:
+            ls_proc = _git("ls-remote", "--heads", remote, branch_name, cwd=repo_root)
+            if ls_proc.returncode != 0:
+                return {
+                    "ok": False,
+                    "scope": store.scope,
+                    "scope_dir": str(scope_dir),
+                    "error": "pull_failed",
+                    "detail": ls_proc.stderr.strip(),
+                }
+            if ls_proc.stdout.strip():
+                pull_proc = _git(
+                    "pull", "--rebase", "--autostash", remote, branch_name, cwd=repo_root
+                )
+                if pull_proc.returncode != 0:
+                    _git("rebase", "--abort", cwd=repo_root)
+                    return {
+                        "ok": False,
+                        "scope": store.scope,
+                        "scope_dir": str(scope_dir),
+                        "error": "pull_conflict",
+                        "detail": (pull_proc.stderr or pull_proc.stdout).strip(),
+                    }
+                pulled = True
+
+        sync_stats = store.sync(rebuild=True)
+
+        pushed = False
+        if push and has_remote and has_head:
+            push_proc = _git("push", "-u", remote, f"HEAD:{branch_name}", cwd=repo_root)
+            if push_proc.returncode != 0:
+                return {
+                    "ok": False,
+                    "scope": store.scope,
+                    "scope_dir": str(scope_dir),
+                    "error": "push_failed",
+                    "detail": push_proc.stderr.strip(),
+                    "sync": sync_stats,
+                }
+            pushed = True
+
+        return {
+            "ok": True,
+            "scope": store.scope,
+            "scope_dir": str(scope_dir),
+            "repo_root": str(repo_root),
+            "remote": remote if has_remote else None,
+            "branch": branch_name,
+            "initialized": initialized,
+            "committed": committed,
+            "pulled": pulled,
+            "pushed": pushed,
+            "sync": sync_stats,
+        }
 
     def search(
         self,

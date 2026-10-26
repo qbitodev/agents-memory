@@ -21,10 +21,14 @@ uv pip install -e ".[vectors]"
 All checks run locally — there is no CI, by design (no GitHub Actions minutes). One command runs the whole pipeline:
 
 ```bash
+# POSIX (Linux / macOS / WSL)
 ./scripts/check_all.sh
+
+# Windows PowerShell
+pwsh ./scripts/check_all.ps1
 ```
 
-It executes, in order: `ruff check`, `ruff format --check`, `mypy --strict`, `vulture`, `deptry`, `validate_docs.py`, `generate_docs.py --check`, the full `pytest` suite (coverage gate ≥65%), and `memory eval` (exits non-zero if retrieval targets regress).
+It executes, in order: `ruff check`, `ruff format --check`, `mypy --strict`, `vulture`, `deptry`, `validate_docs.py`, `sync_requirements.py --check`, `generate_docs.py --check`, the full `pytest` suite (coverage gate ≥65%), and `memory eval` (exits non-zero if retrieval targets regress).
 
 Install the same gates as git hooks:
 
@@ -32,10 +36,11 @@ Install the same gates as git hooks:
 .venv/bin/pre-commit install
 ```
 
-Before committing, also regenerate reference docs if the CLI/MCP surface changed:
+Before committing, also regenerate reference docs or `requirements.txt` if the CLI/MCP surface or `uv.lock` changed:
 
 ```bash
 .venv/bin/python scripts/generate_docs.py
+.venv/bin/python scripts/sync_requirements.py
 ```
 
 ## Code conventions

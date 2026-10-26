@@ -126,7 +126,8 @@ def check_requirements_sync() -> list[str]:
     for name, version in sorted(pins.items()):
         if (name, version) not in locked:
             errors.append(
-                f"requirements.txt pins {name}=={version}, absent from uv.lock — regenerate it"
+                f"requirements.txt pins {name}=={version}, absent from uv.lock — "
+                "regenerate via: .venv/bin/python scripts/sync_requirements.py"
             )
 
     pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))

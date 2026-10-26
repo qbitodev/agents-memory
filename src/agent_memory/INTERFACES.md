@@ -179,8 +179,8 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 ## Lead Agent (`lead`)
 **Owned files:**
 - `src/agent_memory/engine.py` (High-level `MemoryEngine` unifying `project_store` + `global_store` + all MCP/CLI operations + `explain(memory_id)`)
-- `src/agent_memory/mcp_server.py` (FastMCP / MCP stdio server exposing `memory_search`, `memory_recall`, `memory_add`, `memory_forget`, `memory_dispute`, `memory_consolidate`, `memory_review`)
+- `src/agent_memory/mcp_server.py` (FastMCP / MCP stdio server exposing `memory_search`, `memory_recall`, `memory_add`, `memory_forget`, `memory_dispute`, `memory_promote`, `memory_consolidate`, `memory_review`)
 - `src/agent_memory/install.py` (Multi-agent installer behind `memory install`/`uninstall`: per-agent MCP/hook dialects, detection, backups, dry-run, `--check` status)
-- `src/agent_memory/cli.py` (CLI `memory` with 23 subcommands: `search`, `recall`, `add`, `forget`, `dispute`, `promote`, `consolidate`, `telemetry`, `review`, `sync`, `explain`, `drill-down`, `evolve-skill`, `session-start`, `gc`, `import-docs`, `import-transcripts`, `eval`, `adapter-config`, `install`, `uninstall`, `hook`, `watch`)
+- `src/agent_memory/cli.py` (CLI `memory` with 24 subcommands: `search`, `recall`, `add`, `forget`, `dispute`, `promote`, `consolidate`, `telemetry`, `review`, `sync`, `remote-sync`, `explain`, `drill-down`, `evolve-skill`, `session-start`, `gc`, `import-docs`, `import-transcripts`, `eval`, `adapter-config`, `install`, `uninstall`, `hook`, `watch`)
 - `tests/test_surface_and_wire.py` (End-to-end integration tests)
 - `tests/test_install_adapters.py` (Installer + adapter dialect tests)
