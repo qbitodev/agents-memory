@@ -27,12 +27,12 @@ import hashlib
 import os
 import tempfile
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from agent_memory.models import MemoryRecord
-from agent_memory.redaction import redact_secrets
+from agent_memory.redaction import redact_secrets, redact_structure
 from agent_memory.security import (
     SecurityFinding,
     apply_quarantine,
@@ -56,10 +56,12 @@ __all__ = [
     "SkillScriptState",
     "adopt_retained_script",
     "apply_approved_scripts",
+    "candidate_matches_prior_approval",
     "descriptors_for_target",
     "destination_is_free",
     "inspect_script_at",
     "inspect_skill_scripts",
+    "owned_record_for_rel",
     "reconcile_skill_artifacts",
     "remove_skill_script",
     "script_descriptor",
@@ -282,6 +284,71 @@ def destination_is_free(store: Any, target_rel: str) -> bool:
     if row is not None:
         return False
     return not (Path(store.scope_dir) / target_rel).exists()
+
+
+def owned_record_for_rel(store: Any, target_rel: str) -> MemoryRecord | None:
+    """The record currently indexed as the owner of ``target_rel``, if any."""
+    row = store.conn.execute(
+        "SELECT memory_id FROM file_index WHERE rel_path = ?", (target_rel,)
+    ).fetchone()
+    if row is None:
+        return None
+    try:
+        record = store.get_record(str(row[0]))
+    except Exception:
+        return None
+    return record if isinstance(record, MemoryRecord) else None
+
+
+def candidate_matches_prior_approval(
+    predecessor: MemoryRecord | None,
+    candidate: MemoryRecord,
+    state: SkillScriptState | None,
+    target_rel: str,
+) -> bool | None:
+    """Compare a prospective bundle with the active predecessor's approval.
+
+    Returns ``None`` when the predecessor carries no payload-bound approval
+    (legacy behavior applies), ``True`` when the candidate content plus its
+    retained script is exactly the reviewed payload, and ``False`` when the
+    candidate is a meaningful change that must be reviewed before replacing
+    the active bundle.
+
+    Content is compared in its persisted (redacted) form and the current
+    script descriptors are compared with the approved ones. A predecessor
+    whose own approval is stale is never treated as unchanged.
+    """
+    if predecessor is None:
+        return None
+    scan = predecessor.security_scan or {}
+    if not isinstance(scan.get("approval"), Mapping):
+        return None
+    if not payload_approval_matches(predecessor):
+        return False
+    descriptors = (
+        descriptors_for_target(state, target_rel)
+        if state is not None and state.redacted is not None
+        else []
+    )
+    stored_scripts = normalize_script_descriptors(scan.get("scripts"))
+    if descriptors != stored_scripts:
+        return False
+    probe = replace(candidate)
+    probe.summary = redact_secrets(probe.summary or "")
+    probe.body = redact_secrets(probe.body or "")
+    probe.entities = [
+        redact_secrets(str(entity)) if isinstance(entity, str) else entity
+        for entity in (probe.entities or [])
+    ]
+    if probe.trigger is not None:
+        probe.trigger = redact_structure(probe.trigger)  # type: ignore[assignment]
+    same_content = (
+        probe.summary == predecessor.summary
+        and probe.body == predecessor.body
+        and sorted(set(probe.entities or [])) == sorted(set(predecessor.entities or []))
+        and probe.trigger == predecessor.trigger
+    )
+    return same_content
 
 
 def adopt_retained_script(store: Any, state: SkillScriptState, target_rel: str) -> str | None:

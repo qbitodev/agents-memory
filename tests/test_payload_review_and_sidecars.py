@@ -492,6 +492,177 @@ def test_recreated_skill_with_supplied_script_replaces_inherited_bundle(tmp_path
     assert scripts[0]["identity"] == "memories/skills/deploy-helper/check.sh"
 
 
+# ---------------------------------------------------------------------------
+# Still-active owned bundles: a changed payload must not be laundered
+# ---------------------------------------------------------------------------
+
+
+def test_active_approved_bundle_change_is_staged_without_overwriting_predecessor(
+    tmp_path: Path,
+) -> None:
+    store = _store(tmp_path)
+    record = _approved_flagged_skill(store, script=f"#!/bin/sh\n{SECRET}\n{DESTRUCTIVE}\n")
+    active_dir = _active_skill_dir(store, record)
+    predecessor_md = (active_dir / "SKILL.md").read_bytes()
+    predecessor_script = (active_dir / "check.sh").read_bytes()
+    approval = (record.security_scan or {}).get("approval")
+    assert isinstance(approval, dict)
+
+    changed = create_skill(
+        store,
+        name="deploy-helper",
+        steps_markdown="# Deploy helper\n1. Different, clean replacement steps.",
+        trigger={"tool": "bash"},
+        confidence="verified",
+    )
+    # The changed bundle neither reuses the approved record nor its script.
+    assert changed.id != record.id
+    assert changed.status == "staged"
+    assert (changed.security_scan or {}).get("review_required") == "payload-changed"
+    assert "remote-code-execution" in {item["code"] for item in changed.security_findings}
+
+    # The still-approved predecessor remains the live bundle, byte for byte.
+    assert (active_dir / "SKILL.md").read_bytes() == predecessor_md
+    assert (active_dir / "check.sh").read_bytes() == predecessor_script
+    predecessor = store.get_record(record.id)
+    assert predecessor is not None and predecessor.status == "verified"
+    assert (predecessor.security_scan or {}).get("approval") == approval
+
+    # The candidate is staged as a complete, redacted bundle elsewhere.
+    staged_dir = _active_skill_dir(store, changed)
+    assert staged_dir != active_dir
+    assert (staged_dir / "SKILL.md").is_file()
+    staged_script = (staged_dir / "check.sh").read_text(encoding="utf-8")
+    assert DESTRUCTIVE in staged_script
+    assert SECRET not in staged_script
+    matched = match_skills("deploy helper", [store], context={"tool": "bash"})
+    assert [item.id for item in matched] == [record.id]
+
+    store.sync()
+    assert store.get_record(record.id).status == "verified"  # type: ignore[union-attr]
+    assert store.get_record(changed.id).status == "staged"  # type: ignore[union-attr]
+
+    # Only explicit review may activate the changed combined payload.
+    approved = review_staging(store, "approve", memory_id=changed.id)
+    assert approved["ok"] is True, approved
+    final = store.get_record(changed.id)
+    assert final is not None and final.status == "verified"
+    assert "Different, clean replacement steps." in (active_dir / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+    assert DESTRUCTIVE in (active_dir / "check.sh").read_text(encoding="utf-8")
+    retired = store.get_record(record.id)
+    assert retired is not None and retired.status == "archived"
+    assert retired.superseded_by == changed.id
+
+
+def test_changed_active_approved_payload_is_staged_without_sidecar(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    record = _approved_flagged_skill(store)
+    active_dir = _active_skill_dir(store, record)
+    predecessor_md = (active_dir / "SKILL.md").read_bytes()
+
+    changed = create_skill(
+        store,
+        name="deploy-helper",
+        steps_markdown="# Deploy helper\n1. Clean replacement without a script.",
+        trigger={"tool": "bash"},
+        confidence="verified",
+    )
+    assert changed.id != record.id
+    assert changed.status == "staged"
+    assert changed.security_findings == []
+    assert (changed.security_scan or {}).get("review_required") == "payload-changed"
+    assert "body" in (changed.security_scan or {}).get("changed_fields", [])
+    assert (active_dir / "SKILL.md").read_bytes() == predecessor_md
+    assert not (_active_skill_dir(store, changed) / "check.sh").exists()
+    assert store.get_record(record.id).status == "verified"  # type: ignore[union-attr]
+
+    rejected = review_staging(store, "reject", memory_id=changed.id)
+    assert rejected["ok"] is True
+    assert store.get_record(changed.id) is None
+    assert (active_dir / "SKILL.md").read_bytes() == predecessor_md
+    assert store.get_record(record.id).status == "verified"  # type: ignore[union-attr]
+
+
+def test_unchanged_approved_bundle_recreation_stays_accepted(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    record = _approved_flagged_skill(store, script=f"#!/bin/sh\n{DESTRUCTIVE}\n")
+    active_dir = _active_skill_dir(store, record)
+    predecessor_md = (active_dir / "SKILL.md").read_bytes()
+    predecessor_script = (active_dir / "check.sh").read_bytes()
+
+    same = create_skill(
+        store,
+        name="deploy-helper",
+        steps_markdown=f"# deploy-helper\n1. Inspect the target.\n{INJECTION}",
+        trigger={"tool": "bash"},
+        confidence="verified",
+    )
+    assert same.id == record.id
+    assert same.status == "verified"
+    assert (same.security_scan or {}).get("approval")
+    assert (active_dir / "SKILL.md").read_bytes() == predecessor_md
+    assert (active_dir / "check.sh").read_bytes() == predecessor_script
+    assert not store.list_records(status="staged")
+
+
+def test_clean_active_bundle_recreation_remains_compatible(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    original = create_skill(
+        store,
+        name="clean-helper",
+        steps_markdown="# Clean helper\n1. Run the read-only check.",
+        trigger={"tool": "bash"},
+        confidence="verified",
+        check_script="#!/bin/sh\necho original\n",
+    )
+    assert original.status == "verified"
+    active_dir = _active_skill_dir(store, original)
+
+    updated = create_skill(
+        store,
+        name="clean-helper",
+        steps_markdown="# Clean helper\n1. Run the read-only check carefully.",
+        trigger={"tool": "bash"},
+        confidence="verified",
+    )
+    assert updated.id == original.id
+    assert updated.status == "verified"
+    assert updated.security_findings == []
+    assert "carefully" in (active_dir / "SKILL.md").read_text(encoding="utf-8")
+    assert "original" in (active_dir / "check.sh").read_text(encoding="utf-8")
+    scripts = (updated.security_scan or {}).get("scripts")
+    assert isinstance(scripts, list)
+    assert scripts[0]["identity"] == "memories/skills/clean-helper/check.sh"
+    assert store.sync() == {"added": 0, "updated": 0, "removed": 0}
+
+
+def test_supplied_clean_script_replaces_active_flagged_bundle(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    record = _approved_flagged_skill(store, script=f"#!/bin/sh\n{SECRET}\n{DESTRUCTIVE}\n")
+    active_dir = _active_skill_dir(store, record)
+
+    replaced = create_skill(
+        store,
+        name="deploy-helper",
+        steps_markdown="# Deploy helper\n1. Supplied clean replacement steps.",
+        trigger={"tool": "bash"},
+        confidence="verified",
+        check_script="#!/bin/sh\necho supplied\n",
+    )
+    assert replaced.id == record.id
+    assert replaced.status == "verified"
+    assert replaced.security_findings == []
+    script_text = (active_dir / "check.sh").read_text(encoding="utf-8")
+    assert "supplied" in script_text
+    assert DESTRUCTIVE not in script_text
+    assert SECRET not in script_text
+    assert "Supplied clean replacement steps." in (active_dir / "SKILL.md").read_text(
+        encoding="utf-8"
+    )
+
+
 def test_approval_refuses_destination_sidecar_outside_reviewed_bundle(tmp_path: Path) -> None:
     store = _store(tmp_path)
     staged = create_skill(
@@ -998,4 +1169,72 @@ def test_real_cli_recreation_cannot_inherit_reviewed_flagged_script(tmp_path: Pa
     assert final["ok"] is True
     assert final["payload_bound_approval"] is True
     assert (active_dir / "SKILL.md").is_file()
+    assert DESTRUCTIVE in (active_dir / "check.sh").read_text(encoding="utf-8")
+
+
+def test_real_cli_active_slug_overwrite_cannot_bypass_review(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    (project / ".agent-memory").mkdir(parents=True)
+    global_dir = tmp_path / "global"
+    global_dir.mkdir()
+    env = dict(os.environ)
+    env["AGENT_MEMORY_PROJECT_DIR"] = str(project / ".agent-memory")
+    env["AGENT_MEMORY_GLOBAL_DIR"] = str(global_dir)
+    env["AGENT_MEMORY_CWD"] = str(project)
+
+    def run(*args: str) -> dict[str, Any]:
+        proc = subprocess.run(
+            [str(MEMORY), "--cwd", str(project), "--json", *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert proc.returncode == 0, f"memory {' '.join(args)} failed: {proc.stderr}"
+        return json.loads(proc.stdout)
+
+    engine = MemoryEngine(cwd=project, global_dir=global_dir, project_dir=project / ".agent-memory")
+    assert engine.project_store is not None
+    original = create_skill(
+        engine.project_store,
+        name="Deploy helper",
+        steps_markdown=f"# Deploy helper\n1. Inspect.\n{INJECTION}",
+        trigger={"tool": "bash"},
+        confidence="verified",
+        check_script=f"#!/bin/sh\n{DESTRUCTIVE}\n",
+    )
+    assert review_staging(engine.project_store, "approve", memory_id=original.id)["ok"] is True
+    saved = engine.project_store.get_record(original.id)
+    assert saved is not None
+    active_dir = _active_skill_dir(engine.project_store, saved)
+    predecessor_md = (active_dir / "SKILL.md").read_bytes()
+    predecessor_script = (active_dir / "check.sh").read_bytes()
+
+    # A clean, differently-worded skill at the same still-active slug must not
+    # reuse the ID or inherit the reviewed script without renewed review.
+    attempted = run(
+        "add",
+        "# Deploy helper\n1. Safe replacement steps.",
+        "--type",
+        "procedural",
+        "--confidence",
+        "verified",
+    )
+    assert attempted["id"] != original.id
+    assert attempted["status"] == "staged"
+    assert str(attempted["rel_path"]).startswith("memories/staging/")
+    assert (active_dir / "SKILL.md").read_bytes() == predecessor_md
+    assert (active_dir / "check.sh").read_bytes() == predecessor_script
+    assert run("explain", original.id)["status"] == "verified"
+
+    listed = run("review", "list")
+    entry = next(item for item in listed["items"] if item["id"] == attempted["id"])
+    assert entry["review_required"] == "payload-changed"
+    assert entry["payload_bound_approval"] is False
+
+    approved = run("review", "approve", attempted["id"])
+    assert approved["ok"] is True
+    assert approved["payload_bound_approval"] is True
+    assert run("explain", original.id)["status"] == "archived"
+    assert "Safe replacement steps." in (active_dir / "SKILL.md").read_text(encoding="utf-8")
     assert DESTRUCTIVE in (active_dir / "check.sh").read_text(encoding="utf-8")

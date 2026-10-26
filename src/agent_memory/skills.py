@@ -30,14 +30,23 @@ from .models import (
     utc_now_iso,
 )
 from .redaction import redact_secrets
-from .security import apply_quarantine, merge_findings, scan_record, set_script_snapshot
+from .security import (
+    apply_quarantine,
+    invalidate_payload_approval,
+    merge_findings,
+    normalize_script_descriptors,
+    scan_record,
+    set_script_snapshot,
+)
 from .skill_sidecars import (
     SCRIPT_FIELD,
     SkillScriptState,
     adopt_retained_script,
+    candidate_matches_prior_approval,
     descriptors_for_target,
     destination_is_free,
     inspect_script_at,
+    owned_record_for_rel,
     script_descriptor,
     script_identity_for_rel,
     write_skill_script,
@@ -258,10 +267,16 @@ def create_skill(
     agent-inferred and not yet verified). ``record.summary`` carries the clean
     human-readable title rather than the slug.
 
-    The full payload (steps, trigger, and ``check_script``) is scanned before
-    any file is written. A scanner-positive skill is forced into staging with
-    findings and never writes an active ``SKILL.md``; ``check.sh`` is redacted
-    before it is persisted.
+    The full payload (steps, trigger, ``check_script``, and any retained
+    sibling ``check.sh``) is scanned before any file is written. A
+    scanner-positive skill is forced into staging with findings and never
+    writes an active ``SKILL.md``; ``check.sh`` is redacted before it is
+    persisted.
+
+    A slug that still has an active, approved bundle is never overwritten by a
+    changed payload: the predecessor ``SKILL.md``/``check.sh`` stay in place and
+    the changed candidate is staged as a complete bundle for review. Repeating
+    the identical accepted payload is an idempotent no-op.
     """
     slug = _slugify(name)
     title = _human_title(name, steps_markdown)
@@ -269,14 +284,26 @@ def create_skill(
     scripts = {"script": str(check_script)} if check_script else None
     active_rel = _skill_rel_path(slug, staged=False)
     retained: SkillScriptState | None = None
-    if check_script is None and destination_is_free(store, active_rel):
-        # Archive/delete can leave a previously reviewed check.sh behind at
-        # the same slug. Reusing the slug without a supplied script must not
-        # silently activate those unreviewed bytes: inspect them with the new
-        # payload so a suspicious script stages the whole bundle.
-        candidate_retained = inspect_script_at(store, active_rel)
-        if candidate_retained.present:
-            retained = candidate_retained
+    orphan_retained = False
+    predecessor: MemoryRecord | None = None
+    if check_script is None:
+        if destination_is_free(store, active_rel):
+            # Archive/delete can leave a previously reviewed check.sh behind
+            # at the same slug. Reusing the slug without a supplied script
+            # must not silently activate those unreviewed bytes: inspect them
+            # with the new payload so a suspicious script stages the bundle.
+            candidate_retained = inspect_script_at(store, active_rel)
+            if candidate_retained.present:
+                retained = candidate_retained
+                orphan_retained = True
+        else:
+            # A live record still owns this slug. Its sibling check.sh is part
+            # of any bundle subsequently created at the same path, so scan it
+            # and preserve it instead of silently inheriting it.
+            predecessor = owned_record_for_rel(store, active_rel)
+            candidate_retained = inspect_script_at(store, active_rel)
+            if candidate_retained.present:
+                retained = candidate_retained
     candidate = MemoryRecord(
         id=record_id if (record_id and str(record_id).startswith("mem_")) else generate_memory_id(),
         type="procedural",
@@ -306,10 +333,27 @@ def create_skill(
     )
     if retained is not None:
         findings = merge_findings(findings, retained.findings)
-    staged = inferred or bool(findings)
-    rel_path = _skill_rel_path(slug, staged)
+
+    # Re-creating an approved still-active bundle must not drop its approval
+    # and inherit its script. An identical combined payload is an idempotent
+    # re-creation; anything else stages without touching the predecessor.
+    approval_state = candidate_matches_prior_approval(predecessor, candidate, retained, active_rel)
+    if approval_state is True and predecessor is not None and not inferred:
+        return predecessor
+    replacement = approval_state is False and predecessor is not None
+    staged = inferred or bool(findings) or replacement
+    if replacement:
+        assert predecessor is not None
+        candidate.supersedes = predecessor.id
+        candidate.version = int(predecessor.version or 1) + 1
+        if candidate.version > 1:
+            rel_path = _skill_rel_path(f"{slug}-v{candidate.version}", staged=True)
+        else:
+            rel_path = _skill_rel_path(slug, staged=True)
+    else:
+        rel_path = _skill_rel_path(slug, staged)
     chosen_id = candidate.id
-    version = 1
+    version = candidate.version
     if not (record_id and str(record_id).startswith("mem_")):
         existing_row = store.conn.execute(
             "SELECT id, version FROM memories WHERE rel_path = ? AND status != 'archived'",
@@ -317,12 +361,26 @@ def create_skill(
         ).fetchone()
         if existing_row is not None:
             chosen_id = str(existing_row[0])
-            version = int(existing_row[1] or 1) + 1
+            # An existing pending replacement keeps its published version path.
+            version = int(existing_row[1] or 1) + (0 if replacement else 1)
     candidate.id = chosen_id
     candidate.version = version
     candidate.status = "staged" if staged else "verified"
+    if replacement:
+        prior_scan = dict(predecessor.security_scan or {}) if predecessor is not None else {}
+        approval = prior_scan.get("approval")
+        if isinstance(approval, dict):
+            candidate.security_scan = {"approval": dict(approval)}
+        candidate.security_findings = [finding.to_dict() for finding in findings]
+        previous_scripts = normalize_script_descriptors(prior_scan.get("scripts"))
+        current_scripts = descriptors_for_target(retained, rel_path) if retained is not None else []
+        changed_fields = (
+            ["script"] if previous_scripts != normalize_script_descriptors(current_scripts) else []
+        )
+        invalidate_payload_approval(candidate, "payload-changed", changed_fields=changed_fields)
     if findings:
         apply_quarantine(candidate, findings)
+    candidate.status = "staged" if staged else "verified"
     if check_script:
         script_snapshot = [
             script_descriptor(script_identity_for_rel(rel_path), redact_secrets(str(check_script)))
@@ -343,13 +401,32 @@ def create_skill(
         _write_atomic(check_sh, redact_secrets(str(check_script)))
         os.chmod(check_sh, 0o755)
     elif retained is not None:
-        adopt_error = adopt_retained_script(store, retained, rel_path)
-        if adopt_error is not None:
+        retain_error = _retain_script(store, retained, rel_path, orphan=orphan_retained)
+        if retain_error is not None:
             scan = dict(record.security_scan or {})
-            scan["scripts_error"] = adopt_error
+            scan["scripts_error"] = retain_error
             record.security_scan = scan
             store.upsert_record(record)
     return record
+
+
+def _retain_script(
+    store: ScopeStore, state: SkillScriptState, rel_path: str, *, orphan: bool
+) -> str | None:
+    """Place a retained script with the bundle without stealing a live script.
+
+    An unowned leftover from an archived/deleted skill is moved (the orphan
+    safeguard). A script that belongs to a still-active predecessor is copied
+    so the staged candidate is complete while the active bundle keeps running.
+    """
+    if orphan:
+        return adopt_retained_script(store, state, rel_path)
+    if state.redacted is None:
+        return None
+    if state.identity == script_identity_for_rel(rel_path):
+        return None
+    descriptor = write_skill_script(store, rel_path, state.raw or state.redacted)
+    return None if descriptor is not None else "script-write-failed"
 
 
 def _fingerprint_match(trigger: dict[str, Any], context: dict[str, Any]) -> int:
