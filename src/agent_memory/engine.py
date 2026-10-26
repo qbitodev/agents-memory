@@ -25,6 +25,7 @@ from agent_memory.consolidate import (
 )
 from agent_memory.correction_surface import correct_memory
 from agent_memory.embeddings import get_embedding_provider
+from agent_memory.graph_surface import inspect_memory_graph
 from agent_memory.logging import record_analytics_event, trace_context
 from agent_memory.models import (
     CandidateAtom,
@@ -353,6 +354,31 @@ class MemoryEngine:
             results=results,
             max_tokens=budget,
             project_name=self.config.project_name,
+        )
+
+    def graph(
+        self,
+        memory_id: str | None = None,
+        *,
+        scope: Literal["project", "global", "all"] = "all",
+        direction: Literal["in", "out", "both"] = "both",
+        record_recommendations: bool = False,
+    ) -> dict[str, Any]:
+        """Inspect derived memory-link edges or record owner-only recommendations.
+
+        Without ``record_recommendations`` this is read-only with respect to
+        canonical Markdown: it reconciles the derived index, then reports
+        scoped direction, relation, origin, automatic score/backend identity
+        and dangling authored targets. The explicit flag appends at most three
+        redacted neighbor recommendations to the inspected record's own
+        ``evolution`` history and never edits a neighbor file.
+        """
+        return inspect_memory_graph(
+            self,
+            memory_id,
+            scope=scope,
+            direction=direction,
+            record_recommendations=record_recommendations,
         )
 
     def recall(self, entity: str, limit: int = 20) -> dict[str, Any]:

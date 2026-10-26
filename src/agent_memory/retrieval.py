@@ -15,6 +15,7 @@ from .eligibility import is_eligible
 from .embedding_preparation import prepare_query_embedding
 from .embeddings import EmbeddingProvider, get_embedding_provider
 from .history import parse_timestamp, select_revision
+from .link_retrieval import LINK_SEED_LIMIT, select_link_expansion
 from .models import MemoryRecord, SearchResult, SessionWorkingState
 
 if TYPE_CHECKING:  # pragma: no cover - type-only, avoids store import at runtime
@@ -134,6 +135,11 @@ def _utc_now() -> datetime:
 
 def _parse_iso(value: str | None) -> datetime | None:
     return parse_timestamp(value)
+
+
+def _created_timestamp(record: MemoryRecord) -> float:
+    parsed = _parse_iso(record.created_at)
+    return parsed.timestamp() if parsed is not None else 0.0
 
 
 def _parse_as_of(value: str | None) -> datetime | None:
@@ -594,6 +600,12 @@ def hybrid_search(
         if isinstance(scope, str) and scope in _SCOPE_BOOST:
             boost = _SCOPE_BOOST[scope]
 
+        # Direct candidates for this scope, in discovery-rank order. Only
+        # these records may seed the one-hop memory-link channel; expanded
+        # neighbors are deliberately never re-expanded.
+        store_candidates: dict[str, MemoryRecord] = {}
+        store_scores: dict[str, float] = defaultdict(float)
+
         if as_of_dt is not None:
             for rank, (_hits, _start, rec, historical_channels) in enumerate(
                 _historical_matches(
@@ -626,6 +638,8 @@ def hybrid_search(
             record = parsed[0]
             if not _eligible_temporal(record, include_archived):
                 continue
+            store_candidates[record.id] = record
+            store_scores[record.id] += 1.0 / (cfg.rrf_k + rank + 1)
             rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
             records[record.id] = record
             channels[record.id].add("fts")
@@ -637,6 +651,8 @@ def hybrid_search(
                     record, include_archived
                 ):
                     continue
+                store_candidates[record.id] = record
+                store_scores[record.id] += 1.0 / (cfg.rrf_k + rank + 1)
                 rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
                 records[record.id] = record
                 channels[record.id].add("entity")
@@ -657,6 +673,8 @@ def hybrid_search(
                 record = parsed[0]
                 if not _eligible_temporal(record, include_archived):
                     continue
+                store_candidates[record.id] = record
+                store_scores[record.id] += 1.0 / (cfg.rrf_k + rank + 1)
                 rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
                 records[record.id] = record
                 channels[record.id].add("vector")
@@ -713,9 +731,40 @@ def hybrid_search(
             hist_matches.sort(key=lambda item: (-item[0], -item[1], item[2].id))
             for rank, (_hits, _cts, rec, matched_ch) in enumerate(hist_matches[:candidate_limit]):
                 for ch in matched_ch:
+                    store_candidates[rec.id] = rec
+                    store_scores[rec.id] += 1.0 / (cfg.rrf_k + rank + 1)
                     rrf_scores[rec.id] += boost / (cfg.rrf_k + rank + 1)
+                    records[rec.id] = rec
                     channels[rec.id].add(ch)
-                records[rec.id] = rec
+
+        # One bounded memory-link hop. Seeds are the scope's direct candidates
+        # in deterministic rank order; expansion never recurses, duplicates a
+        # target or reuses an ineligible endpoint (rechecked by the helper).
+        # Historical reads returned above, so current automatic edges are
+        # never used to reveal relationships that did not exist at `as_of`.
+        seed_order = sorted(
+            store_candidates.values(),
+            key=lambda rec: (-store_scores[rec.id], -_created_timestamp(rec), rec.id),
+        )
+        seeds = [
+            rec
+            for rec in seed_order
+            if _eligible_temporal(rec, include_archived)
+            and (type_filter is None or rec.type == type_filter)
+        ][:LINK_SEED_LIMIT]
+        link_expansion = _safe_call(
+            select_link_expansion,
+            store,
+            seeds,
+            type_filter=type_filter,
+            include_archived=include_archived,
+            default=[],
+        )
+        for rank, item in enumerate(link_expansion or []):
+            record = item.record
+            rrf_scores[record.id] += boost / (cfg.rrf_k + LINK_SEED_LIMIT + rank + 1)
+            records[record.id] = record
+            channels[record.id].add("link")
 
     results: list[SearchResult] = []
     for record_id, rrf_score in rrf_scores.items():

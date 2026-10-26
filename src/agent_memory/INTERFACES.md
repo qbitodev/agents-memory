@@ -112,6 +112,17 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `refresh_scope_links(store, *, refresh_embeddings=True)`: rebuilds both authored and automatic edges and returns `{"explicit": n, "automatic": m}`. `ScopeStore.upsert_record`, `delete_record` and `sync` call it so content, entity, membership, lifecycle, deletion and provider changes update every affected source's ranking. It never writes Markdown. A derived `memory_link_state` marker records the effective space, and `links_pending(store)` lets a read-only sync over an unchanged scope skip the rebuild entirely.
 - Inspection: `get_memory_links(store, memory_id=None, *, direction="both", origins=None, include_dangling=False)`, `get_automatic_neighbors(store, id)`, `get_dangling_memory_links(store, id=None)` and `link_status(store)` (effective space + origin counts + dangling count). `ScopeStore` exposes the same names as methods.
 
+### Contract for `src/agent_memory/link_retrieval.py`
+- `LINK_SEED_LIMIT = 5`, `LINK_NEIGHBORS_PER_SEED = 3`, `LINK_CANDIDATE_LIMIT = 15`.
+- `select_link_expansion(store, seeds, *, type_filter=None, include_archived=False) -> list[ExpandedLink]`: expands at most five distinct seeds by at most three eligible outgoing authored/automatic neighbors each, with at most fifteen unique targets per scope. Authored edges sort before automatic ones; targets reached through several paths are expanded once; seed back-edges are skipped so expansion is exactly one hop. Both endpoints are re-read from the index (`ScopeStore.get_records`, one batched query) and rechecked for scope-local eligibility and the type filter. Dangling edges are never returned.
+
+### Contract for `src/agent_memory/graph_surface.py`
+- `inspect_memory_graph(engine, memory_id=None, *, scope="all", direction="both", record_recommendations=False) -> dict`: read-only graph diagnostics for one ID (or per-scope counts when omitted). Nodes expose `scope`, `type`, `status`, `level`, `summary`, `pending`, `has_history`, effective `space`, `edges` with `direction`/`relation`/`origin`/`via`/`score`/backend/`dangling`, `dangling` links, automatic-neighbor `recommendations`, and bounded redacted `evolution`. Bodies, revisions and pending proposal content are never serialized. `scope="project"` with no project vault returns `project_scope_unavailable`; the same ID in both scopes yields one node per scope. `record_recommendations=True` is the explicit owner-only evolution write.
+
+### Contract for `src/agent_memory/memory_evolution.py`
+- `record_evolution_recommendations(store, memory_id, *, at=None) -> dict`: writes at most `EVOLUTION_RECOMMENDATION_LIMIT = 3` redacted automatic-neighbor entries into the owning record's `evolution` list. Existing authored entries and links are preserved, previously generated recommendations are replaced (bounded), neighbor files are untouched, and ineligible/staged targets or records are refused. Repeated calls with unchanged neighbors do not rewrite the record.
+- `bounded_evolution_entries(record, *, limit=EVOLUTION_DISPLAY_LIMIT)` returns the redacted, size-capped projection used by graph inspection.
+
 ### Contract for `src/agent_memory/retrieval.py`
 - `understand_query(query: str) -> dict[str, Any]`:
   - Extracts entities (`path:...`, `repo:...`, `error:...`, `topic:...`), search tokens, and classifies intent (`"procedural"`, `"episodic"`, `"semantic"`, or `"general"`).
@@ -119,6 +130,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
   - Calls `store.sync()` on each store.
   - Runs `understand_query(query)` and expands 1-hop entities via `store.get_related_entities(...)`.
   - Fetches candidates via `store.search_fts(...)`, `store.recall_by_entity(...)`, and `store.search_vectors(...)` (if `embedding_provider` returns a vector).
+  - Adds one bounded memory-link hop from at most five direct seeds per scope (`link_retrieval.select_link_expansion`), with a `link` matched channel. Historical (`as_of`) reads return before this channel so current automatic edges cannot leak into the past.
   - Applies Reciprocal Rank Fusion (`k = config.rrf_k`), boosting `project` scope over `global` scope (e.g. `1.15x`).
   - Applies deterministic reranking: `rrf_score * type_prior * status_weight * recency_decay * (1.0 + 0.25 * math.log1p(record.recall_count)) * (0.85 ** record.ignored_count)`.
   - Filters out `status in ("archived", "staged")` and `superseded_by is not None`.

@@ -21,7 +21,7 @@ import os
 import re
 import sqlite3
 import tempfile
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -964,6 +964,30 @@ class ScopeStore:
     def get_record(self, memory_id: str) -> MemoryRecord | None:
         row = self.conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
         return self._row_to_record(row) if row else None
+
+    def get_records(self, memory_ids: Sequence[str]) -> dict[str, MemoryRecord]:
+        """Fetch several records in one batched query, keyed by ID.
+
+        Missing IDs are simply absent from the mapping. Graph expansion and
+        inspection use this to recheck every endpoint without a per-neighbor
+        SQLite round trip.
+        """
+        ordered = list(dict.fromkeys(str(memory_id) for memory_id in memory_ids if memory_id))
+        if not ordered:
+            return {}
+        out: dict[str, MemoryRecord] = {}
+        chunk = 500
+        for start in range(0, len(ordered), chunk):
+            batch = ordered[start : start + chunk]
+            placeholders = ",".join("?" for _ in batch)
+            rows = self.conn.execute(
+                f"SELECT * FROM memories WHERE id IN ({placeholders})",
+                tuple(batch),
+            ).fetchall()
+            for row in rows:
+                record = self._row_to_record(row)
+                out[record.id] = record
+        return out
 
     def list_records(
         self,

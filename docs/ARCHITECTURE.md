@@ -148,6 +148,12 @@ Authored links are canonical: `links` and `evolution` frontmatter entries, `[[me
 
 Selection sorts by descending cosine then target ID and keeps at most three, allowing zero. Each automatic row records its score plus the effective backend/model/dimensions/algorithm/space key and both content fingerprints. No lexical similarity is substituted. The scope-wide selection is recomputed after content, entity, membership, lifecycle and provider changes because one record's edit can alter another record's ranking; deletions and moves leave no stale derived endpoints. Sync/rebuild rebuilds the same derived rows for the same canonical inputs and provider without rewriting any Markdown. All graph reads are batched, so cost does not grow with a record's candidate count.
 
+Search adds one bounded link channel beside (not instead of) the entity channel. Direct FTS/entity/vector candidates for a scope seed the expansion in deterministic rank order; at most five seeds are used, each contributes at most three eligible outgoing neighbors (authored edges before automatic ones), and at most fifteen unique candidates are expanded per scope. Expanded records never become seeds, so cycles and fan-out cannot recurse. Both endpoints are re-read from the current index: an ineligible seed contributes nothing, ineligible targets are skipped, and a target reached from several seeds or through several relations enters once. Dangling authored edges are never traversed. Historical (`as_of`) reads skip this channel entirely, so current automatic edges cannot reveal a relationship that did not exist at the requested instant.
+
+`memory graph [id]` (`graph_surface.py`) is the inspection surface. Each node reports its scope, type, status, level, current summary, whether a pending proposal or recorded history exists, the effective embedding space, incoming/outgoing edges (`direction`, `relation`, `origin`, `via`, automatic `score`/backend, `dangling`), unresolved authored links, automatic-neighbor recommendations, and a redacted, bounded projection of authored `evolution`. It never returns bodies, revision snapshots or pending proposal content. Without an ID it reports per-scope edge/origin counts and dangling links. Inspection reconciles only the disposable SQLite index; canonical Markdown is not edited. An explicit unavailable project scope is an error rather than a global fallback, and the same ID in both scopes yields one node per scope with scope-local edges.
+
+The one explicit evolution write is `memory graph <id> --record-recommendations`. It stores at most three recommendations (`target`, `relation: recommends`, effective `score`/`backend`, timestamp) in the inspected record's own `evolution` list, replacing the previous generated set and preserving authored entries and links. Redaction applies to the projected history, and no neighbor file is touched. Plain reads, searches, syncs and rebuilds never call this path, so derived maintenance cannot manufacture authored history.
+
 ### Memory tiers (L0 → L3)
 
 | Tier | Content | Write path | Retention |
@@ -211,10 +217,11 @@ query → [1] sync check → [2] understand → [3] candidates → [4] RRF fusio
 3. **Candidates** (top-30 per channel per store, across project + global):
    - **FTS5 BM25** over summary/body/entities/rel_path (always on).
    - **Entity recall** for each expanded entity (`recall_by_entity`).
+   - **Bounded memory-link hop** from at most five direct seeds per scope (three eligible neighbors each, fifteen unique candidates, no recursion). Historical reads omit this channel.
    - **Vector KNN** over summary/body content embeddings when a provider is available (fastembed `BAAI/bge-small-en-v1.5`; deterministic feature-hashing fallback, dim 384, fully offline). Documents and queries share one normalized redacted input, and only vectors from the same effective backend/model/dimension/algorithm/input space are compared. If a configured model provider falls back mid-write or mid-query, required vectors are regenerated under the actual effective (hash) space before scoring; unknown legacy and mixed-space rows are never compared.
 4. **RRF fusion.** Each channel contributes $\text{boost} / (k + \text{rank} + 1)$ with $k = 60$ (`retrieval.rrf_k`), summed per record:
 
-   $$\text{rrf}(m) = \sum_{c \in \{\text{fts}, \text{entity}, \text{vector}\}} \sum_{r : m \text{ at rank } r \text{ in } c} \frac{\text{boost}}{k + r + 1}$$
+   $$\text{rrf}(m) = \sum_{c \in \{\text{fts}, \text{entity}, \text{vector}\}} \sum_{r : m \text{ at rank } r \text{ in } c} \frac{\text{boost}}{k + r + 1} + \frac{\text{boost}}{k + 5 + r_{\text{link}} + 1}$$
 
    Scope boost: project memories get $\text{boost} = 1.15$, global memories $\text{boost} = 1.00$. Hard filters drop `archived`, `staged`, and superseded records.
 5. **Deterministic rerank:**

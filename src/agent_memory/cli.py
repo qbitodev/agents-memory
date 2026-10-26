@@ -314,6 +314,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_exp.add_argument("id", nargs="?", default=None, help="Memory ID")
     p_exp.add_argument("--id", dest="flag_id", default=None, help="Memory ID")
 
+    # graph
+    p_graph = sub.add_parser(
+        "graph",
+        parents=[sub_common],
+        help="Inspect scoped memory-link edges, automatic neighbors and dangling links",
+    )
+    p_graph.add_argument("id", nargs="?", default=None, help="Memory ID")
+    p_graph.add_argument("--id", dest="flag_id", default=None, help="Memory ID")
+    p_graph.add_argument("--scope", choices=["project", "global", "all"], default="all")
+    p_graph.add_argument("--direction", choices=["in", "out", "both"], default="both")
+    p_graph.add_argument(
+        "--record-recommendations",
+        action="store_true",
+        help=(
+            "Explicit write: append at most three redacted automatic-neighbor "
+            "recommendations to this record's own evolution history. Neighbor "
+            "files are never modified."
+        ),
+    )
+
     # drill-down
     p_dd = sub.add_parser(
         "drill-down",
@@ -792,6 +812,17 @@ def _main_impl(argv: list[str] | None = None) -> int:
             return 1
         print(json.dumps(info, indent=2, default=str))
         return 0
+
+    if args.command == "graph":
+        target_id = args.id or args.flag_id
+        res = eng.graph(
+            target_id,
+            scope=args.scope,
+            direction=args.direction,
+            record_recommendations=args.record_recommendations,
+        )
+        print(json.dumps(res, indent=2, default=str))
+        return 0 if res.get("ok") else 1
 
     if args.command == "drill-down":
         target_id = args.id or args.flag_id

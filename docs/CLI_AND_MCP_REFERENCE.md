@@ -17,6 +17,7 @@
 | `memory explain` | usage: memory explain [-h] [--id FLAG_ID] [id] |
 | `memory forget` | usage: memory forget [-h] [--id FLAG_ID] [id] |
 | `memory gc` | usage: memory gc [-h] [--days DAYS] |
+| `memory graph` | usage: memory graph [-h] [--id FLAG_ID] [--scope {project,global,all}] |
 | `memory hook` | usage: memory hook [-h] [--payload-json PAYLOAD_JSON] [--text] |
 | `memory import-docs` | usage: memory import-docs [-h] [--repo REPO] |
 | `memory import-transcripts` | usage: memory import-transcripts [-h] [--max-sessions MAX_SESSIONS] |

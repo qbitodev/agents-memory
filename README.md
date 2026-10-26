@@ -77,6 +77,7 @@ The SQLite index runs `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGM
 
 - **FTS5 BM25** over summary/body/entities/rel_path (always on).
 - **1-hop entity graph expansion** over the co-occurrence graph (`entity_graph`).
+- **Bounded memory-link expansion:** up to five direct seeds per scope, three eligible authored/automatic neighbors per seed, and fifteen unique candidates per scope in exactly one hop. Historical (`--as-of`) reads omit current automatic edges.
 - **Local vector search** (fastembed `BAAI/bge-small-en-v1.5`, ~33 MB, zero API keys; degrades to a deterministic hashing embedder offline).
 - **Reciprocal Rank Fusion** (`k = 60`) across channels, with a `1.15x` boost for project-scope over global-scope memories.
 - **Deterministic rerank:** `rrf × type_prior × status_weight × recency_decay × (1 + 0.25·ln(1 + recall_count)) × 0.85^ignored_count`.
@@ -96,7 +97,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full data model, scorin
 
 Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
-The CLI has exactly 25 subcommands:
+The CLI has exactly 26 subcommands:
 
 | # | Subcommand | Purpose |
 |---|---|---|
@@ -125,6 +126,7 @@ The CLI has exactly 25 subcommands:
 | 23 | `memory promote <id>` | Move a memory between project and global scope |
 | 24 | `memory correct <target> [content]` | Amend a memory in place or supersede it with a new ID |
 | 25 | `memory remote-sync` | Git-backed synchronization of canonical Markdown memories |
+| 26 | `memory graph [id]` | Inspect scoped link edges, automatic neighbors and dangling links |
 
 ### `memory search <query>`
 
@@ -254,6 +256,22 @@ memory remote-sync --scope project --message "chore(memory): sync project memori
 ```
 
 Options: `--scope {project,global}` (default `global`), `--remote <name>` (default `origin`), `--branch <name>` (default current `HEAD` branch or `main`), `--remote-url <url>`, `--init`, `-m`/`--message <text>`, `--no-pull`, `--no-push`.
+
+### `memory graph [id]`
+
+Inspect the derived memory-link graph without editing canonical Markdown. With an ID, each node reports `scope`, `type`, `status`, `level`, `summary`, `pending`, `has_history`, the effective embedding `space`, incoming/outgoing `edges`, `dangling` authored links, automatic-neighbor `recommendations`, and bounded authored `evolution` history. Edges carry `direction`, `relation`, `origin` (`explicit`/`automatic`), `via`, automatic `score`/`backend` identity and `dangling`. Without an ID, the command returns per-scope edge/origin counts and dangling authored links.
+
+```bash
+memory graph mem_01J8Z...
+memory --json graph mem_01J8Z... --scope project --direction both
+memory graph --scope project
+```
+
+Options: `--scope {project,global,all}` (default `all`), `--direction {in,out,both}` (default `both`).
+
+Authored links live in the canonical `links`/`evolution` frontmatter or as `[[memory-id]]` wikilinks. Automatic neighbors are derived from compatible local embeddings plus a shared normalized entity/tag. Dangling authored targets stay inspectable but are never traversed. An explicit project scope with no configured project vault returns `project_scope_unavailable` rather than falling back to global.
+
+`--record-recommendations` is the one explicit write: it appends at most three redacted automatic-neighbor recommendations to the inspected record's own `evolution` history. Neighbor files, authored links and unrelated records are never modified, and plain reads, syncs and rebuilds do not author history.
 
 ### `memory explain <id>`
 

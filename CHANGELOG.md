@@ -23,6 +23,16 @@ All notable changes to this project are documented here. Format follows
 - `memory add --trust` / `memory_add(trust=...)`; `add`, `import-docs`, and
   `import-transcripts` report `quarantined`; `explain` exposes findings.
 - Recursive secret redaction for nested triggers, provenance, and working state.
+- Bounded memory-link retrieval channel: at most five direct seeds per scope,
+  three eligible authored/automatic neighbors per seed and fifteen unique
+  candidates in exactly one hop, with duplicate/cycle suppression and
+  scope/type/lifecycle rechecks. `--as-of` reads omit current automatic edges.
+- `memory graph [id]` inspection with scoped direction, relation,
+  origin, automatic score/backend identity and dangling authored diagnostics.
+  `--record-recommendations` is the explicit owner-only write that stores at
+  most three redacted evolution recommendations on the inspected record;
+  neighbor files and authored links are preserved, and reads/rebuilds never
+  author history.
 
 ### Changed
 - `memory import-docs` now attributes documents to `untrusted` provenance and
