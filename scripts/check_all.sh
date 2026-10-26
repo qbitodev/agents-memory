@@ -7,6 +7,10 @@ cd "$(dirname "$0")/.."
 
 BIN=.venv/bin
 MAX_TOTAL_SECONDS=600
+# The eval step constructs a MemoryEngine; pin it to disposable scopes so the
+# gate never opens or creates the developer's live project/global memory.
+EVAL_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/agent-memory-eval-XXXXXX")
+trap 'rm -rf "$EVAL_ROOT"' EXIT
 PIPELINE_START_MS=$("$BIN/python" -c 'import time; print(int(time.time() * 1000))')
 
 run_step() {
@@ -31,7 +35,10 @@ run_step "requirements.txt sync check" "$BIN/python" scripts/sync_requirements.p
 run_step "release notes & version parity check" "$BIN/python" scripts/release.py --check
 run_step "generated CLI & MCP docs are current" "$BIN/python" scripts/generate_docs.py --check
 run_step "pytest (coverage gate >=65% + invariant oracle)" "$BIN/python" -m pytest
-run_step "memory eval regression gate" bash -c '"$0" eval --json >/dev/null' "$BIN/memory"
+run_step "memory eval regression gate" env \
+    AGENT_MEMORY_PROJECT_DIR="$EVAL_ROOT/project/.agent-memory" \
+    AGENT_MEMORY_GLOBAL_DIR="$EVAL_ROOT/global" \
+    bash -c '"$0" eval --json >/dev/null' "$BIN/memory"
 
 PIPELINE_END_MS=$("$BIN/python" -c 'import time; print(int(time.time() * 1000))')
 TOTAL_MS=$((PIPELINE_END_MS - PIPELINE_START_MS))

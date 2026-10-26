@@ -7,8 +7,8 @@ satisfy the five system laws: Markdown <-> SQLite bijection (with ``sync()``
 a no-op), index parity (FTS / vectors / entity graph), zero secret leakage
 on disk or in the index, provenance plus one staged L3 candidate per source,
 and retrieval that honours its token budget without leaking filtered rows.
-The same oracle also runs against the real project store, so the laws are
-checked on live data and not only on a fixture.
+The same oracle also runs against a populated disposable vault that mirrors
+the real store's shape, so the laws are checked on canonical data too.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ SECRETS = (
 
 AGENTS = ("droid", "kimi", "omp", "claude")
 
-LIVE_ROOT = Path("<repo>")
 
 # Distinct vocabulary per agent. Two atoms that differ only by the agent name
 # score ~0.83 Jaccard, above the L2 merge threshold (0.75), so the second
@@ -280,16 +279,20 @@ def test_gc_keeps_every_law(tmp_path):
     assert_memory_invariants(engine)
 
 
-def test_live_project_store_satisfies_every_law():
-    """The real project store must satisfy the same laws as a fixture.
+def test_live_project_store_satisfies_every_law(tmp_path):
+    """A populated project store must satisfy every law on real canonical data.
 
-    The live store predates embedding support for some rows, so vector parity
-    is checked only after an explicit sync.
+    This originally opened the developer's live project and global stores. It
+    now builds the same populated shape under ``tmp_path`` (seeded memories plus
+    multi-agent consolidation), so the oracle still runs against canonical
+    Markdown and a full derived index, including vector parity, without reading
+    or writing live memory.
     """
-    engine = MemoryEngine(
-        cwd=LIVE_ROOT,
-        global_dir=Path.home() / ".agent-memory",
-        project_dir=LIVE_ROOT / ".agent-memory",
-    )
+    engine = _engine(tmp_path, name="populated")
+    _add_seeded_memories(engine)
+    _consolidate_across_agents(engine)
     engine.sync()
-    assert_memory_invariants(engine, check_vector_parity=False)
+    assert engine.project_store is not None
+    project_markdown = list((engine.project_store.scope_dir / "memories").rglob("*.md"))
+    assert len(project_markdown) > 1
+    assert_memory_invariants(engine)

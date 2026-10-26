@@ -50,6 +50,16 @@ def _install(home: Path, **kwargs) -> list:
     return install_all(home=home, **kwargs)
 
 
+def _isolated_env(tmp_path: Path, project: Path | None = None) -> dict[str, str]:
+    """Environment pinning a CLI subprocess to disposable project and global scopes."""
+    scope_root = project or (tmp_path / "project")
+    (scope_root / ".agent-memory").mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ)
+    env["AGENT_MEMORY_PROJECT_DIR"] = str(scope_root / ".agent-memory")
+    env["AGENT_MEMORY_GLOBAL_DIR"] = str(tmp_path / "global")
+    return env
+
+
 def test_install_writes_mcp_entry_and_hooks_for_each_agent(home: Path) -> None:
     """Every detected agent gets an MCP entry and both lifecycle hooks."""
     reports = _install(home, mcp_command="/opt/am/agent-memory-mcp", cli_command="/opt/am/memory")
@@ -303,19 +313,29 @@ def test_hook_payload_parses_bom_prefixed_stdin() -> None:
     assert isinstance(io.StringIO(payload).read(), str)
 
 
-def test_cli_hook_reads_payload_from_stdin() -> None:
-    """End-to-end: `memory hook stop` takes the session id from stdin."""
+def test_cli_hook_reads_payload_from_stdin(tmp_path: Path) -> None:
+    """End-to-end: `memory hook stop` takes the session id from stdin.
+
+    The subprocess runs in a disposable cwd with explicit project/global scopes,
+    so the working state it writes never reaches live memory.
+    """
+    project = tmp_path / "project"
     proc = subprocess.run(
         [str(MEMORY), "hook", "stop"],
         input=json.dumps({"session_id": "ses_stdin"}),
         capture_output=True,
         text=True,
         timeout=120,
+        cwd=str(project),
+        env=_isolated_env(tmp_path, project),
     )
     assert proc.returncode == 0, proc.stderr
     payload = json.loads(proc.stdout)
     assert payload["session_id"] == "ses_stdin"
     assert payload["consolidation"]["status"] == "pending_consolidation"
+    working = project / ".agent-memory" / "working" / "ses_stdin.json"
+    assert working.is_file()
+    assert json.loads(working.read_text(encoding="utf-8"))["session_id"] == "ses_stdin"
 
 
 def test_agent_hook_event_map_matches_cli_events() -> None:
@@ -349,6 +369,8 @@ def test_cli_watch_once_ingests_transcripts(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         timeout=120,
+        cwd=str(tmp_path),
+        env=_isolated_env(tmp_path, tmp_path),
     )
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout)["ingested_turns"] == 1
@@ -359,6 +381,8 @@ def test_cli_watch_once_ingests_transcripts(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         timeout=120,
+        cwd=str(tmp_path),
+        env=_isolated_env(tmp_path, tmp_path),
     )
     assert again.returncode == 0, again.stderr
     assert json.loads(again.stdout)["ingested_turns"] == 0
@@ -371,6 +395,8 @@ def test_cli_watch_missing_dir_errors(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         timeout=120,
+        cwd=str(tmp_path),
+        env=_isolated_env(tmp_path, tmp_path),
     )
     assert proc.returncode == 2
     assert "transcript dir not found" in proc.stderr
