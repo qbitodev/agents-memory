@@ -4,7 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| 0.1.x   | ✅ current development line |
+| 0.3.x   | ✅ current development line |
+| < 0.3   | ❌ no longer supported |
 
 ## Reporting a Vulnerability
 
@@ -34,5 +35,13 @@ Skill scripts are part of the security-relevant bundle. Sync and rebuild (includ
 Creating a skill at a slug that still has an active, approved bundle cannot launder a changed payload past review. A live sibling `check.sh` is treated as part of the candidate bundle; when the content or script differs from the approved payload, the candidate is staged with the complete redacted script and the approved `SKILL.md`/`check.sh` stay active until review approves the replacement. Re-creating the identical accepted payload is a no-op, and clean bundles keep their existing behavior.
 
 Generated `core.md` bullets carry a hidden `<!-- memory:<id> -->` owner marker. When the owning record becomes ineligible or is deleted, only that owned line is retracted; human-authored lines are preserved. Legacy unmarked bullets are never retracted automatically because their ownership is ambiguous.
+
+### Maintenance, disclosure and review boundaries
+
+Disclosure tiers (`l0`/`l1`/`l2`) change how much of a selected active revision is shown; they do not change eligibility and never serialize revisions, pending proposals or another scope's records. Memory-content slices redact before slicing and reject path-like IDs.
+
+Snapshots copy canonical `memories/**` and `config.yaml` only. They can therefore contain already-staged or scanner-positive content that existed in the vault. A restore re-applies the same ingress scanner during its rebuild, so restored scanner-positive content is quarantined instead of silently becoming active; the response reports the safety-held changes. Snapshots never include derived databases, runtime state, Git metadata or adapter configuration.
+
+`memory doctor` is read-only. `memory doctor --fix` rebuilds only derived index/vector/link tables from existing canonical files; it never approves, merges, deletes, truncates or rewrites memories, `core.md`, `config.yaml`, skill scripts or another scope. Treat the doctor score as a deterministic diagnostic, not a security certification.
 
 Limitations: detection is regex/heuristic and best-effort only. It does not understand semantics, other languages, novel encodings, or slow multi-turn manipulation; false positives (for example, documentation that quotes attack text) are expected and are resolved through the same staged review. A clean scan is not proof of safety, and quarantine is a review gate, not a security boundary. Prevention depends on the human review step and on limiting which agents can write memory.

@@ -6,6 +6,26 @@ Local-first, cross-session, cross-agent memory system for coding agents (`claude
 - **No daemon, no Docker, no dedicated memory LLM.** One local process per agent session; consolidation rides on the agent you already run.
 - **Human-gated promotion.** Nothing overwrites `core.md` or a `verified` memory without `memory review`.
 
+## What's new in v0.3.0
+
+v0.3.0 completes six roadmap areas while keeping previous behavior when the new options are
+omitted:
+
+- **Safety foundation** — inspectable provenance trust, a dependency-free poisoning scanner,
+  staged quarantine on every ingress route, and payload-bound review approval for content and
+  skill scripts. Trust is provenance, not authentication.
+- **Retrieval and correction** — `l0`/`l1`/`l2` disclosure tiers, memory-content line slicing,
+  same-ID amendments with canonical revisions and pending proposals, half-open as-of reads,
+  authored memory-ID links, and embedding-derived automatic neighbors.
+- **Maintenance** — immutable scoped snapshots with preview and safety backups, read-only
+  six-category `memory doctor` with derived-only `--fix`, and opt-in managed steering rules
+  (`memory install --rules`) for all nine adapters.
+
+Local-first behavior is unchanged: Markdown remains canonical, SQLite remains rebuildable,
+and no daemon, network service, new mandatory package or GitHub automation is required. See
+[CHANGELOG.md](CHANGELOG.md), [docs/ROADMAP.md](docs/ROADMAP.md) and
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
 ## Quickstart
 
 ```bash
@@ -79,6 +99,7 @@ The SQLite index runs `PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGM
 - **1-hop entity graph expansion** over the co-occurrence graph (`entity_graph`).
 - **Bounded memory-link expansion:** up to five direct seeds per scope, three eligible authored/automatic neighbors per seed, and fifteen unique candidates per scope in exactly one hop. Historical (`--as-of`) reads omit current automatic edges.
 - **Local vector search** (fastembed `BAAI/bge-small-en-v1.5`, ~33 MB, zero API keys; degrades to a deterministic hashing embedder offline).
+- **Embedding-derived automatic neighbors:** up to three same-scope eligible neighbors that share a normalized entity/tag and reach embedding cosine ≥ 0.65, ordered by cosine then ID. Vectors carry content and effective backend/model/dimension/algorithm fingerprints, so stale, unknown or mixed-space vectors are refreshed or excluded instead of compared. Neighbor edges are derived; they never rewrite another memory's Markdown.
 - **Reciprocal Rank Fusion** (`k = 60`) across channels, with a `1.15x` boost for project-scope over global-scope memories.
 - **Deterministic rerank:** `rrf × type_prior × status_weight × recency_decay × (1 + 0.25·ln(1 + recall_count)) × 0.85^ignored_count`.
 - Hard filters: `archived` / `staged` and superseded records never surface.
@@ -583,20 +604,22 @@ AGENT_MEMORY_CWD=/path/to/repo agent-memory-mcp
 
 The server exposes 9 tools:
 
-### `memory_search(query, type?, scope?, limit?)`
+### `memory_search(query, type?, scope?, limit?, as_of?, include_archived?, tier?)`
 
-Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). Returns formatted injection blocks.
+Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). Omitting `tier` returns the legacy text injection output; passing `l0`/`l1`/`l2` returns the same shared disclosure projection as the CLI as JSON.
 
 ```json
 {"query": "how do we run database migrations?", "type": "procedural", "scope": "all", "limit": 8}
+{"query": "auth", "tier": "l1", "as_of": "2026-03-01T00:00:00Z"}
 ```
 
-### `memory_recall(entity, limit?)`
+### `memory_recall(entity?, limit?, drill_down_id?, context_turns?, tier?, memory_content?, start_line?, end_line?, scope?)`
 
-Retrieve all active memories and 1-hop related entities for an entity (e.g. `path:src/auth.py`, `topic:auth`).
+Retrieve active memories and 1-hop related entities for an entity (e.g. `path:src/auth.py`, `topic:auth`), optionally projecting a disclosure tier. `drill_down_id` alone preserves the legacy transcript-anchor mode; add `memory_content: true` with optional 1-based inclusive `start_line`/`end_line` to slice that memory's canonical content.
 
 ```json
 {"entity": "path:src/auth/jwt.py", "limit": 20}
+{"drill_down_id": "mem_01J8Z...", "memory_content": true, "start_line": 3, "end_line": 12}
 ```
 
 ### `memory_add(content, type?, scope?, confidence?, trust?, entities?, session_id?, agent?)`

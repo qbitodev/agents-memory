@@ -44,6 +44,14 @@ Run all checks before committing:
 
 ## 4. CLI (`memory`) & MCP Server (`agent-memory`) Surface
 - `memory add`, `memory correct`, `memory search`, `memory recall`, `memory forget`, `memory dispute`
+  - `search`/`recall` accept `--tier l0|l1|l2` (compact abstract, bounded overview, full
+    selected revision); omitting it preserves the legacy text and summary-only JSON.
+  - `correct` amends the same ID with canonical revisions or supersedes with a new ID;
+    verified/core/reviewed targets become pending amendments for `memory review`.
+  - `add --trust` records provenance (`user` or `verified_agent`), which is metadata, not
+    authentication. Scanner-positive writes are staged/quarantined for review.
+- `memory drill-down <id> --content --start/--end` slices canonical memory content (1-based
+  inclusive, redacted); the transcript-turn mode remains available.
 - `memory consolidate`, `memory telemetry`, `memory review`, `memory session-start`
 - `memory sync`, `memory explain`, `memory graph`, `memory drill-down`, `memory gc`, `memory import-docs`, `memory import-transcripts`, `memory eval`
 - `memory snapshot create|list|diff|restore` — immutable, scope-local snapshots of canonical
@@ -80,7 +88,7 @@ Run all checks before committing:
   - `PascalCase` for classes and dataclasses (`MemoryRecord`, `ScopeStore`, `MemoryEngine`, `FeatureFlags`).
   - `UPPER_SNAKE_CASE` for module-level constants (`SCHEMA_SQL`, `DEFAULT_FIXTURES`).
 - **Test Suite Architecture**:
-  - Tests in `tests/test_*.py` must remain **flat** (`def test_*` functions only, zero `class Test*` wrappers) and verify state transitions through `tests/invariants.py` (`assert_all_invariants`).
+  - Tests in `tests/test_*.py` must remain **flat** (`def test_*` functions only, zero `class Test*` wrappers) and verify state transitions through `tests/invariants.py` (`assert_memory_invariants`).
   - Use `store.count_queries(max_queries=..., max_n_plus_one=...)` to guard against N+1 SQLite query regressions.
 - **Technical Debt Markers**: Any `TODO` or `FIXME` comment must link an issue identifier, e.g. `TODO(#12): description`.
 - **Dependency Policy**: New third-party releases must satisfy a minimum release age of **3 days** (`minimumReleaseAge: "3 days"` in `renovate.json`) before adoption.

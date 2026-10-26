@@ -39,7 +39,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="memory",
         description="Local-first SQLite + Markdown memory system for coding agents",
     )
-    parser.add_argument("-V", "--version", action="version", version="%(prog)s 0.2.0")
+    parser.add_argument("-V", "--version", action="version", version="%(prog)s 0.3.0")
     parser.add_argument("--cwd", type=str, default=None, help="Working directory override")
     parser.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
 

@@ -22,6 +22,11 @@ try {
     $PipelineTimer = [System.Diagnostics.Stopwatch]::StartNew()
     $MaxTotalSeconds = 600
 
+    # Mirror the bash gate: point the eval engine at disposable project/global
+    # scopes so it never opens or creates the developer's live memory.
+    $EvalRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("agent-memory-eval-" + [System.Guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Path $EvalRoot -Force | Out-Null
+
     function Invoke-Step {
         param(
             [Parameter(Mandatory = $true)][string]$Title,
@@ -47,7 +52,26 @@ try {
     Invoke-Step "release notes & version parity check" { & "$Bin/python" scripts/release.py --check }
     Invoke-Step "generated CLI & MCP docs are current" { & "$Bin/python" scripts/generate_docs.py --check }
     Invoke-Step "pytest (coverage gate >=65% + invariant oracle)" { & "$Bin/python" -m pytest }
-    Invoke-Step "memory eval regression gate" { & "$Bin/memory" eval --json | Out-Null }
+    Invoke-Step "memory eval regression gate" {
+        $SavedProjectDir = $env:AGENT_MEMORY_PROJECT_DIR
+        $SavedGlobalDir = $env:AGENT_MEMORY_GLOBAL_DIR
+        try {
+            $env:AGENT_MEMORY_PROJECT_DIR = Join-Path $EvalRoot "project/.agent-memory"
+            $env:AGENT_MEMORY_GLOBAL_DIR = Join-Path $EvalRoot "global"
+            & "$Bin/memory" eval --json | Out-Null
+        } finally {
+            if ($null -eq $SavedProjectDir) {
+                Remove-Item Env:AGENT_MEMORY_PROJECT_DIR -ErrorAction SilentlyContinue
+            } else {
+                $env:AGENT_MEMORY_PROJECT_DIR = $SavedProjectDir
+            }
+            if ($null -eq $SavedGlobalDir) {
+                Remove-Item Env:AGENT_MEMORY_GLOBAL_DIR -ErrorAction SilentlyContinue
+            } else {
+                $env:AGENT_MEMORY_GLOBAL_DIR = $SavedGlobalDir
+            }
+        }
+    }
 
     $PipelineTimer.Stop()
     $TotalMs = $PipelineTimer.ElapsedMilliseconds
@@ -57,5 +81,8 @@ try {
         throw "Quality gate exceeded ${MaxTotalSeconds}s budget (${TotalSec}s)."
     }
 } finally {
+    if ($EvalRoot -and (Test-Path $EvalRoot)) {
+        Remove-Item -Recurse -Force $EvalRoot -ErrorAction SilentlyContinue
+    }
     Pop-Location
 }

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.metadata
 import re
 import subprocess
 import sys
@@ -21,7 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
 def verify_version_parity(repo_root: Path = REPO_ROOT) -> tuple[str, list[str]]:
-    """Verify that pyproject.toml, __init__.py, cli.py, uv.lock, and CHANGELOG.md agree on version."""
+    """Verify source, lockfile, changelog and installed distribution metadata agree."""
     errors: list[str] = []
     pyproject_path = repo_root / "pyproject.toml"
     version = read_project_version(pyproject_path)
@@ -49,6 +50,20 @@ def verify_version_parity(repo_root: Path = REPO_ROOT) -> tuple[str, list[str]]:
         lock_ver = pkgs.get("agent-memory")
         if lock_ver != version:
             errors.append(f"uv.lock agent-memory version is {lock_ver!r}, expected {version!r}")
+
+    try:
+        installed_version = importlib.metadata.version("agent-memory")
+    except importlib.metadata.PackageNotFoundError:
+        errors.append(
+            "agent-memory installed distribution metadata is missing; run "
+            "`uv pip install --no-deps -e .` so package/installed versions agree"
+        )
+    else:
+        if installed_version != version:
+            errors.append(
+                f"installed agent-memory metadata is {installed_version!r}, expected "
+                f"{version!r}; reinstall the editable package"
+            )
 
     changelog_path = repo_root / "CHANGELOG.md"
     if changelog_path.is_file():
@@ -94,7 +109,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Verify version parity across pyproject.toml, __init__.py, cli.py, uv.lock, and CHANGELOG.md",
+        help=(
+            "Verify version parity across pyproject.toml, __init__.py, cli.py, uv.lock, "
+            "CHANGELOG.md and installed distribution metadata"
+        ),
     )
     parser.add_argument(
         "--output-dir",
@@ -122,7 +140,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.check:
         print(
-            f"Release parity verified for v{version} (pyproject.toml, __init__.py, cli.py, uv.lock, CHANGELOG.md)."
+            f"Release parity verified for v{version} (pyproject.toml, __init__.py, cli.py, "
+            "uv.lock, CHANGELOG.md, installed metadata)."
         )
         return 0
 

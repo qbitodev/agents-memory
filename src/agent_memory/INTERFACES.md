@@ -1,6 +1,10 @@
-# Agent Memory — Module Contracts & File Ownership
+# Agent Memory — Module Contracts & File Ownership (v0.3.0)
 
 Every agent working in `<repo>` MUST respect strict file ownership so parallel workers never overwrite each other's files.
+
+This document describes the shipped v0.3.0 module boundaries. The authoritative behavior
+and limits remain [../../docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md); generated public
+surfaces live in [../../docs/CLI_AND_MCP_REFERENCE.md](../../docs/CLI_AND_MCP_REFERENCE.md).
 
 Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `src/agent_memory/__init__.py`
@@ -38,6 +42,8 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
       - `entity_graph(entity_a TEXT, entity_b TEXT, weight INTEGER, PRIMARY KEY (entity_a, entity_b))`.
       - `recall_events(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, memory_id TEXT, label TEXT, reason TEXT, created_at TEXT)`.
       - `vector_embeddings(memory_id TEXT PRIMARY KEY, dim INTEGER, vector_json TEXT, space_key TEXT, space_json TEXT, content_fingerprint TEXT, embedded_at TEXT)` (plus optional `sqlite-vec` virtual table if `sqlite_vec` is importable, falling back cleanly to `vector_embeddings`). Legacy rows with `NULL` space/fingerprint metadata are unknown and refreshed rather than assumed comparable.
+      - `memory_links(source_id, target_id, relation, origin, via, score, backend, model, dimensions, algorithm, space_key, source_fingerprint, target_fingerprint, dangling, updated_at, PRIMARY KEY(source_id, target_id, relation, origin))` — derived explicit/automatic edges. `origin` is `explicit` or `automatic`; `dangling` marks unresolved authored IDs.
+      - `memory_link_state` — one derived marker recording the embedding space used for the current automatic-neighbor generation, so a read-only sync can skip an unchanged rebuild.
   - `target_rel_path(self, record: MemoryRecord) -> str`:
     - Computes canonical relative path under `memories/`:
       - `status == "staged"` -> `memories/staging/{record.id}.md`
@@ -123,6 +129,18 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `record_evolution_recommendations(store, memory_id, *, at=None) -> dict`: writes at most `EVOLUTION_RECOMMENDATION_LIMIT = 3` redacted automatic-neighbor entries into the owning record's `evolution` list. Existing authored entries and links are preserved, previously generated recommendations are replaced (bounded), neighbor files are untouched, and ineligible/staged targets or records are refused. Repeated calls with unchanged neighbors do not rewrite the record.
 - `bounded_evolution_entries(record, *, limit=EVOLUTION_DISPLAY_LIMIT)` returns the redacted, size-capped projection used by graph inspection.
 
+### Contract for `src/agent_memory/correction_surface.py`
+- `correct_memory(engine, target, *, mode="amend", scope=None, content=None, summary=None, body="", entities=None, reason="", actor="user", session_id="manual", agent="cli", trust="user") -> dict`: shared public boundary for `memory correct` and `memory_correct`.
+- `resolve_correction_target(engine, target, scope)`: an exact ID wins; a query must match exactly one active eligible record (never a ranked result), and the same ID in both scopes without `scope` is `ambiguous_scope`. An explicit unavailable project scope returns `project_scope_unavailable` rather than falling back to global; pending proposals and historical revisions are not targetable.
+- Output carries `ok`, `mode`, `scope`, `memory_id`/`target_id`, `query_resolved`, `pending`, `version`, `previous_version` and `revisions`. `pending: true` means the change was stored as a `pending_amendment` and must be resolved with `memory review`.
+
+### Contract for `src/agent_memory/corrections.py`
+- `amend_record(...)`: for a clean provisional non-core target, preserves `id`/`created_at`, appends one nonrecursive revision (summary/body/entities/level/status/validity interval), increments `version` once and activates the new content. Verified/core-backed/already-reviewed/scanner-positive targets persist `pending_amendment` instead and leave approved content untouched.
+- `supersede_record(...)`: creates a new ID with `correction_kind="supersede"`; a pending replacement does not deactivate its predecessor, and activation closes the predecessor's half-open interval and archives it. L3 promotion clones remain distinct (`promotes`).
+- `approve_pending_amendment(...)` / `reject_pending_amendment(...)`: approval re-checks base version/content fingerprint, snapshots the old revision, activates at the approval instant, clears the proposal and updates only the durably owned core bullet; rejection/duplicate/stale/archived targets fail without changing active content.
+- `scope_mutation(store)` is a reentrant cooperative lock at `<scope>/working/.mutation.lock`; it does not stop external editors and is not a transaction system.
+- `src/agent_memory/history.py` selects the revision valid at an `as_of` instant using half-open intervals; historical search scans canonical records rather than current FTS/vector candidates and never exposes pending proposals.
+
 ### Contract for `src/agent_memory/disclosure.py`
 - `DisclosureTier = Literal["l0", "l1", "l2"]`; `parse_disclosure_tier(value) -> DisclosureTier | None` raises `DisclosureError("invalid_tier")` for anything else and returns `None` when omitted. Tiers are separate from the record's `level` (distillation `L0`-`L3`) and never change eligibility.
 - `memory_content_lines(record) -> list[str]`: redacted canonical content (summary + body, no frontmatter), split into lines. `derive_line_count(record)` and `derive_abstract(record) -> (text, truncated)` are read-time derivations from that content/summary; they never rewrite the Markdown.
@@ -189,7 +207,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `dispute_memory(store: ScopeStore, memory_id: str, reason: str, session_id: str = "manual") -> MemoryRecord | None`:
   - Logs `harmful` recall event, changes `status` to `"staged"`, moves file to `memories/staging/`, records dispute reason.
 - `review_staging(store: ScopeStore, action: Literal["list", "approve", "reject"] = "list", memory_id: str | None = None, promote_to_core: bool = False) -> dict[str, Any]`:
-  - Lists staged items (`status="staged"`, including each item's `trust`, `security_findings`, `review_required`, script identity/presence hashes, and any current payload-bound approval).
+  - Lists staged items (`status="staged"`, including each item's `trust`, `security_findings`, `review_required`, script identity/presence hashes, and any current payload-bound approval) plus pending same-ID amendment proposals (`pending_amendment`), whose proposed body is not serialized.
   - Approves only the payload shown at approval time: it re-scans the current content and sibling script, records a content-free payload fingerprint (record fields + script hashes + scanner version + findings), preserves origin trust/findings, moves the bundle to its active location, and optionally appends a bullet to `core.md` respecting <=20 lines. A failed Markdown/core/script write returns `ok: False` instead of claiming success.
   - Rejects by deleting the staged record and its owned script. A target owned by another record is refused (`ownership_collision`) without overwriting the good predecessor.
 - `run_gc(store: ScopeStore, archive_days: int = 90) -> dict[str, int]`:

@@ -2,7 +2,7 @@
 
 Agent Memory integrates with coding agents through three paths:
 
-1. **MCP server (stdio)** — the `agent-memory-mcp` process exposes the 7 `memory_*` tools (see the [README](../README.md#mcp-server)). The `agent-memory` console script starts the same server, so either name works. Works with any MCP-capable agent.
+1. **MCP server (stdio)** — the `agent-memory-mcp` process exposes the 9 `memory_*` tools (see the [README](../README.md#mcp-server)). The `agent-memory` console script starts the same server, so either name works. Works with any MCP-capable agent.
 2. **Hooks** — `SessionStart` / `Stop` (and `pre-prompt` / `post-response`) run the `memory hook <event>` command, giving session-start injection, skill matching, working-state mirroring, and consolidation triggers.
 3. **Transcript watcher (universal fallback)** — `TranscriptWatcher` polls a directory of `.jsonl` transcripts, ingests new turns, and triggers consolidation for completed sessions. Any agent that writes transcripts works with zero hook support.
 
@@ -76,7 +76,7 @@ the installer resolves it automatically.
 Generate the exact config snippets for a supported agent with:
 
 ```bash
-memory adapter-config claude-code   # or: codex | kimi | devin | omp | droid | amp | opencode
+memory adapter-config claude-code   # or: codex | kimi | devin | minimax | omp | droid | amp | opencode
 ```
 
 Every snippet sets `AGENT_MEMORY_PROJECT_DIR` to `<repo>/.agent-memory` so the agent's project scope resolves to the current repository.

@@ -66,6 +66,45 @@ This document provides incident response playbooks, health-check procedures, and
    .venv/bin/memory review reject <memory_id>
    ```
 
+### Pending Amendment Review
+**Symptom**: `memory correct` reports `pending: true`, or `memory doctor` reports
+`queue.pending_amendment` for a verified/core-backed record.
+1. Inspect the queue. It lists the proposal ID, base version and reason but never the
+   proposed body:
+   ```bash
+   .venv/bin/memory review list
+   ```
+2. Approve the proposal to activate it at the approval timestamp, or reject it to keep the
+   currently approved content:
+   ```bash
+   .venv/bin/memory review approve <memory_id>
+   .venv/bin/memory review reject <memory_id>
+   ```
+   Approval is bound to the reviewed payload. If the base version/fingerprint changed, or
+   the record was rescanned with new findings, re-read the queue and review again instead of
+   forcing the change. Rejection never changes the active content, status or version.
+
+### Steering Rules Installation
+**Symptom**: you want agents to search/add/correct memory without hand-editing native
+instruction files.
+1. Preview the managed block for every detected adapter:
+   ```bash
+   .venv/bin/memory install --dry-run --rules
+   ```
+2. Apply it and check ownership status:
+   ```bash
+   .venv/bin/memory install --rules
+   .venv/bin/memory install --check --rules
+   ```
+   Only the marker-delimited block is owned; other bytes are preserved and files are backed
+   up first. The output distinguishes `present` from `absent`, `conflict` and `invalid`, and
+   reports known shadowing/disabled-loading caveats. A successful write does not prove the
+   agent loaded the file, and no model session is started by Agent Memory.
+3. Remove only the owned block when no longer wanted:
+   ```bash
+   .venv/bin/memory uninstall --rules
+   ```
+
 ### Secret Leakage Remediation
 **Symptom**: A secret pattern is reported in a memory file or transcript.
 1. Delete the offending memory from both Markdown and SQLite immediately:

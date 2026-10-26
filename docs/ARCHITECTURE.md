@@ -1,6 +1,6 @@
-# Architecture
+# Architecture (v0.3.0)
 
-Agent Memory is a single-process, SQLite-backed memory system for coding agents. This document describes the data model, storage layout, retrieval scoring, consolidation gates, and the secret-redaction pipeline. For per-agent setup see [ADAPTERS.md](ADAPTERS.md); for usage see the [README](../README.md).
+Agent Memory is a single-process, SQLite-backed memory system for coding agents. This document describes the data model, storage layout, retrieval scoring, correction/disclosure surfaces, maintenance operations, consolidation gates, and the secret-redaction pipeline. For per-agent setup see [ADAPTERS.md](ADAPTERS.md); for usage see the [README](../README.md).
 
 ## Design principles
 
@@ -22,7 +22,7 @@ The `memory` console script (`agent_memory.cli:main`) has exactly 28 subcommands
 |---|---|---|
 | `search <query>` | Hybrid retrieval across project and global scopes | `--type`, `--scope`, `--limit`, `--as-of`, `--include-archived`, `--tier` |
 | `recall <entity>` | Active memories for an entity + 1-hop related entities | `--limit`, `--tier` |
-| `add <content>` | Explicitly store a memory | `--type`, `--scope`, `--confidence`, `--entity`, `--agent`, `--session-id` |
+| `add <content>` | Explicitly store a memory | `--type`, `--scope`, `--confidence`, `--trust`, `--entity`, `--agent`, `--session-id` |
 | `correct <target> [content]` | Amend in place or supersede with a new ID | `--mode`, `--scope`, `--summary`, `--body`, `--entity`, `--reason`, `--actor`, `--agent`, `--session-id`, `--trust` |
 | `forget <id>` | Delete a memory from Markdown and the index | — |
 | `dispute <id> <reason>` | Challenge a memory and move it to staging | — |
@@ -32,7 +32,10 @@ The `memory` console script (`agent_memory.cli:main`) has exactly 28 subcommands
 | `sync` | Reconcile Markdown files with the SQLite index | `--rebuild` |
 | `remote-sync` | Synchronize canonical Markdown memories across machines via Git + rebuild SQLite | `--scope`, `--remote`, `--branch`, `--remote-url`, `--init`, `-m`, `--no-pull`, `--no-push` |
 | `explain <id>` | Provenance and supersession chain | — |
-| `drill-down <id>` | Drill into raw L0 transcript turns behind a memory | `--context`, `--content`, `--start`, `--end`, `--scope` |
+| `graph [id]` | Inspect scoped authored/automatic link edges, dangling links and evolution | `--scope`, `--direction`, `--record-recommendations` |
+| `snapshot create\|list\|diff\|restore` | Immutable scoped canonical snapshots with preview, safety backup and derived rebuild | `--scope`, `--reason`, `--against`, `--preview`/`--dry-run` |
+| `doctor [--fix]` | Read-only six-category diagnosis and conservative derived-only repair | `--scope`, `--fix` |
+| `drill-down <id>` | Drill into raw L0 transcript turns behind a memory | `--context-turns`, `--content`, `--start`, `--end`, `--scope` |
 | `evolve-skill <id>` | Stage or apply a v+1 skill patch | `--pitfall`, `--steps`, `--auto-approve`, `--scope` |
 | `session-start` | Stratified session-start bundle | `--file`, `--task`, `--budget` |
 | `gc` | Decay archival and transcript rotation | `--days` |
@@ -60,7 +63,7 @@ Parameters that carry provenance and payloads:
 
 - `memory_search(query, type?, scope?, limit?, as_of?, include_archived?, tier?)` — with a `tier` (`l0`/`l1`/`l2`) the tool returns the shared disclosure projection as JSON; omitted keeps the legacy text injection output. An invalid tier returns `{"ok": false, "error": "invalid_tier"}`.
 - `memory_recall(entity?, limit?, drill_down_id?, context_turns?, tier?, memory_content?, start_line?, end_line?, scope?)` — `tier` projects the entity recall. `drill_down_id` alone keeps the legacy transcript anchor/context output; `drill_down_id` with `memory_content=true` slices that memory's canonical content instead and returns the `id`/`scope`/`version`/`total_lines`/range envelope.
-- `memory_add(content, type?, scope?, confidence?, entities?, session_id?, agent?)` — `session_id` and `agent` (both default `mcp`) are the MCP counterparts of `memory add --session-id` / `--agent`; they land in the record's `source` block.
+- `memory_add(content, type?, scope?, confidence?, trust?, entities?, session_id?, agent?)` — `session_id` and `agent` (both default `mcp`) are the MCP counterparts of `memory add --session-id` / `--agent`. `trust` defaults to `user`; it is recorded provenance, not authentication, and never bypasses scanning.
 - `memory_correct(target, content?, mode?, scope?, summary?, body?, entities?, reason?, actor?, session_id?, agent?, trust?)` — `target` is an exact ID or a query matching exactly one active record. `mode` is `amend` or `supersede`. Ambiguous targets, cross-scope ID collisions without `scope`, and an unavailable explicit project scope return an error object without mutation; review-required changes return `pending: true` and are resolved with `memory_review`.
 - `memory_consolidate(session_id?, atoms?, atoms_json?, telemetry?, open_loops?, agent?, scope?)` — `agent` (default `mcp`) is recorded in each ingested atom's provenance. `atoms` accepts a full Tier-1 payload object (`atoms` / `open_loops` / `telemetry` keys); `atoms_json` takes the same payload as a JSON string. MCP clients that JSON-encode complex arguments are pre-parsed by the SDK before validation, so `atoms_json` may arrive already decoded — the JSON string and the decoded object are both accepted.
 
