@@ -13,6 +13,11 @@ review, and no active ``SKILL.md``/``check.sh`` artifact remains. Paths are
 validated to stay inside the scope; symlinks that escape, non-file scripts and
 destination collisions are refused and reported instead of followed or
 overwritten.
+
+Slug reuse is covered at both activation boundaries: ``create_skill`` inspects
+a leftover sibling script when the destination ``SKILL.md`` is gone
+(archive/delete), and staging approval refuses a destination script that was
+not part of the reviewed bundle.
 """
 
 from __future__ import annotations
@@ -49,8 +54,11 @@ __all__ = [
     "CHECK_SCRIPT_NAME",
     "SkillBundleError",
     "SkillScriptState",
+    "adopt_retained_script",
     "apply_approved_scripts",
     "descriptors_for_target",
+    "destination_is_free",
+    "inspect_script_at",
     "inspect_skill_scripts",
     "reconcile_skill_artifacts",
     "remove_skill_script",
@@ -70,6 +78,11 @@ class SkillScriptState:
     raw: str | None = None
     redacted: str | None = None
     findings: list[SecurityFinding] = field(default_factory=list)
+
+    @property
+    def present(self) -> bool:
+        """True when something exists at the script path (readable or not)."""
+        return bool(self.descriptors)
 
     @property
     def unsafe(self) -> bool:
@@ -141,13 +154,17 @@ def inspect_skill_scripts(store: Any, record: MemoryRecord) -> SkillScriptState:
     or an oversized script yields a stable structural finding and no content:
     the scanner never follows it.
     """
-    rel = record.rel_path
-    if not isinstance(rel, str) or not rel.endswith("/SKILL.md"):
+    return inspect_script_at(store, record.rel_path)
+
+
+def inspect_script_at(store: Any, rel_path: str | None) -> SkillScriptState:
+    """Read the sibling ``check.sh`` for a prospective ``SKILL.md`` path."""
+    if not isinstance(rel_path, str) or not rel_path.endswith("/SKILL.md"):
         return SkillScriptState()
     scope_dir = Path(store.scope_dir)
-    skill_dir = scope_dir / Path(rel).parent
+    skill_dir = scope_dir / Path(rel_path).parent
     script = skill_dir / CHECK_SCRIPT_NAME
-    identity = script_identity_for_rel(rel)
+    identity = script_identity_for_rel(rel_path)
     if not script.exists() and not script.is_symlink():
         return SkillScriptState(identity=identity)
     if script.is_symlink() and not _within_scope(scope_dir, script):
@@ -250,6 +267,49 @@ def target_collision(
         return "owned-by-other-record"
     if row is None and target.exists():
         return "unowned-destination-file"
+    return None
+
+
+def destination_is_free(store: Any, target_rel: str) -> bool:
+    """True when no indexed record and no file owns a ``SKILL.md`` destination.
+
+    A free destination means a sibling ``check.sh`` there is an unowned
+    leftover from an archived/deleted predecessor, not a live skill's script.
+    """
+    row = store.conn.execute(
+        "SELECT memory_id FROM file_index WHERE rel_path = ?", (target_rel,)
+    ).fetchone()
+    if row is not None:
+        return False
+    return not (Path(store.scope_dir) / target_rel).exists()
+
+
+def adopt_retained_script(store: Any, state: SkillScriptState, target_rel: str) -> str | None:
+    """Take an unowned destination script into the newly created skill bundle.
+
+    A readable script is copied (redacted) beside the new ``SKILL.md`` and the
+    leftover source is removed, so the recreated skill's persisted snapshot and
+    ingress findings cover the exact bytes it will activate. An escaping
+    symlink is unlinked without being followed; unreadable, oversized and
+    non-file entries are left untouched and remain review-gated.
+    """
+    if state.identity is None:
+        return None
+    scope_dir = Path(store.scope_dir)
+    source = scope_dir / state.identity
+    if state.redacted is None:
+        if source.is_symlink():
+            return _remove_path(scope_dir, source)
+        return None
+    target = scope_dir / script_identity_for_rel(target_rel)
+    if source != target:
+        try:
+            _atomic_write(target, state.redacted, mode=0o755)
+        except OSError:
+            return "script-write-failed"
+        removal_error = _remove_path(scope_dir, source)
+        if removal_error:
+            return removal_error
     return None
 
 

@@ -165,6 +165,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 ### Contract for `src/agent_memory/skills.py`
 - `create_skill(store: ScopeStore, name: str, steps_markdown: str, trigger: dict[str, Any], confidence: ConfidenceType = "agent-inferred", check_script: str | None = None, verified: bool = False) -> MemoryRecord`:
   - Writes `<scope_dir>/memories/skills/<slug>/SKILL.md` (or in `memories/staging/` if `not verified` and `confidence == "agent-inferred"`) with frontmatter (`name`, `version`, `trigger`, `confidence`, `success_rate: 1.0`) and optional executable `check.sh`.
+  - When no `check_script` is supplied and the destination `SKILL.md` is gone (archive/delete leftover), a sibling `check.sh` is scanned as part of the new payload: findings stage the whole bundle, a clean script stays bound to the record, and an escaping symlink is refused without being followed.
 - `match_skills(query: str, stores: list[ScopeStore], context: dict[str, Any] | None = None, limit: int = 2) -> list[MemoryRecord]`:
   - Matches procedural skills by structured trigger fingerprint first (`tool`, `error_class`, `os`, `path_glob`), then keyword fallback over skill summary/body.
 - `record_skill_outcome(store: ScopeStore, skill_id_or_name: str, succeeded: bool) -> MemoryRecord | None`:

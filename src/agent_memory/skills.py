@@ -30,8 +30,18 @@ from .models import (
     utc_now_iso,
 )
 from .redaction import redact_secrets
-from .security import apply_quarantine, scan_record, set_script_snapshot
-from .skill_sidecars import script_descriptor, script_identity_for_rel, write_skill_script
+from .security import apply_quarantine, merge_findings, scan_record, set_script_snapshot
+from .skill_sidecars import (
+    SCRIPT_FIELD,
+    SkillScriptState,
+    adopt_retained_script,
+    descriptors_for_target,
+    destination_is_free,
+    inspect_script_at,
+    script_descriptor,
+    script_identity_for_rel,
+    write_skill_script,
+)
 
 if TYPE_CHECKING:
     from .store import ScopeStore
@@ -257,6 +267,16 @@ def create_skill(
     title = _human_title(name, steps_markdown)
     inferred = (not verified) and (confidence == "agent-inferred")
     scripts = {"script": str(check_script)} if check_script else None
+    active_rel = _skill_rel_path(slug, staged=False)
+    retained: SkillScriptState | None = None
+    if check_script is None and destination_is_free(store, active_rel):
+        # Archive/delete can leave a previously reviewed check.sh behind at
+        # the same slug. Reusing the slug without a supplied script must not
+        # silently activate those unreviewed bytes: inspect them with the new
+        # payload so a suspicious script stages the whole bundle.
+        candidate_retained = inspect_script_at(store, active_rel)
+        if candidate_retained.present:
+            retained = candidate_retained
     candidate = MemoryRecord(
         id=record_id if (record_id and str(record_id).startswith("mem_")) else generate_memory_id(),
         type="procedural",
@@ -275,7 +295,17 @@ def create_skill(
         trigger=dict(trigger or {}),
         success_rate=1.0,
     )
-    findings = scan_record(candidate, scripts=scripts)
+    findings = scan_record(
+        candidate,
+        scripts=scripts,
+        extra_texts=(
+            {SCRIPT_FIELD: retained.raw}
+            if retained is not None and retained.raw is not None
+            else None
+        ),
+    )
+    if retained is not None:
+        findings = merge_findings(findings, retained.findings)
     staged = inferred or bool(findings)
     rel_path = _skill_rel_path(slug, staged)
     chosen_id = candidate.id
@@ -293,11 +323,14 @@ def create_skill(
     candidate.status = "staged" if staged else "verified"
     if findings:
         apply_quarantine(candidate, findings)
-    script_snapshot = (
-        [script_descriptor(script_identity_for_rel(rel_path), redact_secrets(str(check_script)))]
-        if check_script
-        else None
-    )
+    if check_script:
+        script_snapshot = [
+            script_descriptor(script_identity_for_rel(rel_path), redact_secrets(str(check_script)))
+        ]
+    elif retained is not None:
+        script_snapshot = descriptors_for_target(retained, rel_path)
+    else:
+        script_snapshot = None
     if script_snapshot:
         set_script_snapshot(candidate, script_snapshot)
     record = store.upsert_record(candidate)
@@ -309,6 +342,13 @@ def create_skill(
         check_sh = skill_md.parent / "check.sh"
         _write_atomic(check_sh, redact_secrets(str(check_script)))
         os.chmod(check_sh, 0o755)
+    elif retained is not None:
+        adopt_error = adopt_retained_script(store, retained, rel_path)
+        if adopt_error is not None:
+            scan = dict(record.security_scan or {})
+            scan["scripts_error"] = adopt_error
+            record.security_scan = scan
+            store.upsert_record(record)
     return record
 
 

@@ -39,6 +39,7 @@ from agent_memory.security import (
 from agent_memory.skill_sidecars import (
     apply_approved_scripts,
     descriptors_for_target,
+    inspect_script_at,
     inspect_skill_scripts,
     remove_skill_script,
     target_collision,
@@ -1472,6 +1473,17 @@ def review_staging(
                 "ok": False,
                 "memory_id": record.id,
                 "error": f"ownership_collision:{collision}",
+            }
+        if script_state.redacted is None and inspect_script_at(store, target_rel).present:
+            # A script already at the final destination was never part of the
+            # reviewed staged bundle (an archived/deleted predecessor can
+            # leave one behind). Activating here would silently inherit it.
+            record.status = "staged"
+            return {
+                "action": "approve",
+                "ok": False,
+                "memory_id": record.id,
+                "error": "destination_sidecar_not_in_bundle",
             }
         if record.supersedes and record.level != "L3":
             old_rec = _get_active(store, record.supersedes)
