@@ -37,7 +37,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
       - `file_index(rel_path TEXT PRIMARY KEY, mtime_ns INTEGER, sha256 TEXT, memory_id TEXT)`.
       - `entity_graph(entity_a TEXT, entity_b TEXT, weight INTEGER, PRIMARY KEY (entity_a, entity_b))`.
       - `recall_events(id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT, memory_id TEXT, label TEXT, reason TEXT, created_at TEXT)`.
-      - `vector_embeddings(memory_id TEXT PRIMARY KEY, dim INTEGER, vector_json TEXT)` (plus optional `sqlite-vec` virtual table if `sqlite_vec` is importable, falling back cleanly to `vector_embeddings`).
+      - `vector_embeddings(memory_id TEXT PRIMARY KEY, dim INTEGER, vector_json TEXT, space_key TEXT, space_json TEXT, content_fingerprint TEXT, embedded_at TEXT)` (plus optional `sqlite-vec` virtual table if `sqlite_vec` is importable, falling back cleanly to `vector_embeddings`). Legacy rows with `NULL` space/fingerprint metadata are unknown and refreshed rather than assumed comparable.
   - `target_rel_path(self, record: MemoryRecord) -> str`:
     - Computes canonical relative path under `memories/`:
       - `status == "staged"` -> `memories/staging/{record.id}.md`
@@ -50,6 +50,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
     - Enforces payload-bound review: a meaningful edit to a previously approved payload restages it; telemetry/version/provenance/location changes do not invalidate the approval.
     - Writes Markdown atomically (`tempfile` + `os.replace`) to `self.scope_dir / rel_path` (if `record.rel_path` changed, removes the old file).
     - Updates `memories`, `memories_fts`, `file_index`, `entity_graph` (co-occurring entities from eligible records only), and `vector_embeddings`.
+    - Embedding input is always the normalized redacted summary/body content from `embedding_preparation`; telemetry-only writes reuse a fresh vector, while content edits, unknown legacy metadata and backend changes are recomputed under the actual effective space.
   - `get_record(self, memory_id: str) -> MemoryRecord | None`
   - `list_records(self, status: str | None = None, type: str | None = None, include_archived: bool = False) -> list[MemoryRecord]`
   - `delete_record(self, memory_id: str) -> bool`: deletes markdown file and all DB rows; retracts durably owned `core.md` bullets.
@@ -63,8 +64,11 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
     - Runs FTS5 BM25 query (sanitizing FTS5 special characters safely) with `status NOT IN ('archived', 'staged') AND superseded_by IS NULL`.
   - `get_related_entities(self, entities: list[str], limit: int = 10) -> list[str]`: 1-hop expansion from `entity_graph`; only content from eligible (non-staged, non-archived, non-superseded) records contributes.
   - `recall_by_entity(self, entity: str, limit: int = 20) -> list[MemoryRecord]`
-  - `upsert_embedding(self, memory_id: str, vector: list[float]) -> None`
-  - `search_vectors(self, query_vector: list[float], type_filter: str | None = None, limit: int = 30) -> list[tuple[MemoryRecord, float]]`
+  - `upsert_embedding(self, memory_id: str, vector: list[float], *, space: EmbeddingSpace | None = None, content_fingerprint: str | None = None) -> None`
+  - `refresh_embeddings(self) -> int`, `refresh_embedding(self, record: MemoryRecord) -> bool`
+  - `current_embedding_space(self) -> EmbeddingSpace | None`, `embedding_status(self) -> dict[str, Any]`
+  - `search_vectors(self, query_vector: list[float], type_filter: str | None = None, limit: int = 30, space: EmbeddingSpace | None = None) -> list[tuple[MemoryRecord, float]]`:
+    - Compares only rows whose persisted space key and dimension match the query space; unknown legacy, foreign-backend, malformed and non-finite vectors are excluded before cosine scoring.
   - `read_core_md(self) -> str` and `write_core_md(self, content: str) -> None` (enforcing <=20 non-comment lines helper or preserving header).
   - `save_working_state(self, state: SessionWorkingState) -> Path` and `load_working_state(self, session_id: str = "latest") -> SessionWorkingState | None`
   - `log_recall_event(self, session_id: str, memory_id: str, label: str, reason: str | None = None) -> None`
@@ -85,8 +89,18 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `class EmbeddingProvider`:
   - `embed_texts(self, texts: list[str]) -> list[list[float]]`
   - `embed_query(self, query: str) -> list[float] | None`
+  - `embedding_space(self) -> EmbeddingSpace | None`: reports the *effective* backend/model/dimension/algorithm/input identity after the latest call (`hash` when a configured model fell back), or `None` when disabled.
+- `EmbeddingSpace(backend, model, dimensions, algorithm, input_version)`: frozen identity with a persisted comparison `key`; vectors from different keys are never compared.
 - `get_embedding_provider(config: EmbeddingConfig | None = None) -> EmbeddingProvider`:
   - Uses `fastembed` (`TextEmbedding`) if installed and `config.enabled` is True; otherwise falls back cleanly to a deterministic local trigram/token feature-hashing embedding (`HashEmbeddingProvider`, dim=384) or disabled provider so vector search and tests work offline without network downloads.
+
+### Contract for `src/agent_memory/embedding_preparation.py`
+- `normalize_embedding_text(text: str) -> str`: redact, unify line endings, trim trailing whitespace and collapse repeated blank lines.
+- `document_embedding_text(record) -> str` and `document_fingerprint(record) -> str`: canonical summary/body input excluding counters, history, pending proposals and derived links.
+- `prepare_document_embedding(provider, text, *, fingerprint=None) -> PreparedEmbedding | None` and `prepare_query_embedding(provider, query) -> PreparedEmbedding | None`: validate finite numeric output, record the effective space and content fingerprint after the call (including runtime fallback).
+
+### Contract for `src/agent_memory/embedding_index.py`
+- `ScopeStore` delegates `upsert_embedding`, `refresh_embedding(s)`, `current_embedding_space`, `embedding_status` and `search_vectors` here. The module reads vector metadata once per refresh pass, never compares rows with a different space key, and regenerates mixed-space rows after a mid-pass provider fallback.
 
 ### Contract for `src/agent_memory/retrieval.py`
 - `understand_query(query: str) -> dict[str, Any]`:

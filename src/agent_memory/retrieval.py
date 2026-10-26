@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from .config import RetrievalConfig
 from .eligibility import is_eligible
+from .embedding_preparation import prepare_query_embedding
 from .embeddings import EmbeddingProvider, get_embedding_provider
 from .models import MemoryRecord, SearchResult, SessionWorkingState
 
@@ -536,8 +537,9 @@ def hybrid_search(
     as_of_dt = _parse_as_of(as_of)
 
     query_vector = None
-    if provider is not None:
-        query_vector = _safe_call(provider.embed_query, query, default=None)
+    query_embedding = prepare_query_embedding(provider, query)
+    if query_embedding is not None:
+        query_vector = query_embedding.vector
 
     rrf_scores: dict[str, float] = defaultdict(float)
     records: dict[str, MemoryRecord] = {}
@@ -583,12 +585,13 @@ def hybrid_search(
                 records[record.id] = record
                 channels[record.id].add("entity")
 
-        if query_vector:
+        if query_vector and query_embedding is not None:
             vector_hits = _safe_call(
                 store.search_vectors,
                 query_vector,
                 type_filter=type_filter,
                 limit=candidate_limit,
+                space=query_embedding.space,
                 default=[],
             )
             for rank, pair in enumerate(vector_hits or []):

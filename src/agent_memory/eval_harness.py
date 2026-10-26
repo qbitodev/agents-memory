@@ -309,7 +309,6 @@ def _load_fixture_records(path: Path | str | None) -> list[dict[str, Any]]:
 
 def _seed_store(
     store: Any,
-    provider: EmbeddingProvider | None = None,
     extra_records: list[dict[str, Any]] | None = None,
 ) -> None:
     """Populate a fresh store with the fixture corpus (plus any pack records)."""
@@ -336,14 +335,9 @@ def _seed_store(
             source=MemorySource(agent="eval", session_id="eval-seed", turn=index),
             created_at=created,
         )
-        vector = None
-        if provider is not None:
-            try:
-                vectors = provider.embed_texts([record.content])
-                vector = vectors[0] if vectors else None
-            except Exception:
-                vector = None
-        store.upsert_record(record, embedding=vector)
+        # The store owns embedding generation through the shared preparation
+        # boundary, so every fixture vector uses the same canonical input.
+        store.upsert_record(record)
 
 
 def make_eval_store(
@@ -354,8 +348,13 @@ def make_eval_store(
     """Create a project ScopeStore seeded with the fixture corpus."""
     from .store import ScopeStore
 
-    store = ScopeStore(scope_dir, scope="project", is_project=True)
-    _seed_store(store, provider, extra_records=extra_records)
+    store = ScopeStore(
+        scope_dir,
+        scope="project",
+        is_project=True,
+        embedding_provider=provider,
+    )
+    _seed_store(store, extra_records=extra_records)
     return store
 
 

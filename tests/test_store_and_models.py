@@ -24,6 +24,8 @@ from agent_memory.config import (
     MemoryConfig,
     load_config,
 )
+from agent_memory.embedding_preparation import document_embedding_text
+from agent_memory.embeddings import HashEmbeddingProvider
 from agent_memory.models import (
     MemoryRecord,
     MemorySource,
@@ -251,18 +253,42 @@ def test_upsert_without_embedding_creates_vector_row(store: ScopeStore) -> None:
     assert _row_count(store, "vector_embeddings") - before == 1
 
 
-def test_upsert_preserves_real_embedding(store: ScopeStore) -> None:
+def test_upsert_preserves_fresh_vector_for_telemetry_only_change(store: ScopeStore) -> None:
     rec = _make_record(summary="keep-real")
-    real = [0.5] * 384
-    store.upsert_record(rec, embedding=real)
+    store.upsert_record(rec)
+    before = store.conn.execute(
+        "SELECT vector_json, content_fingerprint FROM vector_embeddings WHERE memory_id = ?",
+        (rec.id,),
+    ).fetchone()
+    assert before["content_fingerprint"]
+    rec.recall_count = 4
+    rec.last_recalled_at = utc_now_iso()
+    store.upsert_record(rec)  # no content change
+    after = store.conn.execute(
+        "SELECT vector_json, content_fingerprint FROM vector_embeddings WHERE memory_id = ?",
+        (rec.id,),
+    ).fetchone()
+    assert after["vector_json"] == before["vector_json"]
+    assert after["content_fingerprint"] == before["content_fingerprint"]
+
+
+def test_upsert_refreshes_stale_vector_after_content_change(store: ScopeStore) -> None:
+    rec = _make_record(summary="keep-real")
+    store.upsert_record(rec)
+    before = store.conn.execute(
+        "SELECT vector_json, content_fingerprint FROM vector_embeddings WHERE memory_id = ?",
+        (rec.id,),
+    ).fetchone()
     rec.body = "still alive"
-    store.upsert_record(rec)  # no embedding passed
-    stored = json.loads(
-        store.conn.execute(
-            "SELECT vector_json FROM vector_embeddings WHERE memory_id = ?", (rec.id,)
-        ).fetchone()["vector_json"]
-    )
-    assert stored == real
+    store.upsert_record(rec)  # content changed, so the old vector is stale
+    after = store.conn.execute(
+        "SELECT vector_json, content_fingerprint FROM vector_embeddings WHERE memory_id = ?",
+        (rec.id,),
+    ).fetchone()
+    assert after["vector_json"] != before["vector_json"]
+    assert after["content_fingerprint"] != before["content_fingerprint"]
+    expected = HashEmbeddingProvider().embed_texts([document_embedding_text(rec)])[0]
+    assert json.loads(after["vector_json"]) == expected
 
 
 def test_delete_removes_vector_row(store: ScopeStore) -> None:

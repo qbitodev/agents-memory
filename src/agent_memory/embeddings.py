@@ -10,11 +10,72 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from .config import EmbeddingConfig
 
 DEFAULT_DIMENSION = 384
+
+#: Version of the canonical document input used for embeddings. Bump this when
+#: the normalization/redaction rules in ``embedding_preparation`` change so old
+#: vectors are treated as a different embedding space instead of comparable.
+DEFAULT_INPUT_VERSION = "memory-content-v1"
+
+
+@dataclass(frozen=True)
+class EmbeddingSpace:
+    """Identity of the embedding space that produced a vector.
+
+    ``backend`` is the *actual* runtime backend (``hash`` when a configured
+    model provider fell back offline), never the configured-but-failed one.
+    ``key`` is the persisted comparison identity; vectors from different keys
+    are never compared.
+    """
+
+    backend: str
+    model: str
+    dimensions: int
+    algorithm: str
+    input_version: str = DEFAULT_INPUT_VERSION
+
+    @property
+    def key(self) -> str:
+        return "|".join(
+            (
+                self.backend,
+                self.model,
+                str(int(self.dimensions)),
+                self.algorithm,
+                self.input_version,
+            )
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "backend": self.backend,
+            "model": self.model,
+            "dimensions": int(self.dimensions),
+            "algorithm": self.algorithm,
+            "input_version": self.input_version,
+            "key": self.key,
+        }
+
+    @classmethod
+    def from_dict(cls, data: Any) -> EmbeddingSpace | None:
+        if not isinstance(data, dict):
+            return None
+        try:
+            return cls(
+                backend=str(data["backend"]),
+                model=str(data["model"]),
+                dimensions=int(data["dimensions"]),
+                algorithm=str(data["algorithm"]),
+                input_version=str(data.get("input_version") or DEFAULT_INPUT_VERSION),
+            )
+        except (KeyError, TypeError, ValueError):
+            return None
+
 
 _TOKEN_RE = re.compile(r"[a-z0-9_]+")
 _TRIGRAM_RE = re.compile(r"[a-z0-9]{3,}")
@@ -85,6 +146,15 @@ class EmbeddingProvider:
     def embed_query(self, query: str) -> list[float] | None:
         raise NotImplementedError
 
+    def embedding_space(self) -> EmbeddingSpace | None:
+        """Report the *currently effective* space, or ``None`` when disabled.
+
+        Providers that can degrade at runtime (for example ``fastembed``
+        without a cached model) must report the space actually in use after
+        the latest call, not the configured model.
+        """
+        return None
+
 
 def _normalize(vector: list[float]) -> list[float]:
     """L2-normalize in float64.
@@ -146,12 +216,21 @@ class HashEmbeddingProvider(EmbeddingProvider):
             return None
         return self._vector(query)
 
+    def embedding_space(self) -> EmbeddingSpace:
+        return EmbeddingSpace(
+            backend="hash",
+            model=self.model_name,
+            dimensions=self.dim,
+            algorithm="signed-feature-hash",
+        )
+
 
 class FastEmbeddingProvider(EmbeddingProvider):
     """``fastembed``-backed provider; degrades to HashEmbeddingProvider."""
 
     def __init__(self, model_name: str = "BAAI/bge-small-en-v1.5", **kwargs: Any) -> None:
         self.model_name = model_name
+        self.dim = int(kwargs.get("dim") or DEFAULT_DIMENSION)
         self._model: Any | None = None
         self._fallback: HashEmbeddingProvider | None = None
         self._TextEmbedding: Any = None
@@ -196,6 +275,17 @@ class FastEmbeddingProvider(EmbeddingProvider):
             return None
         return results[0]
 
+    def embedding_space(self) -> EmbeddingSpace:
+        provider_space = self._fallback.embedding_space() if self._fallback is not None else None
+        if provider_space is not None:
+            return provider_space
+        return EmbeddingSpace(
+            backend="fastembed",
+            model=self.model_name,
+            dimensions=self.dim,
+            algorithm="fastembed-textembedding",
+        )
+
 
 class NullEmbeddingProvider(EmbeddingProvider):
     """Disabled provider: never produces vectors."""
@@ -208,6 +298,9 @@ class NullEmbeddingProvider(EmbeddingProvider):
         return []
 
     def embed_query(self, query: str) -> list[float] | None:
+        return None
+
+    def embedding_space(self) -> None:
         return None
 
 

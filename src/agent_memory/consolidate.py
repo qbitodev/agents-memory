@@ -793,38 +793,10 @@ def _atom_record(
     return rec
 
 
-def _maybe_embedding(embedding_provider: Any, text: str) -> list[float] | None:
-    if embedding_provider is None:
-        return None
-    try:
-        vector = embedding_provider.embed_query(text)
-    except Exception:
-        return None
-    if isinstance(vector, (list, tuple)) and vector:
-        return [float(x) for x in vector]
-    return None
-
-
-def _first_vector(embedding_provider: Any, texts: list[str]) -> list[float] | None:
-    if embedding_provider is None:
-        return None
-    try:
-        vectors = embedding_provider.embed_texts(texts)
-    except Exception:
-        return None
-    if not vectors:
-        return None
-    for vector in vectors:
-        if isinstance(vector, (list, tuple)) and vector:
-            return [float(x) for x in vector]
-    return None
-
-
 def _stage_l3_candidate(
     store: Any,
     record: MemoryRecord,
     session_id: str,
-    embedding_provider: Any = None,
     agent: str = "cli",
 ) -> MemoryRecord | None:
     """Stage an L3 promotion candidate in memories/staging/ (idempotent per source record).
@@ -867,9 +839,7 @@ def _stage_l3_candidate(
         ttl_policy="permanent",
     )
     try:
-        saved = store.upsert_record(
-            promoted, embedding=_maybe_embedding(embedding_provider, promoted.content)
-        )
+        saved = store.upsert_record(promoted)
         return saved if isinstance(saved, MemoryRecord) else promoted
     except Exception:
         return None
@@ -936,7 +906,6 @@ def _merge_atom_into_record(
     atom: CandidateAtom,
     session_id: str,
     config: RetrievalConfig | None,
-    embedding_provider: Any = None,
     trust: TrustLevel = "transcript",
     agent: str = "cli",
 ) -> tuple[MemoryRecord, list[dict[str, str]]]:
@@ -978,13 +947,10 @@ def _merge_atom_into_record(
     findings = scan_record(merged)
     if findings:
         apply_quarantine(pending, findings)
-        saved_pending = store.upsert_record(
-            pending, embedding=_maybe_embedding(embedding_provider, pending.content)
-        )
+        saved_pending = store.upsert_record(pending)
         saved = saved_pending if isinstance(saved_pending, MemoryRecord) else pending
         return saved, [finding.to_dict() for finding in findings]
-    vector = _first_vector(embedding_provider, [merged.content]) if embedding_provider else None
-    saved = store.upsert_record(merged, embedding=vector)
+    saved = store.upsert_record(merged)
     return (saved if isinstance(saved, MemoryRecord) else merged), []
 
 
@@ -1042,9 +1008,7 @@ def ingest_extracted_atoms(
         findings = scan_record(preview)
         if findings:
             apply_quarantine(preview, findings)
-            store.upsert_record(
-                preview, embedding=_maybe_embedding(embedding_provider, preview.content)
-            )
+            store.upsert_record(preview)
             quarantined.append(preview.id)
             staged.append(preview.id)
             continue
@@ -1075,7 +1039,6 @@ def ingest_extracted_atoms(
                 atom,
                 session_id,
                 config,
-                embedding_provider,
                 trust=trust,
                 agent=agent,
             )
@@ -1085,17 +1048,14 @@ def ingest_extracted_atoms(
                 continue
             merged.append(merged_record.id)
             if merged_record.recall_count >= promotion_threshold:
-                candidate = _stage_l3_candidate(
-                    store, merged_record, session_id, embedding_provider, agent=agent
-                )
+                candidate = _stage_l3_candidate(store, merged_record, session_id, agent=agent)
                 if candidate is not None:
                     staged.append(candidate.id)
             continue
 
         record = preview
         action = _apply_status_gate(record)
-        vector = _maybe_embedding(embedding_provider, record.content)
-        store.upsert_record(record, embedding=vector)
+        store.upsert_record(record)
         if action == "staged":
             staged.append(record.id)
         else:
@@ -1114,7 +1074,6 @@ def ingest_extracted_atoms(
         telemetry or [],
         session_id=session_id,
         config=config,
-        embedding_provider=embedding_provider,
     )
 
     return {
@@ -1222,7 +1181,6 @@ def _handle_contradiction(
     target: MemoryRecord,
     atom: CandidateAtom,
     session_id: str,
-    embedding_provider: Any = None,
     agent: str = "cli",
     trust: TrustLevel = "transcript",
 ) -> tuple[MemoryRecord, str] | None:
@@ -1234,9 +1192,7 @@ def _handle_contradiction(
     new_record.summary = atom.summary
     new_record.status = "provisional" if target.status == "provisional" else "staged"
     try:
-        saved = store.upsert_record(
-            new_record, embedding=_maybe_embedding(embedding_provider, new_record.content)
-        )
+        saved = store.upsert_record(new_record)
     except Exception:
         return None
     if target.status == "provisional":
@@ -1260,7 +1216,6 @@ def apply_telemetry(
     telemetry: Sequence[TelemetryItem | dict[str, Any]],
     session_id: str = "manual",
     config: RetrievalConfig | None = None,
-    embedding_provider: Any = None,
     agent: str = "cli",
 ) -> dict[str, Any]:
     """Apply session-end recall feedback: used / ignored / harmful."""
@@ -1301,9 +1256,7 @@ def apply_telemetry(
                 _safe_log_event(store, session_id, record.id, "used", item.reason)
                 used.append(record.id)
                 if record.recall_count >= threshold:
-                    cand = _stage_l3_candidate(
-                        store, record, session_id, embedding_provider, agent=agent
-                    )
+                    cand = _stage_l3_candidate(store, record, session_id, agent=agent)
                     if cand is not None:
                         promoted.append(cand.id)
             elif item.label == "ignored":

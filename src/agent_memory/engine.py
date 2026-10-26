@@ -70,13 +70,23 @@ class MemoryEngine:
             global_dir=global_dir,
             project_dir=project_dir,
         )
-        self.global_store = ScopeStore(self.config.global_dir, scope="global", is_project=False)
+        # Every store shares the configured provider so writes, rebuilds,
+        # consolidation and queries agree on one effective embedding space.
+        self.embedding_provider = get_embedding_provider(self.config.embedding)
+        self.global_store = ScopeStore(
+            self.config.global_dir,
+            scope="global",
+            is_project=False,
+            embedding_provider=self.embedding_provider,
+        )
         self.project_store: ScopeStore | None = None
         if self.config.project_dir is not None:
             self.project_store = ScopeStore(
-                self.config.project_dir, scope="project", is_project=True
+                self.config.project_dir,
+                scope="project",
+                is_project=True,
+                embedding_provider=self.embedding_provider,
             )
-        self.embedding_provider = get_embedding_provider(self.config.embedding)
 
     def active_stores(self, scope: MemoryScope | Literal["all"] | None = None) -> list[ScopeStore]:
         if scope == "global":
@@ -476,11 +486,8 @@ class MemoryEngine:
         findings = scan_record(rec)
         if findings:
             apply_quarantine(rec, findings)
-        vec = None
-        if self.embedding_provider is not None:
-            vec = self.embedding_provider.embed_query(rec.summary)
         record_analytics_event("memory.add", {"type": type, "scope": store.scope})
-        saved = store.upsert_record(rec, embedding=vec)
+        saved = store.upsert_record(rec)
         return saved if isinstance(saved, MemoryRecord) else rec
 
     def forget(self, memory_id: str) -> bool:
@@ -535,12 +542,7 @@ class MemoryEngine:
             # and never remove the source record: the reviewable copy is
             # staged in the target and the original stays untouched.
             apply_quarantine(promoted, findings)
-            vec = (
-                self.embedding_provider.embed_query(promoted.summary)
-                if self.embedding_provider is not None
-                else None
-            )
-            staged = target.upsert_record(promoted, embedding=vec)
+            staged = target.upsert_record(promoted)
             record_analytics_event(
                 "memory.promote", {"from": source_store.scope, "to": target.scope, "copy": True}
             )
@@ -556,12 +558,7 @@ class MemoryEngine:
                 "source_preserved": True,
                 "security_findings": [dict(item) for item in staged.security_findings],
             }
-        vec = (
-            self.embedding_provider.embed_query(promoted.summary)
-            if self.embedding_provider is not None
-            else None
-        )
-        saved = target.upsert_record(promoted, embedding=vec)
+        saved = target.upsert_record(promoted)
         if not copy:
             source_store.delete_record(memory_id)
         record_analytics_event(

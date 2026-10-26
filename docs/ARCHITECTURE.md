@@ -153,7 +153,7 @@ Two physically isolated scopes, each pairing canonical Markdown with one SQLite 
 - `file_index(rel_path PRIMARY KEY, mtime_ns, sha256, memory_id)` — incremental sync reconciliation.
 - `entity_graph(entity_a, entity_b, weight, PRIMARY KEY (entity_a, entity_b))` — co-occurrence counts.
 - `recall_events(id, session_id, memory_id, label, reason, created_at)` — recall telemetry log.
-- `vector_embeddings(memory_id PRIMARY KEY, dim, vector_json)` — plus a `vec0` virtual table when `sqlite-vec` is importable (clean fallback otherwise).
+- `vector_embeddings(memory_id PRIMARY KEY, dim, vector_json, space_key, space_json, content_fingerprint, embedded_at)` — plus a `vec0` virtual table when `sqlite-vec` is importable (clean fallback otherwise). `space_key`/`content_fingerprint` record the effective backend identity and canonical input that produced each vector; legacy rows with `NULL` metadata are unknown and refreshed rather than compared.
 
 Connections run `PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;`. Writes are `INSERT … ON CONFLICT(id) DO UPDATE` (idempotent upserts).
 
@@ -178,7 +178,7 @@ query → [1] sync check → [2] understand → [3] candidates → [4] RRF fusio
 3. **Candidates** (top-30 per channel per store, across project + global):
    - **FTS5 BM25** over summary/body/entities/rel_path (always on).
    - **Entity recall** for each expanded entity (`recall_by_entity`).
-   - **Vector KNN** over summary embeddings when a provider is available (fastembed `BAAI/bge-small-en-v1.5`; deterministic trigram/token hashing fallback, dim 384, fully offline).
+   - **Vector KNN** over summary/body content embeddings when a provider is available (fastembed `BAAI/bge-small-en-v1.5`; deterministic feature-hashing fallback, dim 384, fully offline). Documents and queries share one normalized redacted input, and only vectors from the same effective backend/model/dimension/algorithm/input space are compared. If a configured model provider falls back mid-write or mid-query, required vectors are regenerated under the actual effective (hash) space before scoring; unknown legacy and mixed-space rows are never compared.
 4. **RRF fusion.** Each channel contributes $\text{boost} / (k + \text{rank} + 1)$ with $k = 60$ (`retrieval.rrf_k`), summed per record:
 
    $$\text{rrf}(m) = \sum_{c \in \{\text{fts}, \text{entity}, \text{vector}\}} \sum_{r : m \text{ at rank } r \text{ in } c} \frac{\text{boost}}{k + r + 1}$$

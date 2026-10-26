@@ -17,7 +17,6 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
-import math
 import os
 import re
 import sqlite3
@@ -26,9 +25,11 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
 
+from . import embedding_index
 from .config import ensure_scope_layout
 from .core_ownership import reconcile_core_ownership
 from .eligibility import is_eligible
+from .embeddings import EmbeddingProvider, HashEmbeddingProvider
 from .models import (
     MemoryRecord,
     MemoryScope,
@@ -49,69 +50,6 @@ from .security import (
 from .skill_sidecars import carry_script_on_relocation, reconcile_skill_artifacts
 
 __all__ = ["ScopeStore", "tokenize_entities_and_terms"]
-
-
-# ============================================================================
-# Deterministic fallback embedding
-# ============================================================================
-
-# Default embedding dimension — kept in sync with EmbeddingConfig.dimension in
-# ``config.py``. The hash-based fallback produces a 384-dimensional vector so
-# ``search_vectors`` and the sqlite-vec ``vec_memories`` virtual table (if
-# loaded) keep a consistent shape regardless of which path produced the row.
-_FALLBACK_EMBED_DIM: int = 384
-
-
-def _hash_index(feature: str, dim: int) -> int:
-    """Stable feature-hash bucket index (FNV-1a style) for deterministic embeddings."""
-    h = 2166136261
-    for ch in feature:
-        h ^= ord(ch)
-        h = (h * 16777619) & 0xFFFFFFFF
-    return h % dim
-
-
-def _hash_sign(feature: str) -> float:
-    """Stable +/-1 sign for a feature, derived from a second hash."""
-    h = 0
-    for ch in feature:
-        h = ((h << 5) - h + ord(ch)) & 0xFFFFFFFF
-    return 1.0 if (h & 1) else -1.0
-
-
-def _fallback_embedding(record: MemoryRecord) -> list[float]:
-    """Build a deterministic ``dim``-dimensional vector from a record's content.
-
-    Used when neither the caller nor the embedding provider is available so
-    that every active ``memories`` row has at least one matching row in
-    ``vector_embeddings``. The vector mirrors ``HashEmbeddingProvider``'s
-    feature set (unigrams, bigrams, character trigrams, entities) so the
-    cosine similarity semantics stay stable across call sites.
-    """
-    dim = _FALLBACK_EMBED_DIM
-    vec = [0.0] * dim
-    text = f"{record.summary or ''}\n{record.body or ''}".strip()
-    tokens = re.findall(r"[A-Za-z][A-Za-z0-9_\-]+", text.lower())
-    for token in tokens:
-        key = f"w:{token}"
-        vec[_hash_index(key, dim)] += _hash_sign(key) * 1.0
-        if len(token) >= 4:
-            tri = f"<{token}>"
-            for i in range(len(tri) - 2):
-                gram = f"c:{tri[i : i + 3]}"
-                vec[_hash_index(gram, dim)] += _hash_sign(gram) * 0.5
-    for i in range(len(tokens) - 1):
-        bigram = f"b:{tokens[i]}:{tokens[i + 1]}"
-        vec[_hash_index(bigram, dim)] += _hash_sign(bigram) * 0.7
-    for entity in record.entities or []:
-        key = f"e:{str(entity).strip().lower()}"
-        if len(key) <= 2:
-            continue
-        vec[_hash_index(key, dim)] += _hash_sign(key) * 1.0
-    norm = math.sqrt(sum(v * v for v in vec))
-    if norm > 0.0:
-        vec = [v / norm for v in vec]
-    return vec
 
 
 # ============================================================================
@@ -568,11 +506,18 @@ class ScopeStore:
         scope_dir: Path | str,
         scope: MemoryScope = "project",
         is_project: bool = True,
+        embedding_provider: EmbeddingProvider | None = None,
     ) -> None:
         self.scope = scope
         self.scope_dir = Path(scope_dir).resolve()
         ensure_scope_layout(self.scope_dir, is_project=is_project)
         self.db_path = self.scope_dir / "memory.db"
+        # Standalone stores (tests, eval seeding, maintenance) get the offline
+        # deterministic provider. Engine-owned stores inject the configured
+        # provider so every surface shares one effective embedding space.
+        self.embedding_provider: EmbeddingProvider = (
+            embedding_provider if embedding_provider is not None else HashEmbeddingProvider()
+        )
 
         # ``isolation_level=None`` puts sqlite3 in autocommit, but we still
         # wrap write groups with explicit ``with self.conn:`` transactions.
@@ -691,6 +636,10 @@ class ScopeStore:
                     memory_id TEXT PRIMARY KEY,
                     dim INTEGER NOT NULL,
                     vector_json TEXT NOT NULL,
+                    space_key TEXT,
+                    space_json TEXT,
+                    content_fingerprint TEXT,
+                    embedded_at TEXT,
                     FOREIGN KEY(memory_id) REFERENCES memories(id) ON DELETE CASCADE
                 );
                 """
@@ -709,6 +658,7 @@ class ScopeStore:
                     # available in this sqlite build; fall back to JSON.
                     self._vec_available = False
             self._ensure_security_columns()
+            self._ensure_vector_columns()
 
     def _ensure_security_columns(self) -> None:
         """Additively migrate pre-0.3 databases with the security metadata columns.
@@ -728,6 +678,29 @@ class ScopeStore:
                 )
             if "security_scan" not in columns:
                 self.conn.execute("ALTER TABLE memories ADD COLUMN security_scan TEXT")
+
+    def _ensure_vector_columns(self) -> None:
+        """Additively add effective-space and content-fingerprint metadata.
+
+        Legacy rows keep ``NULL`` space/fingerprint values. They are treated as
+        unknown (never comparable) and refreshed by ``refresh_embeddings`` or
+        the next sync pass instead of being assumed to match the configured
+        provider.
+        """
+        columns = {
+            str(row["name"])
+            for row in self.conn.execute("PRAGMA table_info(vector_embeddings)").fetchall()
+        }
+        additions = {
+            "space_key": "TEXT",
+            "space_json": "TEXT",
+            "content_fingerprint": "TEXT",
+            "embedded_at": "TEXT",
+        }
+        with self.conn:
+            for name, kind in additions.items():
+                if name not in columns:
+                    self.conn.execute(f"ALTER TABLE vector_embeddings ADD COLUMN {name} {kind}")
 
     # ----------------------------------------------------------------- lifecycle
 
@@ -912,31 +885,17 @@ class ScopeStore:
         self._replace_file_index_row(record, target_abs)
         self._update_entity_graph(record, prior_graph)
 
-        # 6. Embedding. ``embedding`` may be ``None`` when the caller (e.g.
-        #    ``dispute_memory``, ``archive_record``, or the sync path)
-        #    doesn't have a real vector handy. In that case we still need a
-        #    matching ``vector_embeddings`` row so the SQL row count of
-        #    vector_embeddings equals memories (no orphan vector rows, no
-        #    vectorless memories). We pick:
-        #      * the explicit embedding if given,
-        #      * any prior embedding already stored for this id,
-        #      * else a deterministic ``_fallback_embedding`` placeholder
-        #        which matches ``HashEmbeddingProvider`` semantics so cosine
-        #    similarity search still produces useful ordering.
-        chosen = embedding
-        if chosen is None:
-            prior = self.conn.execute(
-                "SELECT vector_json FROM vector_embeddings WHERE memory_id = ?",
-                (record.id,),
-            ).fetchone()
-            if prior is not None:
-                # Keep the previously stored vector; don't overwrite a real
-                # embedding with a deterministic placeholder on status flips.
-                pass
-            else:
-                chosen = _fallback_embedding(record)
-        if chosen is not None:
-            self.upsert_embedding(record.id, chosen)
+        # 6. Embedding. Derived vectors are always produced from the single
+        #    normalized redacted document input. A fresh vector survives
+        #    telemetry-only writes; meaningful content changes, legacy rows
+        #    without space/fingerprint metadata and backend changes are
+        #    recomputed. An explicit vector is accepted for compatibility but
+        #    still tagged with the store's effective space and content
+        #    fingerprint so it cannot masquerade as another space.
+        if embedding is not None:
+            self._store_explicit_embedding(record, embedding)
+        else:
+            self.refresh_embedding(record)
 
         return record
 
@@ -1140,8 +1099,11 @@ class ScopeStore:
         errors = [str(item) for item in artifacts.get("errors", [])]
         core = reconcile_core_ownership(self)
         errors.extend(str(item) for item in core.get("errors", []))
+        refreshed = self.refresh_embeddings()
 
         result: dict[str, Any] = {"added": added, "updated": updated, "removed": removed}
+        if refreshed:
+            result["embeddings_refreshed"] = refreshed
         if errors:
             result["errors"] = errors
         return result
@@ -1249,92 +1211,17 @@ class ScopeStore:
         return out
 
     # ---------------------------------------------------------------- vectors
+    # Vector-index operations live in ``embedding_index`` so this module
+    # stays focused on canonical Markdown/SQLite persistence. Assigning the
+    # functions as methods keeps the public store API unchanged.
 
-    def upsert_embedding(self, memory_id: str, vector: list[float]) -> None:
-        """Store an embedding for ``memory_id``.
-
-        The vector is persisted as JSON in ``vector_embeddings`` so search
-        works even when ``sqlite-vec`` is unavailable. When ``sqlite-vec``
-        is loaded we additionally insert into the ``vec_memories`` virtual
-        table for future ANN-based search.
-        """
-        if not vector:
-            return
-        from operator import mul
-
-        vec_floats = [float(x) for x in vector]
-        vector_json = json.dumps(vec_floats)
-        norm_b = sum(map(mul, vec_floats, vec_floats)) ** 0.5
-        self._vector_cache[memory_id] = (vector_json, vec_floats, norm_b)
-        with self.conn:
-            self.conn.execute(
-                "INSERT INTO vector_embeddings(memory_id, dim, vector_json) "
-                "VALUES (?, ?, ?) "
-                "ON CONFLICT(memory_id) DO UPDATE SET dim = excluded.dim, vector_json = excluded.vector_json",
-                (memory_id, len(vec_floats), vector_json),
-            )
-        if self._vec_available:
-            try:
-                packed = self._pack_vector(vec_floats)
-                with self.conn:
-                    self.conn.execute("DELETE FROM vec_memories WHERE memory_id = ?", (memory_id,))
-                    self.conn.execute(
-                        "INSERT INTO vec_memories(memory_id, embedding) VALUES (?, ?)",
-                        (memory_id, packed),
-                    )
-            except sqlite3.OperationalError:
-                self._vec_available = False
-
-    def search_vectors(
-        self,
-        query_vector: list[float],
-        type_filter: str | None = None,
-        limit: int = 30,
-    ) -> list[tuple[MemoryRecord, float]]:
-        """Cosine KNN over stored embeddings.
-
-        Without ``sqlite-vec`` this is an in-Python scan of all stored
-        vectors — acceptable for personal-scale stores (≤ thousands of
-        memories). The result list is sorted by descending cosine
-        similarity and truncated to ``limit``.
-        """
-        if not query_vector:
-            return []
-        from operator import mul
-
-        norm_a = sum(map(mul, query_vector, query_vector)) ** 0.5
-        if norm_a <= 0.0:
-            return []
-        qlen = len(query_vector)
-        rows = self.conn.execute(
-            "SELECT v.memory_id AS memory_id, v.vector_json AS vector_json, m.* "
-            "FROM vector_embeddings v JOIN memories m ON m.id = v.memory_id "
-            "WHERE m.status NOT IN ('archived', 'staged') AND m.superseded_by IS NULL"
-        ).fetchall()
-        raw_scored: list[tuple[sqlite3.Row, float]] = []
-        for row in rows:
-            if type_filter is not None and row["type"] != type_filter:
-                continue
-            mem_id = row["memory_id"]
-            vjson = row["vector_json"]
-            cached = self._vector_cache.get(mem_id)
-            if cached is not None and cached[0] == vjson:
-                vec, norm_b = cached[1], cached[2]
-            else:
-                try:
-                    loaded_vec = json.loads(vjson)
-                    vec = [float(x) for x in loaded_vec] if isinstance(loaded_vec, list) else []
-                except (TypeError, ValueError):
-                    continue
-                norm_b = float(sum(map(mul, vec, vec)) ** 0.5) if vec else 0.0
-                self._vector_cache[mem_id] = (vjson, vec, norm_b)
-            if not vec or len(vec) != qlen or norm_b <= 0.0:
-                score = 0.0
-            else:
-                score = float(sum(map(mul, query_vector, vec)) / (norm_a * norm_b))
-            raw_scored.append((row, score))
-        raw_scored.sort(key=lambda pair: pair[1], reverse=True)
-        return [(self._row_to_record(row), score) for row, score in raw_scored[: int(limit)]]
+    _store_explicit_embedding = embedding_index.store_explicit_embedding
+    current_embedding_space = embedding_index.current_embedding_space
+    upsert_embedding = embedding_index.upsert_embedding
+    refresh_embedding = embedding_index.refresh_embedding
+    refresh_embeddings = embedding_index.refresh_embeddings
+    embedding_status = embedding_index.embedding_status
+    search_vectors = embedding_index.search_vectors
 
     # ------------------------------------------------------------------ core
 
@@ -1751,16 +1638,10 @@ class ScopeStore:
         self._replace_fts_row(record)
         self._replace_file_index_row(record, abs_path)
         self._update_entity_graph(record, prior_graph)
-        # Ensure every ``memories`` row has a matching ``vector_embeddings``
-        # row so search_vectors can include this record in cosine results.
-        # The sync path runs without an embedding provider, so we use the
-        # deterministic offline fallback. If a real embedding already
-        # exists for this id, it is preserved.
-        prior = self.conn.execute(
-            "SELECT 1 FROM vector_embeddings WHERE memory_id = ?", (record.id,)
-        ).fetchone()
-        if prior is None:
-            self.upsert_embedding(record.id, _fallback_embedding(record))
+        # Ensure every indexed record has a vector produced by the shared
+        # preparation boundary. Legacy/unknown or content-changed rows are
+        # recomputed under the current effective space; fresh vectors survive.
+        self.refresh_embedding(record)
         return True
 
     def _apply_ingress_security(self, record: MemoryRecord) -> bool:

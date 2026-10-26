@@ -48,8 +48,6 @@ for _candidate in (str(REPO_ROOT), str(BENCHMARKS)):
 PACK = BENCHMARKS / "fixtures" / "coding_agent_eval.yaml"
 DATASET = BENCHMARKS / "eval_dataset.json"
 
-PROVIDER = HashEmbeddingProvider()
-
 
 def _record(
     summary,
@@ -88,13 +86,12 @@ def _record(
     )
 
 
-def _seed(tmp_path, records, with_vectors=True):
+def _seed(tmp_path, records):
     from agent_memory.store import ScopeStore
 
     store = ScopeStore(tmp_path / "scope", scope="project", is_project=True)
     for record in records:
-        vector = PROVIDER.embed_texts([record.content])[0] if with_vectors else None
-        store.upsert_record(record, embedding=vector)
+        store.upsert_record(record)
     return store
 
 
@@ -135,10 +132,7 @@ def test_hybrid_search_project_scope_boost_and_recency_decay(tmp_path: Path):
     from agent_memory.store import ScopeStore
 
     global_store = ScopeStore(tmp_path / "g", scope="global", is_project=False)
-    global_store.upsert_record(
-        _record("identical sqlite wal notes", scope="global"),
-        embedding=PROVIDER.embed_texts(["identical sqlite wal notes"])[0],
-    )
+    global_store.upsert_record(_record("identical sqlite wal notes", scope="global"))
     fresh_ts = _iso(0)
     stale_ts = _iso(400)
     project_store = _seed(
@@ -463,8 +457,8 @@ def test_file_staleness_detector_and_session_start_warnings(tmp_path: Path) -> N
         entities=["path:src/legacy.py"],
         source=MemorySource(agent="test", session_id="s_stale", turn=2),
     )
-    project_store.upsert_record(rec_auth, embedding=PROVIDER.embed_texts([rec_auth.content])[0])
-    project_store.upsert_record(rec_legacy, embedding=PROVIDER.embed_texts([rec_legacy.content])[0])
+    project_store.upsert_record(rec_auth)
+    project_store.upsert_record(rec_legacy)
 
     auth_file.write_bytes(b"modified auth implementation")
     legacy_file.unlink()
@@ -503,7 +497,7 @@ def test_bitemporal_as_of_and_include_archived_search(tmp_path: Path) -> None:
         created_at="2026-01-10T12:00:00+00:00",
     )
     v1.updated_at = "2026-01-10T12:00:00+00:00"
-    store.upsert_record(v1, embedding=PROVIDER.embed_texts([v1.content])[0])
+    store.upsert_record(v1)
 
     v2 = MemoryRecord(
         id="mem_auth_v2",
@@ -517,7 +511,7 @@ def test_bitemporal_as_of_and_include_archived_search(tmp_path: Path) -> None:
         created_at="2026-06-15T12:00:00+00:00",
     )
     v2.updated_at = "2026-06-15T12:00:00+00:00"
-    store.upsert_record(v2, embedding=PROVIDER.embed_texts([v2.content])[0])
+    store.upsert_record(v2)
     store.archive_record(v1.id, superseded_by=v2.id)
 
     default_hits = [r.record.id for r in hybrid_search("auth_tokens.py signing", [store])]
