@@ -111,10 +111,20 @@ Field semantics:
 | `source.trust` | Claimed origin: `user`, `verified_agent`, `transcript`, or `untrusted` (legacy records default to `untrusted`) |
 | `security_findings` / `security_scan` | Scanner results and scope-relative script identity/presence/content hashes. `security_scan` also holds the payload-bound `approval` fingerprint (record fields + scripts + scanner + findings), `review_required` reason, and `changed_fields`. Only codes/hashes are stored, never matched text or script bytes |
 | `recall_count` / `ignored_count` | Closed-loop telemetry counters (Section 5.5) |
-| `supersedes` / `superseded_by` | Version chain for contradiction handling (Section 5.3) |
+| `supersedes` / `superseded_by` | Version chain for contradiction handling (Section 5.3) and new-ID correction replacements |
+| `effective_from` / `effective_to` | Half-open validity interval for the current content. Legacy files omit both and read as `effective_from = created_at`, no closing bound |
+| `revisions` | Nonrecursive snapshots of previous content (revision, summary, body, entities, level/status, validity interval, replacement reason/actor). Snapshots never embed other history or proposals |
+| `pending_amendment` | Proposal for a reviewed target: proposal ID, base version/content fingerprint, redacted proposed content, reason/actor/time and scanner findings. The approved content/status/version stay unchanged until review |
+| `correction_kind` | `supersede` on new-ID replacements, distinguishing them from L3 promotion clones that also carry `supersedes` |
 | `trigger` / `success_rate` / `version` | Skill metadata (Section 6) |
 
 Supporting records: `CandidateAtom` (schema-validated L1 extraction atom), `TelemetryItem` (`used | ignored | harmful` recall feedback), `SearchResult` (ranked hit with RRF score and matched channels), and `SessionWorkingState` (crash-recoverable working memory mirrored to `working/<session_id>.json`).
+
+### Canonical revisions and amendments
+
+`corrections.py` owns the guarded transitions. A clean, provisional, non-core record is amended in place: the ID and `created_at` are preserved, the prior content becomes one `revisions` entry, and the version increments exactly once. `verified` or core-backed targets, already-reviewed payloads, and scanner-positive proposed content instead receive a `pending_amendment`; the review queue lists, approves or rejects it. Approval re-checks the proposal's base version and content fingerprint, snapshots the old revision, activates at the approval timestamp, and rewrites only the durably owned `core.md` bullet. Duplicate, stale-base and archived-target approvals fail without changing accepted content. Supersession creates a new ID and closes the predecessor's interval only on activation, so a gated replacement never retires a usable predecessor.
+
+Revisions cover changes performed through the system. An arbitrary external edit to a Markdown file cannot reconstruct history that was never recorded; the next `sync` sees only the new content. Multi-file transitions use a cooperative per-scope lock under `working/` and explicit recoverable failure results rather than a filesystem-wide transaction.
 
 ### Memory tiers (L0 → L3)
 

@@ -588,6 +588,11 @@ class ScopeStore:
                     version INTEGER NOT NULL DEFAULT 1,
                     security_findings TEXT NOT NULL DEFAULT '[]',
                     security_scan TEXT,
+                    effective_from TEXT,
+                    effective_to TEXT,
+                    revisions TEXT NOT NULL DEFAULT '[]',
+                    pending_amendment TEXT,
+                    correction_kind TEXT,
                     updated_at TEXT NOT NULL
                 );
 
@@ -659,6 +664,30 @@ class ScopeStore:
                     self._vec_available = False
             self._ensure_security_columns()
             self._ensure_vector_columns()
+            self._ensure_revision_columns()
+
+    def _ensure_revision_columns(self) -> None:
+        """Additively add canonical revision/validity columns to older databases.
+
+        The Markdown files remain authoritative; these columns only let the
+        derived index answer ``get_record`` without re-reading every file.
+        Legacy rows default to no history, no pending proposal, and a validity
+        interval that starts at ``created_at``.
+        """
+        columns = {
+            str(row["name"]) for row in self.conn.execute("PRAGMA table_info(memories)").fetchall()
+        }
+        additions = {
+            "effective_from": "TEXT",
+            "effective_to": "TEXT",
+            "revisions": "TEXT NOT NULL DEFAULT '[]'",
+            "pending_amendment": "TEXT",
+            "correction_kind": "TEXT",
+        }
+        with self.conn:
+            for name, kind in additions.items():
+                if name not in columns:
+                    self.conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {kind}")
 
     def _ensure_security_columns(self) -> None:
         """Additively migrate pre-0.3 databases with the security metadata columns.
@@ -838,6 +867,13 @@ class ScopeStore:
         record.security_findings = redact_structure(list(record.security_findings or []))  # type: ignore[assignment]
         if record.security_scan is not None:
             record.security_scan = redact_structure(record.security_scan)  # type: ignore[assignment]
+        # Canonical revision snapshots and pending proposals are persisted in
+        # frontmatter, so they need the same recursive redaction as triggers
+        # and provenance. This is the last line of defence if a caller built a
+        # proposal by hand.
+        record.revisions = redact_structure(list(record.revisions or []))  # type: ignore[assignment]
+        if record.pending_amendment is not None:
+            record.pending_amendment = redact_structure(record.pending_amendment)  # type: ignore[assignment]
 
         # 1b. Payload-bound review. An approval covers the exact payload the
         #     reviewer accepted; a meaningful edit restages it. Telemetry,
@@ -1364,6 +1400,10 @@ class ScopeStore:
         scan_payload = (
             json.dumps(record.security_scan, default=str) if record.security_scan else None
         )
+        revisions_payload = json.dumps(list(record.revisions or []), default=str)
+        pending_payload = (
+            json.dumps(record.pending_amendment, default=str) if record.pending_amendment else None
+        )
         with self.conn:
             self.conn.execute(
                 """
@@ -1372,9 +1412,12 @@ class ScopeStore:
                     entities, source, rel_path, created_at, last_recalled_at,
                     recall_count, ignored_count, supersedes, superseded_by,
                     ttl_policy, trigger_json, success_rate, extra_provenance,
-                    version, security_findings, security_scan, updated_at
+                    version, security_findings, security_scan, effective_from,
+                    effective_to, revisions, pending_amendment, correction_kind,
+                    updated_at
                 ) VALUES (
-                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                    ?, ?, ?, ?, ?, ?
                 )
                 ON CONFLICT(id) DO UPDATE SET
                     type = excluded.type,
@@ -1399,6 +1442,11 @@ class ScopeStore:
                     version = excluded.version,
                     security_findings = excluded.security_findings,
                     security_scan = excluded.security_scan,
+                    effective_from = excluded.effective_from,
+                    effective_to = excluded.effective_to,
+                    revisions = excluded.revisions,
+                    pending_amendment = excluded.pending_amendment,
+                    correction_kind = excluded.correction_kind,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -1425,6 +1473,11 @@ class ScopeStore:
                     int(record.version),
                     findings,
                     scan_payload,
+                    record.effective_from,
+                    record.effective_to,
+                    revisions_payload,
+                    pending_payload,
+                    record.correction_kind,
                     utc_now_iso(),
                 ),
             )
@@ -1616,6 +1669,9 @@ class ScopeStore:
         record.security_findings = redact_structure(list(record.security_findings or []))  # type: ignore[assignment]
         if record.security_scan is not None:
             record.security_scan = redact_structure(record.security_scan)  # type: ignore[assignment]
+        record.revisions = redact_structure(list(record.revisions or []))  # type: ignore[assignment]
+        if record.pending_amendment is not None:
+            record.pending_amendment = redact_structure(record.pending_amendment)  # type: ignore[assignment]
         # External Markdown (a git pull, a hand-edited file, or a legacy
         # record) enters the active index through this path. A scanner-positive
         # payload must be quarantined before it can affect retrieval, so the
@@ -1740,6 +1796,24 @@ class ScopeStore:
                 security_scan = parsed_scan
         elif isinstance(security_scan_raw, dict):
             security_scan = dict(security_scan_raw)
+        revisions: list[dict[str, Any]] = []
+        try:
+            parsed_revisions = json.loads(data.get("revisions") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            parsed_revisions = []
+        if isinstance(parsed_revisions, list):
+            revisions = [dict(item) for item in parsed_revisions if isinstance(item, dict)]
+        pending_raw = data.get("pending_amendment")
+        pending_amendment: dict[str, Any] | None = None
+        if isinstance(pending_raw, str) and pending_raw:
+            try:
+                parsed_pending = json.loads(pending_raw)
+            except json.JSONDecodeError:
+                parsed_pending = None
+            if isinstance(parsed_pending, dict):
+                pending_amendment = parsed_pending
+        elif isinstance(pending_raw, dict):
+            pending_amendment = dict(pending_raw)
         return MemoryRecord(
             id=data["id"],
             type=data["type"],
@@ -1764,6 +1838,11 @@ class ScopeStore:
             security_findings=[dict(e) for e in security_findings if isinstance(e, dict)],
             security_scan=security_scan,
             rel_path=data.get("rel_path"),
+            effective_from=data.get("effective_from"),
+            effective_to=data.get("effective_to"),
+            revisions=revisions,
+            pending_amendment=pending_amendment,
+            correction_kind=data.get("correction_kind"),
         )
 
     @staticmethod

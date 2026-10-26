@@ -12,6 +12,7 @@ import subprocess
 import urllib.error
 import urllib.request
 from collections.abc import Sequence
+from contextlib import suppress
 from dataclasses import replace as dataclass_replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,6 +20,13 @@ from typing import Any, Literal
 
 from agent_memory.config import ExtractorConfig, RetrievalConfig
 from agent_memory.core_ownership import append_core_bullet, summary_in_core_md
+from agent_memory.corrections import (
+    approve_pending_amendment,
+    close_correction_predecessor,
+    is_correction_replacement,
+    list_pending_amendments,
+    reject_pending_amendment,
+)
 from agent_memory.models import (
     CandidateAtom,
     MemoryRecord,
@@ -1380,6 +1388,28 @@ def review_staging(
                     "approval": scan.get("approval"),
                     "scripts": normalize_script_descriptors(scan.get("scripts")),
                     "scripts_error": scan.get("scripts_error"),
+                    "kind": "staged",
+                }
+            )
+        for record in list_pending_amendments(store):
+            proposal = dict(record.pending_amendment or {})
+            items.append(
+                {
+                    "id": record.id,
+                    "type": record.type,
+                    "level": record.level,
+                    "status": record.status,
+                    "summary": record.summary,
+                    "supersedes": record.supersedes,
+                    "trust": record.source.trust,
+                    "security_findings": [
+                        dict(item) for item in (proposal.get("security_findings") or [])
+                    ],
+                    "review_required": "pending-amendment",
+                    "payload_bound_approval": payload_approval_matches(record),
+                    "approval": (record.security_scan or {}).get("approval"),
+                    "kind": "amendment",
+                    "pending_amendment": proposal,
                 }
             )
         return {
@@ -1392,6 +1422,14 @@ def review_staging(
     record = _get_active(store, memory_id)
     if record is None:
         return {"action": action, "error": f"memory not found: {memory_id}", "ok": False}
+    if (
+        record.status != "staged"
+        and isinstance(record.pending_amendment, dict)
+        and action in ("approve", "reject")
+    ):
+        if action == "approve":
+            return approve_pending_amendment(store, record.id)
+        return reject_pending_amendment(store, record.id)
     if record.status != "staged":
         return {"action": action, "error": f"memory is not staged: {memory_id}", "ok": False}
     if action == "approve":
@@ -1438,13 +1476,10 @@ def review_staging(
                 "memory_id": record.id,
                 "error": "destination_sidecar_not_in_bundle",
             }
-        if record.supersedes and record.level != "L3":
-            old_rec = _get_active(store, record.supersedes)
-            if old_rec is not None and old_rec.status != "archived":
-                try:
-                    store.archive_record(old_rec.id, superseded_by=record.id)
-                except Exception:
-                    pass
+        # A correction replacement closes its predecessor only after the
+        # replacement itself is safely active. L3 promotion clones carry
+        # ``supersedes`` too but never replace their source.
+        replaces_predecessor = bool(record.supersedes and is_correction_replacement(record))
         descriptors = descriptors_for_target(script_state, target_rel)
         bind_payload_approval(record, scripts=descriptors)
         try:
@@ -1465,6 +1500,25 @@ def review_staging(
                 "status": saved.status,
                 "error": f"script_persistence_failed:{script_error}",
             }
+        predecessor_closure: dict[str, Any] | None = None
+        if replaces_predecessor and record.supersedes:
+            predecessor_closure = close_correction_predecessor(store, record.supersedes, saved.id)
+            if not predecessor_closure.get("ok"):
+                # The replacement is our own just-approved candidate. Revert it
+                # to staging so the good predecessor stays the only active
+                # record, and report a recoverable failure instead of leaving a
+                # silently inconsistent activation.
+                with suppress(Exception):
+                    saved.status = "staged"
+                    store.upsert_record(saved)
+                return {
+                    "action": "approve",
+                    "ok": False,
+                    "memory_id": saved.id,
+                    "status": saved.status,
+                    "error": str(predecessor_closure.get("error") or "predecessor_close_failed"),
+                    "recoverable": True,
+                }
         should_promote_core = bool(promote_to_core or saved.level == "L3")
         swap_info = (
             append_core_bullet(store, saved, force_swap=True)

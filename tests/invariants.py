@@ -28,11 +28,17 @@ staged ``L3`` promotion candidate exists per ``supersedes`` source id.
 **Law 5 - Retrieval and budget.** ``session_start(max_tokens=...)`` respects
 its token budget, and ``search()`` never returns archived records nor a
 staged L3 clone next to its own source record.
+
+**Law 6 - Nonrecursive canonical revision history.** Stored revision
+snapshots and pending amendment proposals never embed further history or
+proposal state, and their validity intervals are well formed. This keeps a
+rebuild linear and prevents historical bodies from nesting indefinitely.
 """
 
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +61,44 @@ def _row_source(source_raw: Any) -> dict[str, Any]:
     except (TypeError, ValueError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def _json_list(raw: Any) -> list[Any]:
+    if isinstance(raw, list):
+        return raw
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return parsed if isinstance(parsed, list) else []
+
+
+def _parse_timestamp(value: Any) -> datetime | None:
+    """Parse an ISO timestamp for interval ordering (mixed precision safe)."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _json_dict(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
 
 
 def _scope_violations(
@@ -133,6 +177,25 @@ def _scope_violations(
         "GROUP BY supersedes HAVING COUNT(*) > 1"
     ):
         out.append(f"L4: {row[1]} staged L3 candidates supersede {row[0]}")
+
+    # --- Law 6: nonrecursive revision/proposal history --------------------
+    for memory_id, revisions_raw, pending_raw, created_at in q(
+        "SELECT id, revisions, pending_amendment, created_at FROM memories"
+    ):
+        revisions = _json_list(revisions_raw)
+        for index, revision in enumerate(revisions):
+            if not isinstance(revision, dict):
+                out.append(f"L6: {memory_id} revision {index} is not an object")
+                continue
+            if "revisions" in revision or "pending_amendment" in revision:
+                out.append(f"L6: {memory_id} revision {index} embeds recursive history")
+            start = _parse_timestamp(revision.get("effective_from") or created_at)
+            end = _parse_timestamp(revision.get("effective_to"))
+            if start is not None and end is not None and end < start:
+                out.append(f"L6: {memory_id} revision {index} interval ends before it starts")
+        pending = _json_dict(pending_raw)
+        if pending is not None and ("revisions" in pending or "pending_amendment" in pending):
+            out.append(f"L6: {memory_id} pending proposal embeds recursive history")
 
     return out
 

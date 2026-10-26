@@ -31,6 +31,7 @@ __all__ = [
     "render_owned_bullet",
     "strip_owner_marker",
     "summary_in_core_md",
+    "update_owned_bullet",
 ]
 
 
@@ -76,6 +77,40 @@ def match_bullet_record(line: str, active_records: list[MemoryRecord]) -> Memory
     return best
 
 
+def update_owned_bullet(store: Any, record: MemoryRecord) -> dict[str, Any]:
+    """Rewrite exactly the generated core bullet owned by ``record``.
+
+    An approved same-ID amendment may change the record's summary, so the
+    owned bullet must follow it. Only a line carrying this record's durable
+    ``<!-- memory:<id> -->`` marker is rewritten; manual text and legacy
+    unmarked bullets are never modified. Missing ownership is a no-op rather
+    than an implicit append (the review flow decides promotion separately).
+
+    Returns ``{"updated": bool, "error": str | None}`` so callers can report a
+    recoverable persistence failure instead of a false success.
+    """
+    try:
+        current = store.read_core_md()
+    except Exception:
+        return {"updated": False, "error": "core-read-failed"}
+    lines = current.splitlines()
+    changed = False
+    for index, line in enumerate(lines):
+        if owner_id(line) != record.id:
+            continue
+        replacement = render_owned_bullet(record.summary, record.id)
+        if line != replacement:
+            lines[index] = replacement
+            changed = True
+    if not changed:
+        return {"updated": False, "error": None}
+    try:
+        store.write_core_md("\n".join(lines).rstrip("\n") + "\n")
+    except Exception:
+        return {"updated": False, "error": "core-write-failed"}
+    return {"updated": True, "error": None}
+
+
 def append_core_bullet(
     store: Any, record: MemoryRecord, force_swap: bool = False
 ) -> dict[str, Any]:
@@ -102,7 +137,20 @@ def append_core_bullet(
     bullet = render_owned_bullet(record.summary, record.id)
     summary_text = record.summary.strip().strip("-").strip()
     for line in non_comment:
-        if owner_id(line) == record.id or line.strip().lstrip("-").strip() == summary_text:
+        if owner_id(line) == record.id:
+            # Already owned: keep the durable line, but bring its text in line
+            # with the current summary (an approved amendment may have changed
+            # it) without touching any other core content.
+            updated = update_owned_bullet(store, record)
+            if updated.get("error"):
+                return {**empty, "error": updated["error"]}
+            return {
+                "promoted": True,
+                "evicted_bullet": None,
+                "demoted_record_id": None,
+                "error": None,
+            }
+        if line.strip().lstrip("-").strip() == summary_text:
             return {
                 "promoted": True,
                 "evicted_bullet": None,

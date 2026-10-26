@@ -122,6 +122,13 @@ class MemoryRecord:
     security_findings: list[dict[str, Any]] = field(default_factory=list)
     security_scan: dict[str, Any] | None = None
     rel_path: str | None = None
+    # Additive correction fields. Legacy files omit all of them; readers then
+    # fall back to ``created_at`` as the validity start and an open end.
+    effective_from: str | None = None
+    effective_to: str | None = None
+    revisions: list[dict[str, Any]] = field(default_factory=list)
+    pending_amendment: dict[str, Any] | None = None
+    correction_kind: str | None = None
 
     @property
     def content(self) -> str:
@@ -135,7 +142,25 @@ class MemoryRecord:
         """True when this record was staged because the poisoning scanner flagged it."""
         return bool(self.security_findings)
 
-    def to_frontmatter_dict(self) -> dict[str, Any]:
+    @property
+    def valid_from(self) -> str:
+        """Start of the half-open validity interval (legacy default: ``created_at``)."""
+        return self.effective_from or self.created_at
+
+    @property
+    def valid_to(self) -> str | None:
+        """End of the half-open validity interval; ``None`` means still open."""
+        return self.effective_to
+
+    def to_frontmatter_dict(self, *, include_history: bool = False) -> dict[str, Any]:
+        """Serialize record metadata.
+
+        ``include_history`` is opt-in because this dictionary also backs the
+        public ``recall`` JSON projection. Canonical Markdown and ``SKILL.md``
+        pass ``True`` so revision snapshots and pending proposals round-trip
+        through a rebuild; public responses keep their legacy shape and do not
+        leak unapproved or historical bodies.
+        """
         meta: dict[str, Any] = {
             "id": self.id,
             "type": self.type,
@@ -163,12 +188,23 @@ class MemoryRecord:
             meta["security_findings"] = [dict(item) for item in self.security_findings]
         if self.security_scan:
             meta["security_scan"] = dict(self.security_scan)
+        if include_history:
+            if self.effective_from is not None:
+                meta["effective_from"] = self.effective_from
+            if self.effective_to is not None:
+                meta["effective_to"] = self.effective_to
+            if self.revisions:
+                meta["revisions"] = [dict(item) for item in self.revisions]
+            if self.pending_amendment is not None:
+                meta["pending_amendment"] = dict(self.pending_amendment)
+            if self.correction_kind is not None:
+                meta["correction_kind"] = self.correction_kind
         return meta
 
     def to_markdown(self) -> str:
         """Serialize record into canonical Markdown with YAML frontmatter."""
         fm = yaml.safe_dump(
-            self.to_frontmatter_dict(),
+            self.to_frontmatter_dict(include_history=True),
             sort_keys=False,
             allow_unicode=True,
             default_flow_style=False,
@@ -255,6 +291,17 @@ class MemoryRecord:
             security_findings=_dict_list(meta.get("security_findings")),
             security_scan=_dict_or_none(meta.get("security_scan")),
             rel_path=rel_path,
+            effective_from=str(meta["effective_from"])
+            if meta.get("effective_from") is not None
+            else None,
+            effective_to=str(meta["effective_to"])
+            if meta.get("effective_to") is not None
+            else None,
+            revisions=_dict_list(meta.get("revisions")),
+            pending_amendment=_dict_or_none(meta.get("pending_amendment")),
+            correction_kind=str(meta["correction_kind"])
+            if meta.get("correction_kind") is not None
+            else None,
         )
 
     def format_for_injection(self, project_name: str | None = None) -> str:

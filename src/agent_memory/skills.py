@@ -232,7 +232,7 @@ def _render_skill_md(record: MemoryRecord, display_name: str) -> str:
         "confidence": _confidence_label(record),
         "success_rate": record.success_rate if record.success_rate is not None else 1.0,
     }
-    frontmatter.update(record.to_frontmatter_dict())
+    frontmatter.update(record.to_frontmatter_dict(include_history=True))
     fm_text = yaml.safe_dump(
         frontmatter, sort_keys=False, allow_unicode=True, default_flow_style=False
     ).strip()
