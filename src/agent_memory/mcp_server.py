@@ -1,4 +1,4 @@
-"""MCP Server (stdio) exposing the 8 Agent Memory tools."""
+"""MCP Server (stdio) exposing the Agent Memory tools."""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ from agent_memory.engine import MemoryEngine
 mcp = _MCPServerClass("agent-memory")
 
 
+
 def _engine() -> MemoryEngine:
     cwd = os.environ.get("AGENT_MEMORY_CWD") or None
     return MemoryEngine(cwd=cwd)
@@ -39,6 +40,7 @@ def memory_search(
     as_of: str | None = None,
     include_archived: bool = False,
     tier: str | None = None,
+    filters: dict[str, Any] | list[Any] | str | None = None,
 ) -> str:
     """Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph)."""
     try:
@@ -60,6 +62,7 @@ def memory_search(
         limit=limit,
         as_of=as_of,
         include_archived=include_archived,
+        filters=filters,
     )
     if not results:
         return "No matching memories found."
@@ -143,6 +146,10 @@ def memory_add(
     scope: Literal["project", "global"] = "project",
     confidence: Literal["user-stated", "agent-inferred", "verified"] = "user-stated",
     entities: list[str] | None = None,
+    categories: list[str] | None = None,
+    metadata: dict[str, Any] | None = None,
+    expires_at: str | None = None,
+    ttl_policy: str | None = None,
     session_id: str = "mcp",
     agent: str = "mcp",
     trust: Literal["user", "verified_agent"] = "user",
@@ -155,6 +162,10 @@ def memory_add(
         scope=scope,
         confidence=confidence,
         entities=entities,
+        categories=categories,
+        metadata=metadata,
+        expires_at=expires_at,
+        ttl_policy=ttl_policy,
         session_id=session_id,
         agent=agent,
         trust=trust,
@@ -197,7 +208,7 @@ def memory_correct(
         mode=mode,
         scope=scope,
         summary=summary,
-        body=body or "",
+        body=body,
         entities=entities,
         reason=reason,
         actor=actor,
@@ -245,6 +256,86 @@ def memory_promote(
     eng = _engine()
     res = eng.promote(id, to_scope=to_scope, copy=copy)
     return json.dumps(res, indent=2)
+
+
+@mcp.tool()
+def memory_edit(
+    target: str,
+    summary: str | None = None,
+    body: str | None = None,
+    entities: list[str] | None = None,
+    categories: list[str] | None = None,
+    metadata: dict[str, Any] | None = None,
+    scope: Literal["project", "global"] | None = None,
+    reason: str = "",
+    actor: str = "user",
+    session_id: str = "mcp",
+    agent: str = "mcp",
+    trust: Literal["user", "verified_agent"] = "user",
+) -> str:
+    """Patch an existing memory record: summary, body, entities, categories and/or metadata.
+
+    Omitted fields keep their current value. The target is resolved exactly like
+    ``memory_correct`` (exact ID, or a query matching exactly one eligible
+    record); ambiguous queries and cross-scope ID collisions fail without
+    mutation. Verified/core/suspicious targets become pending proposals for
+    ``memory_review`` instead of changing approved content. ``trust`` never
+    upgrades the target's provenance.
+    """
+    eng = _engine()
+    result = eng.correct(
+        target=target,
+        mode="amend",
+        scope=scope,
+        summary=summary,
+        body=body,
+        entities=entities,
+        categories=categories,
+        metadata=metadata,
+        reason=reason,
+        actor=actor,
+        session_id=session_id,
+        agent=agent,
+        trust=trust,
+    )
+    return json.dumps(result, indent=2, default=str)
+
+
+@mcp.tool()
+def memory_search_replace(
+    target: str,
+    search_pattern: str,
+    replace_text: str,
+    scope: Literal["project", "global"] | None = None,
+    reason: str = "",
+    actor: str = "user",
+    session_id: str = "mcp",
+    agent: str = "mcp",
+    trust: Literal["user", "verified_agent"] = "user",
+) -> str:
+    """Find and replace a literal pattern inside the body of one memory record.
+
+    Every occurrence of ``search_pattern`` in the body is replaced by
+    ``replace_text``; the record keeps its ID and gains one canonical
+    revision. The target is resolved exactly like ``memory_correct``. A
+    pattern that does not occur in the body changes nothing and is reported
+    as ``pattern_not_found``.
+    """
+    if not str(search_pattern):
+        return json.dumps({"ok": False, "error": "empty_pattern", "target": target})
+    eng = _engine()
+    result = eng.search_replace(
+        target=target,
+        search_pattern=search_pattern,
+        replace_text=replace_text,
+        scope=scope,
+        reason=reason,
+        actor=actor,
+        session_id=session_id,
+        agent=agent,
+        trust=trust,
+    )
+    return json.dumps(result, indent=2, default=str)
 
 
 @mcp.tool()

@@ -323,6 +323,7 @@ class MemoryEngine:
         limit: int = 10,
         as_of: str | None = None,
         include_archived: bool = False,
+        filters: Any = None,
     ) -> list[SearchResult]:
         with trace_context("engine.search", query_len=len(query), scope=scope or "all"):
             record_analytics_event("memory.search", {"scope": scope or "all", "type": type_filter})
@@ -336,6 +337,7 @@ class MemoryEngine:
                 limit=limit,
                 as_of=as_of,
                 include_archived=include_archived,
+                filters=filters,
             )
 
     def search_formatted(
@@ -348,6 +350,7 @@ class MemoryEngine:
         as_of: str | None = None,
         include_archived: bool = False,
         tier: DisclosureTier | None = None,
+        filters: Any = None,
     ) -> str:
         results = self.search(
             query=query,
@@ -356,6 +359,7 @@ class MemoryEngine:
             limit=limit,
             as_of=as_of,
             include_archived=include_archived,
+            filters=filters,
         )
         budget = max_tokens or self.config.retrieval.auto_recall_budget_tokens
         return format_results_within_budget(
@@ -441,6 +445,10 @@ class MemoryEngine:
         scope: MemoryScope = "project",
         confidence: ConfidenceType = "user-stated",
         entities: list[str] | None = None,
+        categories: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
+        expires_at: str | None = None,
+        ttl_policy: str | None = None,
         session_id: str = "manual",
         agent: str = "cli",
         turn: int = 0,
@@ -514,6 +522,10 @@ class MemoryEngine:
             status=status,
             scope=store.scope,
             entities=merged_entities,
+            categories=list(dict.fromkeys(categories or [])),
+            metadata=dict(metadata or {}),
+            expires_at=expires_at,
+            ttl_policy=(ttl_policy or "permanent"),  # type: ignore[arg-type]
             source=MemorySource(
                 agent=agent,
                 session_id=session_id,
@@ -539,8 +551,10 @@ class MemoryEngine:
         mode: Literal["amend", "supersede"] = "amend",
         scope: MemoryScope | None = None,
         summary: str | None = None,
-        body: str = "",
+        body: str | None = None,
         entities: list[str] | None = None,
+        categories: list[str] | None = None,
+        metadata: dict[str, Any] | None = None,
         reason: str = "",
         actor: str = "user",
         session_id: str = "manual",
@@ -567,7 +581,44 @@ class MemoryEngine:
             summary=summary,
             body=body,
             entities=entities,
+            categories=categories,
+            metadata=metadata,
             reason=reason,
+            actor=actor,
+            session_id=session_id,
+            agent=agent,
+            trust=trust,
+        )
+
+    def search_replace(
+        self,
+        target: str,
+        search_pattern: str,
+        replace_text: str,
+        *,
+        scope: MemoryScope | None = None,
+        reason: str = "",
+        actor: str = "user",
+        session_id: str = "manual",
+        agent: str = "mcp",
+        trust: TrustLevel = "user",
+    ) -> dict[str, Any]:
+        from agent_memory.correction_surface import resolve_correction_target
+
+        # Resolution is delegated to the shared correction surface so an exact
+        # ID that exists in both scopes fails as ambiguous instead of silently
+        # picking the first scope, and so an explicit scope is honored.
+        store, record, resolution_error = resolve_correction_target(self, target, scope)
+        if resolution_error is not None or store is None or record is None:
+            return resolution_error or {"ok": False, "error": "not_found", "target": target}
+        new_body = (record.body or "").replace(search_pattern, replace_text)
+        if new_body == (record.body or ""):
+            return {"ok": False, "error": "pattern_not_found", "target": target}
+        return self.correct(
+            target=record.id,
+            body=new_body,
+            scope=scope,
+            reason=reason or f"search_replace:{search_pattern!r}",
             actor=actor,
             session_id=session_id,
             agent=agent,

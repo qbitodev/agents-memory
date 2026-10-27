@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -673,6 +674,7 @@ class ScopeStore:
             self._ensure_vector_columns()
             self._ensure_revision_columns()
             self._ensure_link_columns()
+            self._ensure_record_attribute_columns()
             memory_links.ensure_memory_links_schema(self.conn)
 
     def _ensure_link_columns(self) -> None:
@@ -683,6 +685,21 @@ class ScopeStore:
         additions = {
             "links": "TEXT NOT NULL DEFAULT '[]'",
             "evolution": "TEXT NOT NULL DEFAULT '[]'",
+        }
+        with self.conn:
+            for name, kind in additions.items():
+                if name not in columns:
+                    self.conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {kind}")
+
+    def _ensure_record_attribute_columns(self) -> None:
+        """Additively add categories/metadata/expires_at columns to older DBs."""
+        columns = {
+            str(row["name"]) for row in self.conn.execute("PRAGMA table_info(memories)").fetchall()
+        }
+        additions = {
+            "categories": "TEXT NOT NULL DEFAULT '[]'",
+            "metadata": "TEXT",
+            "expires_at": "TEXT",
         }
         with self.conn:
             for name, kind in additions.items():
@@ -881,6 +898,11 @@ class ScopeStore:
             redact_secrets(str(entity)) if isinstance(entity, str) else entity
             for entity in (record.entities or [])
         ]
+        record.categories = [
+            redact_secrets(str(c)) if isinstance(c, str) else c for c in (record.categories or [])
+        ]
+        if isinstance(record.metadata, dict):
+            record.metadata = redact_structure(record.metadata)  # type: ignore[assignment]
         # Nested frontmatter (trigger, provenance, findings, scan metadata)
         # can also carry secret material — a recovered command in a trigger or
         # a merged summary in provenance. Redact the whole structure.
@@ -999,7 +1021,11 @@ class ScopeStore:
         status: str | None = None,
         type: str | None = None,
         include_archived: bool = False,
+        filters: Any = None,
+        filter: Any = None,
     ) -> list[MemoryRecord]:
+        if filter is not None and filters is None:
+            filters = filter
         clauses: list[str] = []
         params: list[Any] = []
         if not include_archived:
@@ -1015,7 +1041,12 @@ class ScopeStore:
             f"SELECT * FROM memories{where} ORDER BY created_at DESC",
             tuple(params),
         ).fetchall()
-        return [self._row_to_record(row) for row in rows]
+        records = [self._row_to_record(row) for row in rows]
+        if filters is not None:
+            from .filters import matches
+
+            records = [r for r in records if matches(r, filters)]
+        return records
 
     def delete_record(self, memory_id: str) -> bool:
         """Remove a record, its Markdown file, and all related DB rows.
@@ -1125,6 +1156,9 @@ class ScopeStore:
         seen_rel_paths: set[str] = set()
         added = 0
         updated = 0
+        markdown_updated = 0
+        touched_rel_paths: set[str] = set()
+        touched_ids: set[str] = set()
         for abs_path, rel in self._walk_markdown():
             seen_rel_paths.add(rel)
             stat = abs_path.stat()
@@ -1145,11 +1179,14 @@ class ScopeStore:
                     continue
                 if self._index_markdown_file(abs_path, rel):
                     added += 1
+                    touched_rel_paths.add(rel)
             elif prior[0] != mtime_ns or prior[1] != sha:
                 # A file that cannot be parsed (corrupt frontmatter) is left
                 # alone rather than counted as a change on every pass.
                 if self._index_markdown_file(abs_path, rel, replace=True):
                     updated += 1
+                    markdown_updated += 1
+                    touched_rel_paths.add(rel)
 
         removed = 0
         # Delete DB rows for files that no longer exist on disk.
@@ -1162,6 +1199,7 @@ class ScopeStore:
             if row is None:
                 continue
             memory_id = row["memory_id"]
+            touched_ids.add(memory_id)
             # The record may have moved (staging/archive) and left this stale
             # file_index row behind. Only purge the record itself when this
             # rel_path is still its canonical location, or when no other
@@ -1187,6 +1225,13 @@ class ScopeStore:
                     removed += 1
                 self.conn.execute("DELETE FROM file_index WHERE rel_path = ?", (rel,))
 
+        for _rel in touched_rel_paths:
+            _row = self.conn.execute(
+                "SELECT memory_id FROM file_index WHERE rel_path = ?", (_rel,)
+            ).fetchone()
+            if _row is not None:
+                touched_ids.add(_row["memory_id"])
+
         # Sidecar-only changes never alter SKILL.md's mtime/hash, so scan the
         # exact owning skill's sibling check.sh after the Markdown pass.
         artifacts = reconcile_skill_artifacts(self)
@@ -1199,16 +1244,17 @@ class ScopeStore:
         # over an unchanged scope skip the rebuild entirely so search latency
         # does not scale with the derived graph. Embeddings were just
         # reconciled above.
-        if (
-            rebuild
-            or added
-            or updated
-            or removed
-            or refreshed
-            or errors
-            or memory_links.links_pending(self)
-        ):
+        full_refresh_needed = (
+            rebuild or bool(refreshed) or bool(errors) or memory_links.links_pending(self)
+        )
+        markdown_changed = bool(added or markdown_updated or removed)
+        if full_refresh_needed:
             self.refresh_memory_links(refresh_embeddings=False)
+        elif markdown_changed:
+            if touched_ids:
+                self._refresh_touched_memory_links(touched_ids)
+            else:
+                self.refresh_memory_links(refresh_embeddings=False)
 
         result: dict[str, Any] = {"added": added, "updated": updated, "removed": removed}
         if refreshed:
@@ -1216,6 +1262,112 @@ class ScopeStore:
         if errors:
             result["errors"] = errors
         return result
+
+    def _refresh_touched_memory_links(self, touched_ids: set[str]) -> None:
+        """Rebuild derived edges only for records touched by an incremental sync.
+
+        This avoids a scope-wide link rebuild on small incremental changes.
+        Removed records are detached from the graph; touched survivors have
+        their authored and outgoing automatic edges recomputed against the
+        current scope, and stale dangling state is repaired.
+        """
+        ids = [str(value) for value in (touched_ids or set()) if value]
+        if not ids:
+            memory_links._mark_links_current(self)
+            return
+
+        touched_set = set(ids)
+        placeholders = ",".join("?" for _ in ids)
+        with self.conn:
+            self.conn.execute(
+                f"DELETE FROM memory_links WHERE source_id IN ({placeholders}) "
+                f"OR target_id IN ({placeholders})",
+                tuple(ids + ids),
+            )
+
+        records = [
+            self._row_to_record(row)
+            for row in self.conn.execute("SELECT * FROM memories").fetchall()
+        ]
+        known_ids = {record.id for record in records}
+        touched_records = [record for record in records if record.id in touched_set]
+
+        # Repair dangling markers for authored rows that reference touched targets.
+        with self.conn:
+            self.conn.execute(
+                f"UPDATE memory_links SET dangling = CASE WHEN target_id IN "
+                f"(SELECT id FROM memories) THEN 0 ELSE 1 END "
+                f"WHERE origin = ? AND target_id IN ({placeholders})",
+                (memory_links.ORIGIN_EXPLICIT, *ids),
+            )
+
+        # Rebuild authored edges for surviving touched records.
+        edges = list(
+            memory_links._merge_edges(
+                edge
+                for record in touched_records
+                for edge in memory_links.authored_edges(record, known_ids)
+            )
+        )
+        memory_links._insert_edges(self, edges)
+
+        # Rebuild outgoing automatic edges for touched survivors only.
+        space = self.current_embedding_space()
+        if space is not None:
+            try:
+                candidates = memory_links._fresh_vector_rows(
+                    self,
+                    space_key=space.key,
+                    dimensions=int(space.dimensions),
+                )
+            except Exception:
+                candidates = []
+            by_id = {
+                record.id: (record, vector, norm, fingerprint)
+                for record, vector, norm, fingerprint in candidates
+            }
+            auto_edges: list[Any] = []
+            touched_sources = [source_id for source_id in ids if source_id in by_id]
+            for source_id in touched_sources:
+                source_record, source_vector, source_norm, source_fp = by_id[source_id]
+                source_entities = memory_links.normalized_entities(source_record)
+                ranked: list[tuple[float, str]] = []
+                for target_id, (target_record, target_vector, target_norm, _target_fp) in (
+                    (tid, by_id[tid]) for tid in by_id if tid != source_id
+                ):
+                    if not (source_entities & memory_links.normalized_entities(target_record)):
+                        continue
+                    dot = sum(a * b for a, b in zip(source_vector, target_vector, strict=True))
+                    denom = source_norm * target_norm
+                    if denom <= 0:
+                        continue
+                    score = dot / denom
+                    if not math.isfinite(score) or score < memory_links.AUTOMATIC_THRESHOLD:
+                        continue
+                    ranked.append((score, target_id))
+                ranked.sort(key=lambda item: (-item[0], item[1]))
+                for score, target_id in ranked[: memory_links.AUTOMATIC_LIMIT]:
+                    target_record, _tvec, _tnorm, target_fp = by_id[target_id]
+                    auto_edges.append(
+                        memory_links.DerivedEdge(
+                            source_id=source_id,
+                            target_id=target_id,
+                            relation="similar",
+                            origin=memory_links.ORIGIN_AUTOMATIC,
+                            via=memory_links.VIA_EMBEDDING,
+                            score=score,
+                            backend=space.backend,
+                            model=space.model,
+                            dimensions=int(space.dimensions),
+                            algorithm=space.algorithm,
+                            space_key=space.key,
+                            source_fingerprint=source_fp,
+                            target_fingerprint=target_fp,
+                        )
+                    )
+            memory_links._insert_edges(self, auto_edges)
+
+        memory_links._mark_links_current(self)
 
     # --------------------------------------------------------------- search
 
@@ -1497,7 +1649,7 @@ class ScopeStore:
                 """
                 INSERT INTO memories(
                     id, type, level, status, scope, summary, body,
-                    entities, source, rel_path, created_at, last_recalled_at,
+                    entities, categories, metadata, expires_at, source, rel_path, created_at, last_recalled_at,
                     recall_count, ignored_count, supersedes, superseded_by,
                     ttl_policy, trigger_json, success_rate, extra_provenance,
                     version, security_findings, security_scan, effective_from,
@@ -1505,7 +1657,7 @@ class ScopeStore:
                     links, evolution, updated_at
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                    ?, ?, ?, ?, ?, ?, ?, ?
+                    ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                 )
                 ON CONFLICT(id) DO UPDATE SET
                     type = excluded.type,
@@ -1515,6 +1667,9 @@ class ScopeStore:
                     summary = excluded.summary,
                     body = excluded.body,
                     entities = excluded.entities,
+                    categories = excluded.categories,
+                    metadata = excluded.metadata,
+                    expires_at = excluded.expires_at,
                     source = excluded.source,
                     rel_path = excluded.rel_path,
                     created_at = excluded.created_at,
@@ -1548,6 +1703,9 @@ class ScopeStore:
                     record.summary,
                     record.body,
                     json.dumps(list(dict.fromkeys(record.entities))),
+                    json.dumps(list(dict.fromkeys(record.categories))),
+                    json.dumps(record.metadata) if record.metadata else None,
+                    record.expires_at,
                     json.dumps(record.source.to_dict()),
                     record.rel_path or self.target_rel_path(record),
                     record.created_at,
@@ -1746,6 +1904,11 @@ class ScopeStore:
             redact_secrets(str(entity)) if isinstance(entity, str) else entity
             for entity in (record.entities or [])
         ]
+        record.categories = [
+            redact_secrets(str(c)) if isinstance(c, str) else c for c in (record.categories or [])
+        ]
+        if isinstance(record.metadata, dict):
+            record.metadata = redact_structure(record.metadata)  # type: ignore[assignment]
         if record.trigger is not None:
             record.trigger = redact_structure(record.trigger)  # type: ignore[assignment]
         record.extra_provenance = redact_structure(list(record.extra_provenance or []))  # type: ignore[assignment]
@@ -1882,6 +2045,23 @@ class ScopeStore:
         source = MemorySource.from_dict(json.loads(data.get("source") or "{}"))
         entities = json.loads(data.get("entities") or "[]")
         try:
+            categories = json.loads(data.get("categories") or "[]")
+        except (TypeError, json.JSONDecodeError):
+            categories = []
+        if not isinstance(categories, list):
+            categories = []
+        metadata_raw = data.get("metadata")
+        metadata: dict[str, Any] = {}
+        if isinstance(metadata_raw, str) and metadata_raw:
+            try:
+                parsed_metadata = json.loads(metadata_raw)
+            except (TypeError, json.JSONDecodeError):
+                parsed_metadata = {}
+            if isinstance(parsed_metadata, dict):
+                metadata = dict(parsed_metadata)
+        elif isinstance(metadata_raw, dict):
+            metadata = dict(metadata_raw)
+        try:
             extra_provenance = json.loads(data.get("extra_provenance") or "[]")
         except json.JSONDecodeError:
             extra_provenance = []
@@ -1953,6 +2133,9 @@ class ScopeStore:
             status=data.get("status", "provisional"),
             scope=data.get("scope", "project"),
             entities=[str(e) for e in entities],
+            categories=[str(c) for c in categories],
+            metadata=metadata,
+            expires_at=data.get("expires_at"),
             source=source,
             created_at=data.get("created_at") or utc_now_iso(),
             last_recalled_at=data.get("last_recalled_at"),

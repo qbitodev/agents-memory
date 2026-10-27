@@ -184,22 +184,22 @@ def resolve_correction_target(
 def _content_payload(
     *,
     summary: str | None,
-    body: str,
+    body: str | None,
     content: str | None,
-) -> tuple[str, str, dict[str, Any] | None]:
+) -> tuple[str | None, str | None, dict[str, Any] | None]:
     if content is not None and summary is not None:
         return (
-            "",
-            "",
+            None,
+            None,
             _failure(
                 "conflicting_content",
                 detail="pass either positional content or --summary/--body, not both",
             ),
         )
-    if content is not None and str(body or "").strip():
+    if content is not None and body is not None and str(body).strip():
         return (
-            "",
-            "",
+            None,
+            None,
             _failure(
                 "conflicting_content",
                 detail="pass either positional content or --body, not both",
@@ -208,17 +208,23 @@ def _content_payload(
     if summary is not None:
         summary_line = str(summary).strip().lstrip("#").strip()
         if not summary_line:
-            return "", "", _failure("missing_content")
-        return summary_line, str(body or ""), None
-    if content is None:
-        return "", "", _failure("missing_content")
-    lines = [line for line in str(content).strip().splitlines() if line.strip()]
-    if not lines:
-        return "", "", _failure("missing_content")
-    summary_line = lines[0].lstrip("#").strip()
-    if not summary_line:
-        return "", "", _failure("missing_content")
-    return summary_line, "\n".join(lines[1:]).strip(), None
+            return None, None, _failure("missing_content")
+        return summary_line, body, None
+    if content is None and body is None and summary is None:
+        # Partial patch: no content change; caller resolves existing values.
+        return None, None, None
+    if content is not None:
+        lines = [line for line in str(content).strip().splitlines() if line.strip()]
+        if not lines:
+            return None, None, _failure("missing_content")
+        summary_line = lines[0].lstrip("#").strip()
+        if not summary_line:
+            return None, None, _failure("missing_content")
+        return summary_line, "\n".join(lines[1:]).strip(), None
+    # body-only patch
+    if body is not None:
+        return None, body, None
+    return None, None, _failure("missing_content")
 
 
 def _preserved_trust(predecessor: TrustLevel, requested: TrustLevel) -> TrustLevel:
@@ -239,8 +245,10 @@ def correct_memory(
     scope: MemoryScope | None = None,
     content: str | None = None,
     summary: str | None = None,
-    body: str = "",
+    body: str | None = None,
     entities: list[str] | None = None,
+    categories: list[str] | None = None,
+    metadata: dict[str, Any] | None = None,
     reason: str = "",
     actor: str = "user",
     session_id: str = "manual",
@@ -251,19 +259,27 @@ def correct_memory(
     if mode not in ("amend", "supersede"):
         return _failure("invalid_mode", mode=str(mode))
 
+    store, record, resolution_error = resolve_correction_target(engine, target, scope)
+    if resolution_error is not None or store is None or record is None:
+        return resolution_error or _failure("target_not_found")
+
     summary_text, body_text, content_error = _content_payload(
         summary=summary, body=body, content=content
     )
     if content_error is not None:
         return content_error
-
-    store, record, resolution_error = resolve_correction_target(engine, target, scope)
-    if resolution_error is not None or store is None or record is None:
-        return resolution_error or _failure("target_not_found")
+    if summary_text is None:
+        summary_text = record.summary
+    if body_text is None:
+        body_text = record.body
 
     effective_entities = (
         list(dict.fromkeys(entities)) if entities is not None else list(record.entities)
     )
+    effective_categories = (
+        list(dict.fromkeys(categories)) if categories is not None else list(record.categories)
+    )
+    effective_metadata = metadata if metadata is not None else dict(record.metadata)
     base = {
         "mode": mode,
         "scope": store.scope,
@@ -278,6 +294,8 @@ def correct_memory(
             summary=summary_text,
             body=body_text,
             entities=effective_entities,
+            categories=effective_categories,
+            metadata=effective_metadata,
             reason=reason,
             actor=actor,
             session_id=session_id,
@@ -290,6 +308,8 @@ def correct_memory(
         summary=summary_text,
         body=body_text,
         entities=effective_entities,
+        categories=effective_categories,
+        metadata=effective_metadata,
         reason=reason,
         actor=actor,
         session_id=session_id,

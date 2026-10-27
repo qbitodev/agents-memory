@@ -661,7 +661,7 @@ def test_engine_correct_validates_payload_scope_and_mode(tmp_path: Path) -> None
 
     assert engine.correct("", "content")["error"] == "missing_target"
     assert engine.correct(record.id, mode="replace")["error"] == "invalid_mode"  # type: ignore[arg-type]
-    assert engine.correct(record.id)["error"] == "missing_content"
+    assert engine.correct(record.id)["error"] == "no_change"
     assert engine.correct(record.id, summary="New", content="Other")["error"] == (
         "conflicting_content"
     )

@@ -64,6 +64,9 @@ def _edge_projection(row: dict[str, Any], memory_id: str) -> dict[str, Any]:
         "dimensions": row["dimensions"],
         "algorithm": row["algorithm"],
         "dangling": bool(row["dangling"]),
+        "valid_from": row.get("valid_from"),
+        "valid_to": row.get("valid_to"),
+        "invalidated_reason": row.get("invalidated_reason"),
     }
 
 
@@ -120,6 +123,8 @@ def _inspect_node(
         "scope": store.scope,
         "type": record.type,
         "status": record.status,
+        "valid_from": record.valid_from,
+        "valid_to": record.valid_to,
         "level": record.level,
         "summary": _summary_projection(record),
         "pending": record.pending_amendment is not None,

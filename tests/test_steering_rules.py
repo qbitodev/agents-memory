@@ -81,6 +81,9 @@ def _cli_env(tmp_path: Path, home: Path) -> dict[str, str]:
     (project / ".agent-memory").mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
     env["HOME"] = str(home)
+    env["USERPROFILE"] = str(home)
+    env["HOMEDRIVE"] = home.drive or "C:"
+    env["HOMEPATH"] = str(home.relative_to(home.anchor)) if home.anchor else str(home)
     env["AGENT_MEMORY_PROJECT_DIR"] = str(project / ".agent-memory")
     env["AGENT_MEMORY_GLOBAL_DIR"] = str(tmp_path / "global")
     return env

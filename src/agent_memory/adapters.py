@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -134,8 +136,17 @@ def handle_hook_event(
     payload: dict[str, Any],
     project_store: ScopeStore | None,
     global_store: ScopeStore | None,
+    *,
+    async_consolidation: bool = False,
 ) -> dict[str, Any]:
-    """Unified hook entrypoint used by the CLI and the agent adapters."""
+    """Unified hook entrypoint used by the CLI and the agent adapters.
+
+    ``async_consolidation`` only affects the ``stop`` event: instead of
+    returning the plain ``pending_consolidation`` marker, the session is
+    written to the durable consolidation queue and a detached worker is
+    spawned, so the hook returns ``queued`` immediately. The queue file is the
+    durable record; the subprocess is only the fast path that drains it.
+    """
     if event not in ("session-start", "pre-prompt", "post-response", "stop"):
         raise ValueError(f"unsupported hook event: {event!r}")
     payload = dict(payload or {})
@@ -185,6 +196,19 @@ def handle_hook_event(
         }
     if event == "post-response":
         return {"ok": True, "event": event, "session_id": session_id, **security_payload}
+    if async_consolidation:
+        queued = _queue_stop_consolidation(session_id, payload, project_store, global_store)
+        return {
+            "ok": True,
+            "event": event,
+            "session_id": session_id,
+            "consolidation": {
+                "session_id": session_id,
+                "status": "queued",
+                **queued,
+            },
+            **security_payload,
+        }
     return {
         "ok": True,
         "event": event,
@@ -192,6 +216,97 @@ def handle_hook_event(
         "consolidation": {"session_id": session_id, "status": "pending_consolidation"},
         **security_payload,
     }
+
+
+def _queue_stop_consolidation(
+    session_id: str,
+    payload: dict[str, Any],
+    project_store: ScopeStore | None,
+    global_store: ScopeStore | None,
+) -> dict[str, Any]:
+    """Queue the session for consolidation and spawn the detached worker.
+
+    The durable queue entry is written first, so the request survives even if
+    the worker cannot be spawned (the next session drains the queue). The
+    worker is a detached subprocess, never a thread: the hook process exits
+    immediately and the worker owns its own interpreter.
+    """
+    store = project_store or global_store
+    if store is None:
+        return {"status": "pending_consolidation", "worker": "not_spawned", "reason": "no_scope"}
+    scope = "global" if store.scope == "global" else "project"
+    try:
+        from .consolidate import enqueue_consolidation
+    except Exception:
+        return {"status": "pending_consolidation", "worker": "not_spawned", "reason": "unavailable"}
+
+    job: dict[str, Any]
+    try:
+        job = enqueue_consolidation(
+            store.scope_dir,
+            session_id,
+            agent=str(payload.get("agent") or "hook"),
+            scope=scope,
+            cwd=payload.get("cwd"),
+        )
+    except Exception:
+        return {
+            "status": "pending_consolidation",
+            "worker": "not_spawned",
+            "reason": "queue_failed",
+        }
+
+    spawned = _spawn_consolidation_worker(store.scope_dir, session_id, scope)
+    return {
+        "status": "queued",
+        "queued_at": job.get("queued_at"),
+        "job_path": job.get("job_path"),
+        "worker": "spawned" if spawned else "not_spawned",
+    }
+
+
+def _spawn_consolidation_worker(scope_dir: Path, session_id: str, scope: str) -> bool:
+    """Spawn the detached consolidation worker for one queued session.
+
+    Returns True when the process was started. The worker writes its own
+    report; failures are swallowed because the durable queue entry remains
+    the source of truth.
+    """
+    try:
+        creationflags = 0
+        if os.name == "nt":
+            creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(
+                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
+            )
+        env = dict(os.environ)
+        # The worker runs as ``python -m agent_memory.consolidate``; make the
+        # package importable even when it is only on the source tree path
+        # (a source checkout without an editable install).
+        package_root = str(Path(__file__).resolve().parent.parent)
+        existing = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = f"{package_root}{os.pathsep}{existing}" if existing else package_root
+        subprocess.Popen(  # noqa: S603
+            [
+                sys.executable,
+                "-m",
+                "agent_memory.consolidate",
+                "--scope-dir",
+                str(scope_dir),
+                "--session-id",
+                str(session_id),
+                "--scope",
+                str(scope),
+            ],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+            start_new_session=(os.name != "nt"),
+            creationflags=creationflags,
+        )
+        return True
+    except Exception:
+        return False
 
 
 _WORKING_STRING_KEYS = ("plan", "todos", "open_files", "recent_decisions", "open_loops")

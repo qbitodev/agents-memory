@@ -556,6 +556,7 @@ def hybrid_search(
     limit: int = 10,
     as_of: str | None = None,
     include_archived: bool = False,
+    filters: Any = None,
 ) -> list[SearchResult]:
     """Run hybrid search across stores and return ranked ``SearchResult``s.
 
@@ -590,11 +591,20 @@ def hybrid_search(
     rrf_scores: dict[str, float] = defaultdict(float)
     records: dict[str, MemoryRecord] = {}
     channels: dict[str, set[str]] = defaultdict(set)
+    invalidated_ids: set[str] = set()
 
     for store in stores or []:
         if store is None:
             continue
         _safe_call(store.sync, default={"added": 0, "updated": 0, "removed": 0})
+        try:
+            for row in store.conn.execute(
+                "SELECT target_id FROM memory_links WHERE relation='invalidates' "
+                "AND (via IS NULL OR via <> 'evolution')"
+            ).fetchall():
+                invalidated_ids.add(str(row["target_id"]) if hasattr(row, "keys") else str(row[0]))
+        except Exception:
+            pass
 
         boost = 1.0
         scope = getattr(store, "scope", None)
@@ -685,10 +695,13 @@ def hybrid_search(
                 store.list_records,
                 type=type_filter,
                 include_archived=True,
+                filters=filters,
                 default=None,
             )
             if all_records is None:
-                all_records = _safe_call(store.list_records, include_archived=True, default=None)
+                all_records = _safe_call(
+                    store.list_records, include_archived=True, filters=filters, default=None
+                )
             if all_records is None:
                 all_records = _safe_call(store.list_records, default=[])
             hist_matches: list[tuple[float, float, MemoryRecord, set[str]]] = []
@@ -781,6 +794,13 @@ def hybrid_search(
 
     if not include_archived:
         results = _dedupe_results(results)
+
+    if invalidated_ids:
+        results = [r for r in results if r.record.id not in invalidated_ids]
+    if filters is not None:
+        from .filters import matches as _filter_matches
+
+        results = [r for r in results if _filter_matches(r.record, filters)]
 
     def _ts(iso_val: str) -> float:
         parsed = _parse_iso(iso_val)

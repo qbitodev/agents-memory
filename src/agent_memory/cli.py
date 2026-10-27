@@ -66,6 +66,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Bi-temporal point-in-time ISO date/timestamp",
     )
     p_search.add_argument(
+        "--filter",
+        action="append",
+        default=None,
+        help="Composable filter (JSON or key=value); repeat for AND",
+    )
+    p_search.add_argument(
         "--include-archived",
         action="store_true",
         help="Include superseded and archived records",
@@ -116,6 +122,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_add.add_argument("--entity", action="append", dest="entities", default=None)
+    p_add.add_argument("--category", action="append", dest="categories", default=None)
+    p_add.add_argument("--metadata", type=str, default=None, help="JSON object of metadata")
+    p_add.add_argument("--expires-at", type=str, default=None, help="ISO expiry timestamp")
+    p_add.add_argument(
+        "--ttl", type=str, default=None, help="TTL policy (e.g. 30d, 90d, session, permanent or Nd)"
+    )
     p_add.add_argument(
         "--agent", type=str, default="cli", help="Agent identifier recorded in provenance"
     )
@@ -158,10 +170,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Corrected summary (alternative to positional content)",
     )
-    p_correct.add_argument("--body", type=str, default="", help="Corrected body with --summary")
+    p_correct.add_argument("--body", type=str, default=None, help="Corrected body with --summary")
     p_correct.add_argument(
         "--entity", action="append", dest="entities", default=None, help="Replacement entity"
     )
+    p_correct.add_argument(
+        "--category", action="append", dest="categories", default=None, help="Replacement category"
+    )
+    p_correct.add_argument("--metadata", type=str, default=None, help="Replacement metadata JSON")
     p_correct.add_argument("--reason", type=str, default="", help="Reason recorded in history")
     p_correct.add_argument(
         "--actor", type=str, default="user", help="Actor recorded in correction history"
@@ -615,6 +631,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print the session-start bundle as plain text for context injection",
     )
+    p_hook.add_argument(
+        "--async-consolidation",
+        action="store_true",
+        help=(
+            "On the stop event: queue the session for consolidation and return "
+            "immediately instead of waiting for the extraction"
+        ),
+    )
 
     # watch
     p_watch = sub.add_parser(
@@ -685,6 +709,13 @@ def main(argv: list[str] | None = None) -> int:
         except Exception:
             pass
         return 0
+    except Exception as exc:
+        try:
+            from agent_memory.logging import capture_exception
+            capture_exception(exc, operation="cli.main")
+        except Exception:
+            pass
+        raise
 
 
 def _run_snapshot(args: argparse.Namespace) -> int:
@@ -744,6 +775,12 @@ def _main_impl(argv: list[str] | None = None) -> int:
     eng = MemoryEngine(cwd=args.cwd)
 
     if args.command == "search":
+        from agent_memory.filters import parse_filter
+
+        filters = None
+        if args.filter:
+            parsed = [parse_filter(x) for x in args.filter]
+            filters = parsed if len(parsed) > 1 else parsed[0]
         try:
             results = eng.search(
                 query=args.query,
@@ -752,6 +789,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 limit=args.limit,
                 as_of=args.as_of,
                 include_archived=args.include_archived,
+                filters=filters,
             )
         except ValueError as exc:
             print(json.dumps({"error": str(exc)}, indent=2), file=sys.stderr)
@@ -784,6 +822,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     as_of=args.as_of,
                     include_archived=args.include_archived,
                     tier=tier,
+                    filters=filters,
                 )
             )
         return 0
@@ -821,6 +860,10 @@ def _main_impl(argv: list[str] | None = None) -> int:
             scope=args.scope,
             confidence=args.confidence,
             entities=args.entities,
+            categories=args.categories,
+            metadata=(json.loads(args.metadata) if args.metadata else None),
+            expires_at=args.expires_at,
+            ttl_policy=args.ttl,
             agent=args.agent,
             session_id=args.session_id,
             trust=args.trust,
@@ -850,6 +893,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
             summary=args.summary,
             body=args.body,
             entities=args.entities,
+            categories=args.categories,
+            metadata=(json.loads(args.metadata) if args.metadata else None),
             reason=args.reason,
             actor=args.actor,
             session_id=args.session_id,
@@ -1188,6 +1233,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             payload=payload,
             project_store=eng.project_store,
             global_store=eng.global_store,
+            async_consolidation=bool(getattr(args, "async_consolidation", False)),
         )
         if args.text and args.event == "session-start":
             bundle = res.get("bundle") or {}

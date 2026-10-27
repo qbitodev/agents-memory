@@ -8,6 +8,9 @@ rules on top of this baseline.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
+from agent_memory.history import parse_timestamp
 from agent_memory.models import MemoryRecord
 
 __all__ = ["is_eligible"]
@@ -18,5 +21,8 @@ def is_eligible(record: MemoryRecord) -> bool:
     if record.status in ("archived", "staged"):
         return False
     if record.superseded_by:
+        return False
+    expires = parse_timestamp(getattr(record, "expires_at", None))
+    if expires is not None and expires <= datetime.now(UTC):
         return False
     return True

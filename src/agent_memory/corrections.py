@@ -50,6 +50,15 @@ from agent_memory.security import (
     scan_record,
 )
 
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
+
+
+def _canonical_json(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
 try:  # pragma: no cover - platform dependent
     import fcntl as _fcntl
 except ImportError:  # pragma: no cover - Windows
@@ -100,7 +109,13 @@ def _normalized_entities(entities: Any) -> list[str]:
     return sorted(values)
 
 
-def content_fingerprint(summary: str, body: str, entities: Any = None) -> str:
+def content_fingerprint(
+    summary: str,
+    body: str,
+    entities: Any = None,
+    categories: Any = None,
+    metadata: Any = None,
+) -> str:
     """Stable fingerprint of the reviewed content fields only.
 
     Telemetry, provenance, timestamps and filesystem location are excluded, so
@@ -111,21 +126,43 @@ def content_fingerprint(summary: str, body: str, entities: Any = None) -> str:
         "summary": (summary or "").strip(),
         "body": (body or "").strip(),
         "entities": _normalized_entities(entities),
+        "categories": sorted({str(c) for c in (categories or [])}),
+        "metadata": metadata or {},
     }
-    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
-    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    return _sha256_text(_canonical_json(payload))
 
 
 def record_content_fingerprint(record: MemoryRecord) -> str:
     """Fingerprint of a record's currently approved/proposed content fields."""
-    return content_fingerprint(record.summary, record.body, record.entities)
+    return content_fingerprint(
+        record.summary, record.body, record.entities, record.categories, record.metadata
+    )
 
 
-def _redacted_payload(summary: str, body: str, entities: Any) -> tuple[str, str, list[str]]:
+def _redacted_payload(
+    summary: str | None,
+    body: str | None,
+    entities: Any,
+    categories: Any = None,
+    metadata: Any = None,
+) -> tuple[str, str, list[str], list[str], dict[str, Any]]:
     redacted_summary = redact_secrets(summary or "")
     redacted_body = redact_secrets(body or "")
     redacted_entities = [redact_secrets(str(entity)) for entity in (entities or [])]
-    return redacted_summary, redacted_body, list(dict.fromkeys(redacted_entities))
+    redacted_categories = [redact_secrets(str(c)) for c in (categories or [])]
+    redacted_metadata = {}
+    if isinstance(metadata, dict):
+        for k, v in metadata.items():
+            redacted_metadata[redact_secrets(str(k))] = (
+                redact_secrets(v) if isinstance(v, str) else v
+            )
+    return (
+        redacted_summary,
+        redacted_body,
+        list(dict.fromkeys(redacted_entities)),
+        list(dict.fromkeys(redacted_categories)),
+        redacted_metadata,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -154,7 +191,7 @@ def _fallback_guard(key: str) -> threading.Lock:
 def _try_lock(handle: Any, key: str) -> bool:
     if _fcntl is not None:
         try:
-            _fcntl.flock(handle.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+            _fcntl.flock(handle.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)  # type: ignore[attr-defined]
         except OSError:
             return False
         return True
@@ -166,7 +203,7 @@ def _try_lock(handle: Any, key: str) -> bool:
 def _release_lock(handle: Any, key: str) -> None:
     if _fcntl is not None:
         with suppress(OSError):
-            _fcntl.flock(handle.fileno(), _fcntl.LOCK_UN)
+            _fcntl.flock(handle.fileno(), _fcntl.LOCK_UN)  # type: ignore[attr-defined]
         return
     lock = _fallback_lock(key)
     if lock.locked():
@@ -347,6 +384,8 @@ def _apply_content(
     summary: str,
     body: str,
     entities: list[str],
+    categories: list[str] | None = None,
+    metadata: dict[str, Any] | None = None,
     reason: str,
     actor: str,
     now: str,
@@ -364,6 +403,10 @@ def _apply_content(
     record.summary = summary
     record.body = body
     record.entities = list(dict.fromkeys(entities))
+    if categories is not None:
+        record.categories = list(dict.fromkeys(categories))
+    if metadata is not None:
+        record.metadata = dict(metadata)
     record.version = int(record.version) + 1
     record.effective_from = now
     record.effective_to = None
@@ -388,8 +431,10 @@ def amend_record(
     target: MemoryRecord | str,
     *,
     summary: str,
-    body: str = "",
+    body: str | None = None,
     entities: Any = None,
+    categories: Any = None,
+    metadata: Any = None,
     reason: str = "",
     actor: str = "user",
     session_id: str = "manual",
@@ -401,7 +446,9 @@ def amend_record(
     is actually persisted.
     """
     timestamp = now or precise_now_iso()
-    redacted_summary, redacted_body, entity_list = _redacted_payload(summary, body, entities)
+    redacted_summary, redacted_body, entity_list, category_list, metadata_dict = _redacted_payload(
+        summary, body, entities, categories, metadata
+    )
     with scope_mutation(store):
         record = _resolve_record(store, target)
         if record is None:
@@ -410,7 +457,9 @@ def amend_record(
         if blocked is not None:
             return blocked
 
-        proposed_fingerprint = content_fingerprint(redacted_summary, redacted_body, entity_list)
+        proposed_fingerprint = content_fingerprint(
+            redacted_summary, redacted_body, entity_list, category_list, metadata_dict
+        )
         if proposed_fingerprint == record_content_fingerprint(record):
             return _failure("no_change", memory_id=record.id, pending=False)
 
@@ -445,6 +494,8 @@ def amend_record(
                 summary=redacted_summary,
                 body=redacted_body,
                 entities=entity_list,
+                categories=category_list,
+                metadata=metadata_dict,
                 reason=reason,
                 actor=actor,
                 session_id=session_id,
@@ -458,6 +509,8 @@ def amend_record(
             summary=redacted_summary,
             body=redacted_body,
             entities=entity_list,
+            categories=category_list,
+            metadata=metadata_dict,
             reason=reason,
             actor=actor,
             now=timestamp,
@@ -502,6 +555,8 @@ def _propose_amendment(
     summary: str,
     body: str,
     entities: list[str],
+    categories: list[str] | None = None,
+    metadata: dict[str, Any] | None = None,
     reason: str,
     actor: str,
     session_id: str,
@@ -513,10 +568,14 @@ def _propose_amendment(
         "kind": "amend",
         "base_version": int(record.version),
         "base_fingerprint": record_content_fingerprint(record),
-        "proposed_fingerprint": content_fingerprint(summary, body, entities),
+        "proposed_fingerprint": content_fingerprint(
+            summary, body, entities, categories or [], metadata or {}
+        ),
         "summary": summary,
         "body": body,
         "entities": list(dict.fromkeys(entities)),
+        "categories": list(dict.fromkeys(categories or [])),
+        "metadata": dict(metadata or {}),
         "reason": redact_secrets(reason or ""),
         "actor": redact_secrets(actor or ""),
         "session_id": redact_secrets(session_id or ""),
@@ -577,18 +636,24 @@ def approve_pending_amendment(
             # Keep the proposal inspectable; never overwrite the newer content.
             return _failure("stale_base_version", memory_id=record.id, pending=True)
 
-        summary, body, entities = _redacted_payload(
-            str(proposal.get("summary") or ""),
-            str(proposal.get("body") or ""),
-            proposal.get("entities") or [],
+        redacted_summary, redacted_body, entity_list, category_list, metadata_dict = (
+            _redacted_payload(
+                str(proposal.get("summary") or ""),
+                str(proposal.get("body") or ""),
+                proposal.get("entities") or [],
+                proposal.get("categories") or record.categories,
+                proposal.get("metadata") or record.metadata,
+            )
         )
         candidate = copy.deepcopy(record)
         previous_version = int(candidate.version)
         _apply_content(
             candidate,
-            summary=summary,
-            body=body,
-            entities=entities,
+            summary=redacted_summary,
+            body=redacted_body,
+            entities=entity_list,
+            categories=category_list,
+            metadata=metadata_dict,
             reason=str(proposal.get("reason") or ""),
             actor=str(proposal.get("actor") or actor),
             now=timestamp,
@@ -611,7 +676,8 @@ def approve_pending_amendment(
         # by the generic enforcement pass.
         existing_scripts = (candidate.security_scan or {}).get("scripts")
         candidate.security_findings = [
-            finding.to_dict() for finding in _scan_payload(candidate, summary, body, entities)
+            finding.to_dict()
+            for finding in _scan_payload(candidate, redacted_summary, redacted_body, entity_list)
         ]
         candidate.security_scan = {
             **dict(candidate.security_scan or {}),
@@ -739,16 +805,18 @@ def apply_managed_content_change(
     canonical history so as-of reads can select the earlier revision.
     """
     timestamp = now or precise_now_iso()
-    redacted_summary, redacted_body, entity_list = _redacted_payload(summary, body, entities)
+    redacted_summary, redacted_body, entity_list, category_list, metadata_dict = _redacted_payload(
+        summary, body, entities
+    )
     with scope_mutation(store):
         record = _resolve_record(store, target)
         if record is None:
             return _failure("not_found")
         if record.superseded_by or record.status == "archived":
             return _failure("target_archived", memory_id=record.id)
-        if content_fingerprint(redacted_summary, redacted_body, entity_list) == (
-            record_content_fingerprint(record)
-        ):
+        if content_fingerprint(
+            redacted_summary, redacted_body, entity_list, record.categories, record.metadata
+        ) == (record_content_fingerprint(record)):
             return {
                 "ok": True,
                 "changed": False,
@@ -763,6 +831,8 @@ def apply_managed_content_change(
             summary=redacted_summary,
             body=redacted_body,
             entities=entity_list,
+            categories=None,
+            metadata=None,
             reason=reason,
             actor=actor,
             now=timestamp,
@@ -842,8 +912,10 @@ def supersede_record(
     target: MemoryRecord | str,
     *,
     summary: str,
-    body: str = "",
+    body: str | None = None,
     entities: Any = None,
+    categories: Any = None,
+    metadata: Any = None,
     reason: str = "",
     actor: str = "user",
     session_id: str = "manual",
@@ -859,7 +931,9 @@ def supersede_record(
     A gated replacement never retires its predecessor before approval.
     """
     timestamp = now or precise_now_iso()
-    redacted_summary, redacted_body, entity_list = _redacted_payload(summary, body, entities)
+    redacted_summary, redacted_body, entity_list, category_list, metadata_dict = _redacted_payload(
+        summary, body, entities, categories, metadata
+    )
     with scope_mutation(store):
         predecessor = _resolve_record(store, target)
         if predecessor is None:
@@ -867,9 +941,9 @@ def supersede_record(
         blocked = _amendability_error(predecessor)
         if blocked is not None:
             return blocked
-        if content_fingerprint(redacted_summary, redacted_body, entity_list) == (
-            record_content_fingerprint(predecessor)
-        ):
+        if content_fingerprint(
+            redacted_summary, redacted_body, entity_list, category_list, metadata_dict
+        ) == (record_content_fingerprint(predecessor)):
             return _failure("no_change", memory_id=predecessor.id, pending=False)
 
         gated = (
@@ -892,6 +966,8 @@ def supersede_record(
             status="staged" if gated else "provisional",
             scope=predecessor.scope,
             entities=list(dict.fromkeys(entity_list)),
+            categories=list(dict.fromkeys(category_list)),
+            metadata=dict(metadata_dict),
             source=MemorySource(
                 agent=agent, session_id=session_id, confidence="user-stated", trust=trust
             ),

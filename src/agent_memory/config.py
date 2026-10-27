@@ -16,6 +16,7 @@ memory.db-shm
 memory.db-wal
 working/
 transcripts/
+queue/
 """
 
 
@@ -138,6 +139,7 @@ def ensure_scope_layout(scope_dir: Path, is_project: bool = False) -> Path:
         (memories / sub).mkdir(parents=True, exist_ok=True)
     (scope_dir / "working").mkdir(parents=True, exist_ok=True)
     (scope_dir / "transcripts").mkdir(parents=True, exist_ok=True)
+    (scope_dir / "queue").mkdir(parents=True, exist_ok=True)
 
     core_md = memories / "core.md"
     if not core_md.exists():

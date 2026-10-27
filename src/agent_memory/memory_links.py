@@ -67,8 +67,12 @@ _INSERT_COLUMNS = (
     "source_fingerprint",
     "target_fingerprint",
     "dangling",
+    "valid_from",
+    "valid_to",
+    "invalidated_reason",
     "updated_at",
 )
+
 _INSERT_CHUNK = 100
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:-]*$")
@@ -95,6 +99,9 @@ class DerivedEdge:
     source_fingerprint: str | None = None
     target_fingerprint: str | None = None
     dangling: int = 0
+    valid_from: str | None = None
+    valid_to: str | None = None
+    invalidated_reason: str | None = None
 
     def key(self) -> tuple[str, str, str, str]:
         return (self.source_id, self.target_id, self.relation, self.origin)
@@ -115,6 +122,9 @@ class DerivedEdge:
             self.source_fingerprint,
             self.target_fingerprint,
             self.dangling,
+            self.valid_from if self.valid_from is not None else updated_at,
+            self.valid_to,
+            self.invalidated_reason,
             updated_at,
         )
 
@@ -144,6 +154,9 @@ def ensure_memory_links_schema(conn: sqlite3.Connection) -> None:
                 source_fingerprint TEXT,
                 target_fingerprint TEXT,
                 dangling INTEGER NOT NULL DEFAULT 0,
+                valid_from TEXT,
+                valid_to TEXT,
+                invalidated_reason TEXT,
                 updated_at TEXT NOT NULL,
                 PRIMARY KEY (source_id, target_id, relation, origin)
             );
@@ -158,6 +171,18 @@ def ensure_memory_links_schema(conn: sqlite3.Connection) -> None:
             );
             """
         )
+    columns = {
+        str(row["name"]) for row in conn.execute("PRAGMA table_info(memory_links)").fetchall()
+    }
+    additions = {
+        "valid_from": "TEXT",
+        "valid_to": "TEXT",
+        "invalidated_reason": "TEXT",
+    }
+    with conn:
+        for name, kind in additions.items():
+            if name not in columns:
+                conn.execute(f"ALTER TABLE memory_links ADD COLUMN {name} {kind}")
 
 
 def links_pending(store: ScopeStore) -> bool:
@@ -290,7 +315,7 @@ def authored_edges(record: MemoryRecord, known_ids: set[str]) -> list[DerivedEdg
     edges: list[DerivedEdge] = []
     seen: set[tuple[str, str, str, str]] = set()
 
-    def add(target: str, relation: Any, via: str) -> None:
+    def add(target: str, relation: Any, via: str, invalidated_reason: str | None = None) -> None:
         if not target or target == record.id:
             return
         edge = DerivedEdge(
@@ -300,6 +325,7 @@ def authored_edges(record: MemoryRecord, known_ids: set[str]) -> list[DerivedEdg
             origin=ORIGIN_EXPLICIT,
             via=via,
             dangling=0 if target in known_ids else 1,
+            invalidated_reason=invalidated_reason,
         )
         if edge.key() in seen:
             return
@@ -322,6 +348,12 @@ def authored_edges(record: MemoryRecord, known_ids: set[str]) -> list[DerivedEdg
             "promotes" if record.level == "L3" and not record.correction_kind else "supersedes"
         )
         add(str(record.supersedes), relation, VIA_EVOLUTION)
+        add(
+            str(record.supersedes),
+            "invalidates",
+            VIA_EVOLUTION,
+            invalidated_reason=f"superseded by {record.id}",
+        )
     if record.superseded_by:
         add(str(record.superseded_by), "superseded_by", VIA_EVOLUTION)
 
@@ -566,6 +598,9 @@ def _row_to_link(row: sqlite3.Row) -> dict[str, Any]:
         "algorithm": row["algorithm"],
         "space_key": row["space_key"],
         "dangling": bool(row["dangling"]),
+        "valid_from": row["valid_from"],
+        "valid_to": row["valid_to"],
+        "invalidated_reason": row["invalidated_reason"],
     }
 
 

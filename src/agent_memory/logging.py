@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from agent_memory.redaction import redact_secrets
+from agent_memory.redaction import redact_secrets, redact_structure
 
 _TRACE_ID: ContextVar[str] = ContextVar("agent_memory_trace_id", default="")
 _SPAN_ID: ContextVar[str] = ContextVar("agent_memory_span_id", default="")
@@ -68,9 +68,7 @@ def add_breadcrumb(
 ) -> None:
     """Record a contextualized breadcrumb (scrubbed of secrets) for error diagnostics."""
     safe_msg = redact_secrets(str(message))
-    safe_data: dict[str, Any] = {}
-    for k, v in (data or {}).items():
-        safe_data[str(k)] = redact_secrets(str(v)) if isinstance(v, str) else v
+    safe_data = redact_structure(data or {})
     _BREADCRUMBS.append(
         {
             "timestamp": datetime.now(UTC).isoformat(),
@@ -112,6 +110,29 @@ def capture_exception(
         redact_secrets(f"{operation} failed: {exc}"),
         extra={"structured": report},
     )
+    # Persist the fully-redacted report to a local JSONL error log so
+    # reported issues can be triaged later without external network calls.
+    # Persistence is opt-in via AGENT_MEMORY_ERROR_LOG (path) to avoid
+    # polluting the user home during tests and unbounded growth.
+    try:
+        from pathlib import Path
+
+        log_path_raw = os.environ.get("AGENT_MEMORY_ERROR_LOG")
+        if log_path_raw:
+            log_path = Path(log_path_raw)
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            if log_path.exists() and (log_path.stat().st_size > 5 * 1024 * 1024):
+                try:
+                    lines = log_path.read_text(encoding="utf-8").splitlines()
+                    log_path.write_text("\n".join(lines[-500:]) + "\n", encoding="utf-8")
+                except Exception:
+                    pass
+            redacted_report = redact_structure(dict(report))
+            with log_path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(redacted_report, default=str) + "\n")
+    except Exception:
+        pass
+    report = redact_structure(report)  # type: ignore[assignment]
     return report
 
 

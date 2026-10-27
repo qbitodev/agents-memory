@@ -41,6 +41,8 @@ MCP_TOOLS = {
     "memory_dispute",
     "memory_promote",
     "memory_consolidate",
+    "memory_edit",
+    "memory_search_replace",
     "memory_review",
 }
 HOOK_EVENTS = {"session-start", "pre-prompt", "post-response", "stop"}

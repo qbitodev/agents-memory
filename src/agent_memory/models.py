@@ -125,6 +125,9 @@ class MemoryRecord:
     status: MemoryStatus = "provisional"
     scope: MemoryScope = "project"
     entities: list[str] = field(default_factory=list)
+    categories: list[str] = field(default_factory=list)
+    metadata: dict[str, Any] = field(default_factory=dict)
+    expires_at: str | None = None
     source: MemorySource = field(default_factory=MemorySource)
     created_at: str = field(default_factory=utc_now_iso)
     last_recalled_at: str | None = None
@@ -208,6 +211,12 @@ class MemoryRecord:
             meta["success_rate"] = self.success_rate
         if self.extra_provenance:
             meta["extra_provenance"] = self.extra_provenance
+        if self.categories:
+            meta["categories"] = list(dict.fromkeys(self.categories))
+        if self.metadata:
+            meta["metadata"] = dict(self.metadata)
+        if self.expires_at is not None:
+            meta["expires_at"] = self.expires_at
         if self.security_findings:
             meta["security_findings"] = [dict(item) for item in self.security_findings]
         if self.security_scan:
@@ -302,6 +311,12 @@ class MemoryRecord:
             status=meta.get("status", "provisional"),
             scope=meta.get("scope", "project"),
             entities=[str(e) for e in (meta.get("entities") or [])],
+            categories=(
+                [str(c) for c in (meta.get("categories") or [])] if isinstance(meta.get("categories"), list) else
+                ([str(meta.get("categories"))] if meta.get("categories") is not None else [])
+            ),
+            metadata=(dict(meta.get("metadata")) if isinstance(meta.get("metadata"), dict) else {}),  # type: ignore[arg-type]
+            expires_at=meta.get("expires_at"),
             source=MemorySource.from_dict(meta.get("source")),
             created_at=str(meta.get("created_at") or utc_now_iso()),
             last_recalled_at=meta.get("last_recalled_at"),

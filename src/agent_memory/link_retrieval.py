@@ -139,7 +139,9 @@ def select_link_expansion(
         "SELECT source_id, target_id, relation, origin, via, score, backend, model, "
         "dimensions, algorithm, dangling FROM memory_links "
         f"WHERE source_id IN ({placeholders}) AND dangling = 0 "
-        "AND origin IN ('explicit', 'automatic')",
+        "AND origin IN ('explicit', 'automatic') "
+        "AND (relation IS NULL OR relation <> 'invalidates') "
+        "AND (valid_to IS NULL)",
         tuple(seed_ids),
     ).fetchall()
     by_source: dict[str, list[dict[str, Any]]] = {seed_id: [] for seed_id in seed_ids}

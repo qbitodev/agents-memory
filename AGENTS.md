@@ -1,94 +1,99 @@
-# AGENTS.md — Autonomous Agent Instructions for `agents-memory`
+# Repository Guidelines
 
-## 1. Project Overview
-`agent-memory` is a local-first, human-inspectable, SQLite + Markdown memory system for coding agents (`Claude Code`, `OpenAI Codex`, `Factory Droid`, `Kimi CLI`, `Devin`, `OMP`, `MiniMax Code`, `OpenCode`, `Amp`).
-- **Source of Truth**: Plain Markdown files with YAML frontmatter under `.agent-memory/memories/` (`semantic/`, `episodic/`, `skills/`, `staging/`, `archive/`, and `core.md`).
-- **Derived Index**: Rebuildable SQLite WAL database (`.agent-memory/memory.db`) providing FTS5 BM25 lexical search, 384-dim cosine vector search, and a 1-hop entity co-occurrence graph fused via Reciprocal Rank Fusion (RRF).
+## Project Overview
 
-## 2. Environment & Setup Commands
-Use the repository's virtual environment (`.venv`) or `uv`:
+`agent-memory` is a local-first, human-inspectable memory system for coding agents (Claude Code, Codex, OMP, etc.). Markdown files are the canonical source of truth; a rebuildable SQLite (FTS5 + sqlite-vec + entity graph) index provides hybrid search. Cross-session recall, consolidation, correction, skill evolution, and multi-agent install/uninstall are exposed via CLI (`memory`) and MCP stdio server.
+
+## Architecture & Data Flow
+
+- **Source of truth**: Markdown with YAML frontmatter under `.agent-memory/memories/` (`semantic/`, `episodic/`, `skills/`, `staging/`, `archive/`, `core.md`).
+- **Derived index**: `.agent-memory/memory.db` (SQLite WAL) — `memories`, `memories_fts` (FTS5), `file_index`, `entity_graph`, `vector_embeddings`, `memory_links`, `recall_events`.
+- **Sync**: `ScopeStore.sync()` compares `(rel_path, mtime_ns, sha256)` against `file_index`, re-indexes changed/added, removes deleted, reconciles skill sidecars, retracts ineligible core bullets, rebuilds derived links.
+- **Embeddings**: `EmbeddingProvider` (fastembed if installed, else deterministic hash embedding, dim=384). Vectors persist with a frozen `EmbeddingSpace` identity; mismatched spaces are never compared.
+- **Retrieval**: `hybrid_search` runs FTS + entity recall + vector + one link-hop expansion, then RRF fusion with project-scope boost, then deterministic rerank. Filters archived/staged/superseded.
+- **Consolidation**: L0 transcript capture → L1 MCP extraction → L2/L3 ingestion gates; ingress scan quarantines suspicious atoms; lazy merge at cosine≥0.88 / jaccard≥0.75.
+- **Corrections**: same-ID amendments with pending proposals, supersession with predecessor closure, managed content changes, reentrant `scope_mutation` lock.
+- **Engine facade**: `MemoryEngine` (engine.py) coordinates global + optional project `ScopeStore` instances and the shared embedding provider.
+
+## Key Directories
+
+- `src/agent_memory/` — package source (Python 3.11+).
+- `tests/` — flat pytest functions + `invariants.py` oracle (7 laws).
+- `scripts/` — quality gate, docs gen, release, requirements sync, validation.
+- `docs/` — ARCHITECTURE.md, ROADMAP.md, ADAPTERS.md, CLI_AND_MCP_REFERENCE.md, RUNBOOKS.md.
+- `examples/` — demo workflow + hook scripts.
+- `benchmarks/` — eval harness + fixtures.
+- `.github/` — CODEOWNERS, PR/issue templates (no CI workflows; gate is local).
+
+## Development Commands
+
 ```bash
-# Install editable package + dev quality suite
+# Install editable + dev deps
 uv pip install -e ".[dev]"
 
-# Generate pinned lockfile
-uv lock
+# Quality gate (all)
+.venv/bin/python scripts/check_all.sh   # or .ps1 on Windows
 
-# Regenerate CLI & MCP reference documentation
-.venv/bin/python scripts/generate_docs.py
-
-# Regenerate requirements.txt from uv.lock (or --check in CI/local gate)
-.venv/bin/python scripts/sync_requirements.py
-
-# Validate AGENTS.md freshness, file sizes, TODO linkage, and DRY checks
-.venv/bin/python scripts/validate_docs.py
-```
-
-## 3. Quality, Linting, Type-Checking & Test Commands
-Run all checks before committing:
-```bash
-# 1. Lint & formatting check
+# Individual checks
 .venv/bin/ruff check src tests benchmarks examples scripts
 .venv/bin/ruff format --check src tests benchmarks examples scripts
-
-# 2. Strict static type checking
 .venv/bin/mypy --strict src/agent_memory
-
-# 3. Dead code & unused dependency detection
 .venv/bin/vulture src/agent_memory --min-confidence 80
 .venv/bin/deptry src
+.venv/bin/python scripts/validate_docs.py
+.venv/bin/python scripts/sync_requirements.py --check
+.venv/bin/python scripts/generate_docs.py --check
 
-# 4. Full test suite with coverage gate (>=65%) and invariant oracle
+# Tests
 .venv/bin/python -m pytest
+
+# Docs/regenerate
+.venv/bin/python scripts/generate_docs.py
+.venv/bin/python scripts/sync_requirements.py
 ```
 
-## 4. CLI (`memory`) & MCP Server (`agent-memory`) Surface
-- `memory add`, `memory correct`, `memory search`, `memory recall`, `memory forget`, `memory dispute`
-  - `search`/`recall` accept `--tier l0|l1|l2` (compact abstract, bounded overview, full
-    selected revision); omitting it preserves the legacy text and summary-only JSON.
-  - `correct` amends the same ID with canonical revisions or supersedes with a new ID;
-    verified/core/reviewed targets become pending amendments for `memory review`.
-  - `add --trust` records provenance (`user` or `verified_agent`), which is metadata, not
-    authentication. Scanner-positive writes are staged/quarantined for review.
-- `memory drill-down <id> --content --start/--end` slices canonical memory content (1-based
-  inclusive, redacted); the transcript-turn mode remains available.
-- `memory consolidate`, `memory telemetry`, `memory review`, `memory session-start`
-- `memory sync`, `memory explain`, `memory graph`, `memory drill-down`, `memory gc`, `memory import-docs`, `memory import-transcripts`, `memory eval`
-- `memory snapshot create|list|diff|restore` — immutable, scope-local snapshots of canonical
-  memories/skill assets/core plus `config.yaml` presence; excludes derived indexes, runtime
-  state, Git metadata and previous snapshots. Preview is read-only; restore validates paths
-  and hashes, publishes a mandatory pre-restore safety snapshot, replaces exactly the owned
-  canonical set (including deletions), reloads configuration and rebuilds the derived index.
-- `memory doctor [--fix]` — read-only six-category diagnosis (links, anchors, duplicates,
-  queue, core budget, index/vector/link drift) with stable codes and a documented 0-100
-  score; dispatched before engine construction and never initializing a missing vault.
-  `--fix` rebuilds only derived drift and reports remaining findings and errors.
-- `memory hook`, `memory adapter-config`, `memory evolve-skill`
-- `memory install` — wire the MCP server and the `SessionStart` / `Stop` hooks into every
-  coding agent found on the machine, using each agent's own config file and dialect
-  (idempotent, backs files up first; `--dry-run` previews, `--check` reports status).
-  `--rules` optionally adds one managed search/add/correct guidance block to each agent's
-  native global instruction file
-- `memory uninstall` — remove the MCP server and hooks from agent configs, preserving
-  everything else (`--agents`, `--no-hooks`, `--dry-run`, `--rules` for the owned
-  instruction block)
-- `memory promote <id>` — move a memory between project and global scopes (`--to`, `--copy`)
-- `memory remote-sync` — Git-backed multi-machine synchronization for canonical Markdown memories (`--scope`, `--remote`, `--branch`, `--remote-url`, `--init`, `--no-pull`, `--no-push`)
-- `memory watch <dir>` — poll agent `.jsonl` transcripts into memory; the universal fallback
-  for agents without hook/MCP support (`--once` for cron-style single passes)
-- MCP stdio server: `.venv/bin/agent-memory` (or `.venv/bin/agent-memory-mcp`)
-- Auto-generated reference: `docs/CLI_AND_MCP_REFERENCE.md`
-- Operational runbooks: `docs/RUNBOOKS.md`
-- Feature status & next steps: `docs/ROADMAP.md`
+## Code Conventions & Common Patterns
 
-## 5. Coding & Naming Conventions
-- **Python Version**: Python `>=3.11` with `from __future__ import annotations` in every module.
-- **Naming Conventions**:
-  - `snake_case` for functions, methods, variables, and module filenames (`src/agent_memory/*.py`).
-  - `PascalCase` for classes and dataclasses (`MemoryRecord`, `ScopeStore`, `MemoryEngine`, `FeatureFlags`).
-  - `UPPER_SNAKE_CASE` for module-level constants (`SCHEMA_SQL`, `DEFAULT_FIXTURES`).
-- **Test Suite Architecture**:
-  - Tests in `tests/test_*.py` must remain **flat** (`def test_*` functions only, zero `class Test*` wrappers) and verify state transitions through `tests/invariants.py` (`assert_memory_invariants`).
-  - Use `store.count_queries(max_queries=..., max_n_plus_one=...)` to guard against N+1 SQLite query regressions.
-- **Technical Debt Markers**: Any `TODO` or `FIXME` comment must link an issue identifier, e.g. `TODO(#12): description`.
-- **Dependency Policy**: New third-party releases must satisfy a minimum release age of **3 days** (`minimumReleaseAge: "3 days"` in `renovate.json`) before adoption.
+- Python ≥3.11; `from __future__ import annotations` in every module.
+- `snake_case` functions/vars/modules; `PascalCase` classes/dataclasses; `UPPER_SNAKE_CASE` constants.
+- Dataclasses for models (`MemoryRecord`, `SearchResult`, `SessionWorkingState`) with `from_markdown`/`to_markdown` round-trips; Literal type aliases for enums.
+- Markdown is source of truth, SQLite is derived; atomic writes via `tempfile` + `os.replace`.
+- Secret redaction (`redact_secrets`) before storage; ingress scanning quarantines suspicious atoms.
+- Scope mutation lock: reentrant cooperative lock at `<scope>/working/.mutation.lock`.
+- Dependency injection: shared embedding provider across stores; `active_stores()` / `target_store()` scope abstraction.
+- TYPE_CHECKING imports to avoid cycles; strict mypy on `src/agent_memory`.
+- Disclosure tiers (`l0`/`l1`/`l2`) are separate from distillation levels (`L0`–`L3`).
+- TODO/FIXME must link an issue id, e.g. `TODO(#12): ...`.
+
+## Important Files
+
+- `src/agent_memory/__init__.py` — version only (`__version__ = "0.3.0"`).
+- `src/agent_memory/engine.py` — `MemoryEngine` facade.
+- `src/agent_memory/store.py` — `ScopeStore` persistence/sync/search.
+- `src/agent_memory/models.py` — core dataclasses.
+- `src/agent_memory/config.py` — config resolution, scope layout.
+- `src/agent_memory/cli.py` — `memory` CLI (`main`).
+- `src/agent_memory/mcp_server.py` — MCP stdio server.
+- `src/agent_memory/retrieval.py`, `embedding_index.py`, `embeddings.py` — search.
+- `src/agent_memory/consolidate.py`, `corrections.py`, `correction_surface.py` — lifecycle.
+- `src/agent_memory/INTERFACES.md` — module interface contract.
+- `docs/ARCHITECTURE.md` — authoritative behavior spec.
+
+## Runtime/Tooling Preferences
+
+- Runtime: Python 3.11–3.13 (devcontainer uses 3.12).
+- Package manager: `uv` (lockfile `uv.lock`); requirements synced via `scripts/sync_requirements.py`.
+- Optional extras: `vectors` (sqlite-vec, fastembed); `dev` (pytest, ruff, mypy, vulture, deptry, pre-commit).
+- Entry points: `memory` → `agent_memory.cli:main`; `agent-memory` / `agent-memory-mcp` → `agent_memory.mcp_server:main`.
+- Env overrides: `AGENT_MEMORY_CWD`, `AGENT_MEMORY_PROJECT_DIR`, `AGENT_MEMORY_GLOBAL_DIR`, `AGENT_MEMORY_FLAGS`, `AGENT_MEMORY_LOG_LEVEL`.
+- No Git commands in snapshots/doctor paths.
+
+## Testing & QA
+
+- Framework: pytest ≥8, `pythonpath = ["src"]`, `testpaths = ["tests"]`.
+- Tests MUST be flat `def test_*` functions only — no `class Test*` wrappers.
+- Invariant oracle: `tests/invariants.py` (`assert_memory_invariants`, `collect_violations`) — 7 laws covering Markdown↔SQLite bijection, index parity, zero secret leakage, provenance/L3 uniqueness, retrieval/budget, nonrecursive revision history, derived-link integrity.
+- Coverage gate: `--cov=agent_memory --cov-fail-under=65` (branch=false).
+- Stateful property-style invariant checks across many modules; use `store.count_queries(max_queries=..., max_n_plus_one=...)` to guard N+1 regressions.
+- Benchmarks: `benchmarks/run_benchmark.py` runs eval harness vs Section 15 scorecard targets (recall@5, precision@5, p95 latency 75ms); requires FTS5.
+- Examples: `examples/demo_workflow.py` (`run_demo(tmp_root=...)`) exercises 6 staged operations in an isolated temp workspace with no network.

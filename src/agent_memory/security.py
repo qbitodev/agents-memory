@@ -262,6 +262,8 @@ def scan_record(
     _scan_value(record.summary, "summary", findings)
     _scan_value(record.body, "body", findings)
     _scan_value(list(record.entities or []), "entities", findings)
+    _scan_value(list(record.categories or []), "categories", findings)
+    _scan_value(record.metadata, "metadata", findings)
     _scan_value(list(record.extra_provenance or []), "extra_provenance", findings)
     if record.trigger is not None:
         _scan_value(json.dumps(record.trigger, default=str), "trigger", findings)
@@ -332,6 +334,8 @@ _APPROVAL_FIELDS: Final[tuple[str, ...]] = (
     "summary",
     "body",
     "entities",
+    "categories",
+    "metadata",
     "trigger",
     "findings",
     "scanner",
@@ -389,6 +393,10 @@ def _record_field_hashes(record: MemoryRecord) -> dict[str, str]:
         "entities": _sha256_text(
             _canonical_json(sorted({str(entity) for entity in (record.entities or [])}))
         ),
+        "categories": _sha256_text(
+            _canonical_json(sorted({str(c) for c in (record.categories or [])}))
+        ),
+        "metadata": _sha256_text(_canonical_json(record.metadata or {})),
         "trigger": _sha256_text(_canonical_json(record.trigger)),
         "findings": _sha256_text(_canonical_json(_finding_tuples(record.security_findings))),
         "scanner": _sha256_text(_canonical_json([SCANNER_NAME, SCANNER_VERSION])),

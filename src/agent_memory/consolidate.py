@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import math
@@ -9,6 +10,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import urllib.error
 import urllib.request
 from collections.abc import Sequence
@@ -18,7 +20,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
-from agent_memory.config import ExtractorConfig, RetrievalConfig
+from agent_memory.config import ExtractorConfig, RetrievalConfig, load_config
 from agent_memory.core_ownership import append_core_bullet, summary_in_core_md
 from agent_memory.corrections import (
     approve_pending_amendment,
@@ -1600,9 +1602,28 @@ def run_gc(store: Any, archive_days: int = 90) -> dict[str, int]:
         records = store.list_records()
     except Exception:
         records = []
-    cutoff = datetime.now(UTC) - timedelta(days=int(archive_days))
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(days=int(archive_days))
+    records_list = list(records or [])
+    # Archive explicitly expired records (expires_at or ttl_policy) first.
+    expired_ids = {
+        r.id
+        for r in records_list
+        if r.status != "staged" and not getattr(r, "superseded_by", None) and _is_expired(r, now)
+    }
+    for record in records_list:
+        if record.id in expired_ids:
+            try:
+                store.archive_record(record.id)
+                metrics["archived"] += 1
+            except Exception:
+                pass
     active = [
-        r for r in (records or []) if r.status not in ("archived", "staged") and not r.superseded_by
+        r
+        for r in records_list
+        if r.status not in ("archived", "staged")
+        and not getattr(r, "superseded_by", None)
+        and r.id not in expired_ids
     ]
     for record in active:
         if _is_stale(record, cutoff):
@@ -1629,6 +1650,40 @@ def _is_stale(record: MemoryRecord, cutoff: datetime) -> bool:
         return False
     anchor = _iso_to_datetime(record.last_recalled_at) or _iso_to_datetime(record.created_at)
     return anchor is not None and anchor < cutoff and record.recall_count == 0
+
+
+def _is_expired(record: MemoryRecord, now: datetime | None = None) -> bool:
+    """True when a record's explicit expiry or ttl_policy has elapsed."""
+    if now is None:
+        now = datetime.now(UTC)
+    expires_at = getattr(record, "expires_at", None)
+    if expires_at:
+        dt = _iso_to_datetime(str(expires_at))
+        if dt is not None:
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            if dt <= now:
+                return True
+    policy = getattr(record, "ttl_policy", "permanent")
+    if not policy or policy == "permanent":
+        return False
+    anchor = _iso_to_datetime(getattr(record, "created_at", None))
+    if anchor is None:
+        return False
+    if anchor.tzinfo is None:
+        anchor = anchor.replace(tzinfo=UTC)
+    if policy == "session":
+        days = 1
+    else:
+        days = None
+        text = str(policy)
+        if text.endswith("d") and text[:-1].isdigit():
+            days = int(text[:-1])
+        elif text in ("30d", "90d"):
+            days = int(text[:-1])
+    if days is None:
+        return False
+    return anchor + timedelta(days=days) <= now
 
 
 def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int, int]:
@@ -1921,3 +1976,243 @@ def import_transcripts(
         "quarantined": total_quarantined,
         "session_ids": imported_ids,
     }
+
+
+# ---------------------------------------------------------------------------
+# Async consolidation queue (Stop-hook path)
+# ---------------------------------------------------------------------------
+
+#: Durable queue directory, relative to the scope directory. The queue lives
+#: inside the scope so a project and a global vault never share jobs.
+QUEUE_DIRNAME = "queue"
+#: Job payload filename for one queued consolidation request.
+JOB_SUFFIX = ".json"
+
+
+def queue_dir(scope_dir: Path | str) -> Path:
+    """Return the durable consolidation queue directory for one scope."""
+    return Path(scope_dir) / QUEUE_DIRNAME
+
+
+def _job_path(scope_dir: Path | str, session_id: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", str(session_id)) or "session"
+    return queue_dir(scope_dir) / f"{safe}{JOB_SUFFIX}"
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def enqueue_consolidation(
+    scope_dir: Path | str,
+    session_id: str,
+    *,
+    agent: str = "hook",
+    scope: str = "project",
+    cwd: Path | str | None = None,
+    project_dir: Path | str | None = None,
+    global_dir: Path | str | None = None,
+) -> dict[str, Any]:
+    """Write one durable consolidation job and return its queue descriptor.
+
+    The job is intentionally *durable*: it is a JSON file on disk, so a hook
+    process that exits immediately still leaves the request recoverable by the
+    detached worker (or by a later session). Writing the job never extracts or
+    ingests anything, which is what keeps the Stop hook fast.
+    """
+    path = _job_path(scope_dir, session_id)
+    job = {
+        "session_id": str(session_id),
+        "agent": str(agent or "hook"),
+        "scope": str(scope or "project"),
+        "queued_at": utc_now_iso(),
+        "status": "queued",
+    }
+    if cwd is not None:
+        job["cwd"] = str(cwd)
+    if project_dir is not None:
+        job["project_dir"] = str(project_dir)
+    if global_dir is not None:
+        job["global_dir"] = str(global_dir)
+    _atomic_write_json(path, job)
+    return {
+        "session_id": job["session_id"],
+        "status": "queued",
+        "queued_at": job["queued_at"],
+        "job_path": str(path),
+    }
+
+
+def list_queued_consolidations(scope_dir: Path | str) -> list[dict[str, Any]]:
+    """Return the pending consolidation jobs of one scope, oldest first."""
+    directory = queue_dir(scope_dir)
+    if not directory.is_dir():
+        return []
+    jobs: list[dict[str, Any]] = []
+    for path in sorted(directory.glob(f"*{JOB_SUFFIX}")):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(payload, dict):
+            jobs.append(payload)
+    jobs.sort(key=lambda item: str(item.get("queued_at") or ""))
+    return jobs
+
+
+def _clear_queued_consolidation(scope_dir: Path | str, session_id: str) -> None:
+    """Remove the queue entry for one session (best effort)."""
+    path = _job_path(scope_dir, session_id)
+    with suppress(OSError):
+        path.unlink()
+
+
+def run_queued_consolidation(
+    scope_dir: Path | str,
+    session_id: str,
+    *,
+    agent: str = "hook",
+    scope: str = "project",
+    embedding_provider: Any = None,
+) -> dict[str, Any]:
+    """Run one queued consolidation job in the current process.
+
+    Reads the session transcript, extracts atoms with the configured fallback
+    tiers and ingests them through the normal L0 -> L1 -> L2 -> L3 gates.
+    Returns the ingestion summary; failures are reported, never raised, so a
+    detached worker cannot crash the hook that spawned it.
+    """
+    from agent_memory.store import ScopeStore
+
+    scope_path = Path(scope_dir)
+    try:
+        store = ScopeStore(
+            scope_path,
+            scope="global" if scope == "global" else "project",
+            is_project=scope != "global",
+            embedding_provider=embedding_provider,
+        )
+        turns = read_transcript(scope_path, session_id)
+        if not turns:
+            _clear_queued_consolidation(scope_path, session_id)
+            return {
+                "session_id": session_id,
+                "status": "skipped",
+                "reason": "no_transcript",
+                "created": [],
+                "merged": [],
+                "staged": [],
+            }
+        extracted = extract_atoms_fallback(turns)
+        ingested = ingest_extracted_atoms(
+            store,
+            session_id=session_id,
+            atoms=extracted.get("atoms") or [],
+            open_loops=extracted.get("open_loops") or [],
+            embedding_provider=embedding_provider,
+            agent=agent,
+            trust="transcript",
+        )
+        _clear_queued_consolidation(scope_path, session_id)
+        return {
+            "session_id": session_id,
+            "status": "consolidated",
+            "created": list(ingested.get("created") or []),
+            "merged": list(ingested.get("merged") or []),
+            "staged": list(ingested.get("staged") or []),
+            "quarantined": list(ingested.get("quarantined") or []),
+        }
+    except Exception as exc:  # pragma: no cover - defensive worker boundary
+        return {
+            "session_id": session_id,
+            "status": "failed",
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+
+def _worker_scope_dir(job: dict[str, Any]) -> Path:
+    """Resolve the scope directory a queued job belongs to."""
+    scope = str(job.get("scope") or "project")
+    if scope == "global":
+        raw = job.get("global_dir")
+        if raw:
+            return Path(str(raw))
+        config = load_config(cwd=job.get("cwd"))
+        return Path(config.global_dir)
+    raw = job.get("project_dir")
+    if raw:
+        return Path(str(raw))
+    config = load_config(cwd=job.get("cwd"))
+    if config.project_dir is not None:
+        return Path(config.project_dir)
+    return Path(config.global_dir)
+
+
+def process_consolidation_queue(cwd: Path | str | None = None) -> dict[str, Any]:
+    """Drain every pending consolidation job of the resolved scopes.
+
+    This is the body of the detached worker. It is intentionally importable so
+    the CLI can run it in-process for tests, while the Stop hook spawns it as
+    a detached subprocess.
+    """
+    config = load_config(cwd=cwd)
+    scope_dirs: list[Path] = []
+    if config.project_dir is not None:
+        scope_dirs.append(Path(config.project_dir))
+    scope_dirs.append(Path(config.global_dir))
+
+    processed: list[dict[str, Any]] = []
+    for scope_path in scope_dirs:
+        for job in list_queued_consolidations(scope_path):
+            session_id = str(job.get("session_id") or "")
+            if not session_id:
+                continue
+            processed.append(
+                run_queued_consolidation(
+                    scope_path,
+                    session_id,
+                    agent=str(job.get("agent") or "hook"),
+                    scope=str(job.get("scope") or "project"),
+                )
+            )
+    return {
+        "ok": True,
+        "processed": len(processed),
+        "results": processed,
+    }
+
+
+def _main(argv: list[str] | None = None) -> int:
+    try:
+        parser = argparse.ArgumentParser(prog="agent-memory-consolidate-worker")
+        parser.add_argument("--cwd", type=str, default=None)
+        parser.add_argument("--scope-dir", type=str, default=None)
+        parser.add_argument("--session-id", type=str, default=None)
+        parser.add_argument("--scope", choices=["project", "global"], default="project")
+        args = parser.parse_args(argv)
+
+        if args.scope_dir and args.session_id:
+            result = run_queued_consolidation(
+                Path(args.scope_dir),
+                args.session_id,
+                agent="hook-async",
+                scope=args.scope,
+            )
+        else:
+            result = process_consolidation_queue(cwd=args.cwd)
+        print(json.dumps(result, indent=2, default=str))
+        return 0
+    except Exception as exc:
+        try:
+            from agent_memory.logging import capture_exception
+            capture_exception(exc, operation="consolidate.worker")
+        except Exception:
+            pass
+        raise
+
+
+if __name__ == "__main__":
+    sys.exit(_main())
