@@ -1072,18 +1072,21 @@ class ScopeStore:
             # superseded records never contributed, so leave the graph alone.
             if is_eligible(record):
                 entities = list(dict.fromkeys(record.entities))
-                for i in range(len(entities)):
-                    for j in range(i + 1, len(entities)):
-                        a, b = _canonical_entity_pair(entities[i], entities[j])
-                        self.conn.execute(
-                            "UPDATE entity_graph SET weight = MAX(0, weight - 1) "
-                            "WHERE entity_a = ? AND entity_b = ?",
-                            (a, b),
-                        )
-                        self.conn.execute(
-                            "DELETE FROM entity_graph WHERE weight = 0 AND entity_a = ? AND entity_b = ?",
-                            (a, b),
-                        )
+                pairs = [
+                    _canonical_entity_pair(entities[i], entities[j])
+                    for i in range(len(entities))
+                    for j in range(i + 1, len(entities))
+                ]
+                if pairs:
+                    self.conn.executemany(
+                        "UPDATE entity_graph SET weight = MAX(0, weight - 1) "
+                        "WHERE entity_a = ? AND entity_b = ?",
+                        pairs,
+                    )
+                    self.conn.executemany(
+                        "DELETE FROM entity_graph WHERE weight = 0 AND entity_a = ? AND entity_b = ?",
+                        pairs,
+                    )
         # File removal last so partial DB deletes do not orphan files.
         other_owner = self.conn.execute(
             "SELECT id FROM memories WHERE rel_path = ? AND id != ?",
@@ -1800,30 +1803,33 @@ class ScopeStore:
         unique = list(dict.fromkeys(entities))
         if len(unique) < 2 or delta == 0:
             return
-        pairs = {
-            _canonical_entity_pair(unique[i], unique[j])
-            for i in range(len(unique))
-            for j in range(i + 1, len(unique))
-            if unique[i] != unique[j]
-        }
+        pairs = list(
+            {
+                _canonical_entity_pair(unique[i], unique[j])
+                for i in range(len(unique))
+                for j in range(i + 1, len(unique))
+                if unique[i] != unique[j]
+            }
+        )
+        if not pairs:
+            return
         with self.conn:
-            for a, b in pairs:
-                if delta > 0:
-                    self.conn.execute(
-                        "INSERT INTO entity_graph(entity_a, entity_b, weight) VALUES (?, ?, ?) "
-                        "ON CONFLICT(entity_a, entity_b) DO UPDATE SET weight = weight + ?",
-                        (a, b, delta, delta),
-                    )
-                else:
-                    self.conn.execute(
-                        "UPDATE entity_graph SET weight = MAX(0, weight + ?) "
-                        "WHERE entity_a = ? AND entity_b = ?",
-                        (delta, a, b),
-                    )
-                    self.conn.execute(
-                        "DELETE FROM entity_graph WHERE weight = 0 AND entity_a = ? AND entity_b = ?",
-                        (a, b),
-                    )
+            if delta > 0:
+                self.conn.executemany(
+                    "INSERT INTO entity_graph(entity_a, entity_b, weight) VALUES (?, ?, ?) "
+                    "ON CONFLICT(entity_a, entity_b) DO UPDATE SET weight = weight + ?",
+                    [(a, b, delta, delta) for a, b in pairs],
+                )
+            else:
+                self.conn.executemany(
+                    "UPDATE entity_graph SET weight = MAX(0, weight + ?) "
+                    "WHERE entity_a = ? AND entity_b = ?",
+                    [(delta, a, b) for a, b in pairs],
+                )
+                self.conn.executemany(
+                    "DELETE FROM entity_graph WHERE weight = 0 AND entity_a = ? AND entity_b = ?",
+                    pairs,
+                )
 
     def _update_entity_graph(
         self, record: MemoryRecord, prior_state: tuple[bool, list[str]] | None = None
