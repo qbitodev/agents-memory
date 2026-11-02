@@ -288,11 +288,15 @@ def _check_links(records: list[MemoryRecord]) -> list[Finding]:
         for edge in authored_edges(record, known_ids):
             if edge.target_id in known_ids:
                 continue
-            key = (edge.source_id, edge.target_id, edge.relation)
+            correction = edge.target_id in correction_targets
+            key = (
+                edge.source_id,
+                edge.target_id,
+                "correction" if correction else edge.relation,
+            )
             if key in seen:
                 continue
             seen.add(key)
-            correction = edge.target_id in correction_targets
             findings.append(
                 Finding(
                     category="links",

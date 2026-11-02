@@ -20,7 +20,6 @@ from agent_memory.engine import MemoryEngine
 mcp = _MCPServerClass("agent-memory")
 
 
-
 def _engine() -> MemoryEngine:
     cwd = os.environ.get("AGENT_MEMORY_CWD") or None
     return MemoryEngine(cwd=cwd)

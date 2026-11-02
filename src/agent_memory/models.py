@@ -312,8 +312,9 @@ class MemoryRecord:
             scope=meta.get("scope", "project"),
             entities=[str(e) for e in (meta.get("entities") or [])],
             categories=(
-                [str(c) for c in (meta.get("categories") or [])] if isinstance(meta.get("categories"), list) else
-                ([str(meta.get("categories"))] if meta.get("categories") is not None else [])
+                [str(c) for c in (meta.get("categories") or [])]
+                if isinstance(meta.get("categories"), list)
+                else ([str(meta.get("categories"))] if meta.get("categories") is not None else [])
             ),
             metadata=(dict(meta.get("metadata")) if isinstance(meta.get("metadata"), dict) else {}),  # type: ignore[arg-type]
             expires_at=meta.get("expires_at"),

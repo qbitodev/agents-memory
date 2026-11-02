@@ -712,6 +712,7 @@ def main(argv: list[str] | None = None) -> int:
     except Exception as exc:
         try:
             from agent_memory.logging import capture_exception
+
             capture_exception(exc, operation="cli.main")
         except Exception:
             pass
