@@ -254,7 +254,9 @@ def matches(record: Any, filters: Any) -> bool:
     field_conditions = {k: v for k, v in filters.items() if str(k).lower() not in _LOGICAL_KEYS}
     field_result = True
     if field_conditions and not ("field" in filters or "$field" in filters):
-        field_result = all(_match_field_condition(record, str(f), c) for f, c in field_conditions.items())
+        field_result = all(
+            _match_field_condition(record, str(f), c) for f, c in field_conditions.items()
+        )
     if logical_result is not None:
         if "field" in filters or "$field" in filters:
             return logical_result and _apply_op(
@@ -275,4 +277,3 @@ def matches(record: Any, filters: Any) -> bool:
 
     # Implicit AND over field conditions.
     return all(_match_field_condition(record, str(field), cond) for field, cond in filters.items())
-

@@ -191,7 +191,7 @@ def _fallback_guard(key: str) -> threading.Lock:
 def _try_lock(handle: Any, key: str) -> bool:
     if _fcntl is not None:
         try:
-            _fcntl.flock(handle.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)  # type: ignore[attr-defined]
+            _fcntl.flock(handle.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
         except OSError:
             return False
         return True
@@ -203,7 +203,7 @@ def _try_lock(handle: Any, key: str) -> bool:
 def _release_lock(handle: Any, key: str) -> None:
     if _fcntl is not None:
         with suppress(OSError):
-            _fcntl.flock(handle.fileno(), _fcntl.LOCK_UN)  # type: ignore[attr-defined]
+            _fcntl.flock(handle.fileno(), _fcntl.LOCK_UN)
         return
     lock = _fallback_lock(key)
     if lock.locked():
