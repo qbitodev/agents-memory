@@ -45,6 +45,7 @@ def rebuild_derived_state(store: ScopeStore) -> dict[str, Any]:
         store.conn.execute("DELETE FROM vector_embeddings")
         store.conn.execute("DELETE FROM memory_links")
         store.conn.execute("DELETE FROM memory_link_state")
+        store.conn.execute("DELETE FROM memory_categories")
 
     indexed = 0
     embeddings_refreshed = 0
@@ -85,12 +86,16 @@ def rebuild_derived_state(store: ScopeStore) -> dict[str, Any]:
         indexed += 1
 
     links = store.refresh_memory_links(refresh_embeddings=False)
+    # ``_replace_db_row`` maintains each record's category paths as it is
+    # indexed, so the derived namespace is already consistent here.
+    categories = store.conn.execute("SELECT COUNT(*) FROM memory_categories").fetchone()[0]
     return {
         "indexed": indexed,
         "embeddings_refreshed": embeddings_refreshed,
         "safety_held": safety_held,
         "unindexable": sorted(unindexable, key=lambda item: item["path"]),
         "links": links,
+        "categories": int(categories),
     }
 
 

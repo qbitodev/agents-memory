@@ -6,7 +6,7 @@ Local-first, cross-session, cross-agent memory system for coding agents (`claude
 - **No daemon, no Docker, no dedicated memory LLM.** One local process per agent session; consolidation rides on the agent you already run.
 - **Human-gated promotion.** Nothing overwrites `core.md` or a `verified` memory without `memory review`.
 
-## What's new in v0.3.0
+## What's new
 
 v0.3.0 completes six roadmap areas while keeping previous behavior when the new options are
 omitted:
@@ -20,6 +20,34 @@ omitted:
 - **Maintenance** — immutable scoped snapshots with preview and safety backups, read-only
   six-category `memory doctor` with derived-only `--fix`, and opt-in managed steering rules
   (`memory install --rules`) for all nine adapters.
+
+Since v0.3.0, on `master` (see the `Unreleased` changelog section):
+
+- **Composable filters** — `memory search --filter` (repeatable, AND-ed) and the `filters`
+  argument of `memory_search` narrow results with a small JSON AST: `and`/`or`/`not`,
+  field operators (`eq`, `ne`, `in`, `contains`, `gte`, `regex`, …), dotted metadata paths and
+  `key=value` shorthand. Filtering happens after ranking, so it never changes scores.
+- **Categories, metadata and TTL** — `memory add --category/--metadata/--expires-at/--ttl`
+  label and expire records; an elapsed expiry makes a record ineligible everywhere and
+  `memory gc` archives it. Both new fields are redacted, scanned and part of the
+  payload-bound review fingerprint.
+- **Self-edit** — the `memory_edit` and `memory_search_replace` MCP tools patch a record's
+  fields or replace a literal pattern in its body through the same correction gates as
+  `memory correct`, so approved content is never changed without review.
+- **Async consolidation** — `memory hook --async-consolidation` queues the `stop` event and
+  spawns a detached worker, so the hook returns immediately; the durable queue survives a
+  failed spawn or a restart.
+- **Temporal links** — supersession derives an `invalidates` edge, and a current search hides
+  any record an active successor retired even when that record's own `superseded_by`
+  frontmatter is stale. `--as-of` and `--include-archived` reads still return retired records.
+- **Category namespace** — a `/` in a category makes it a path, so `memory add --category
+  auth/oauth` files the record under `auth` too. `memory search --category auth` scopes to the
+  whole subtree *before* ranking, so out-of-scope records can neither earn rank nor drag their
+  neighbours in on a link hop, and `memory categories` lists the tree with direct and subtree
+  counts.
+- **Literal grep** — `memory grep <pattern>` (MCP `memory_grep`) searches the canonical Markdown
+  itself, so a hand-edited file or a never-indexed scope is still answered. No ranking, no
+  embeddings; every matched line is redacted again before it is printed.
 
 Local-first behavior is unchanged: Markdown remains canonical, SQLite remains rebuildable,
 and no daemon, network service, new mandatory package or GitHub automation is required. See
@@ -165,7 +193,24 @@ memory search "auth" --tier l2       # full selected memory content
 memory --json search "auth" --limit 5   # --json is a global flag: place it before the subcommand
 ```
 
-Options: `--type {semantic,episodic,procedural}`, `--scope {project,global,all}` (default `all`), `--limit N` (default 8), `--as-of <ISO-date>`, `--include-archived`, `--tier {l0,l1,l2}`.
+```bash
+memory search "auth" --filter '{"type": "semantic", "status": "verified"}'
+memory search "auth" --filter '{"metadata.env": "prod"}' --filter '{"categories": {"contains": "security"}}'
+memory search "auth" --filter '{"or": [{"type": "semantic"}, {"level": "L3"}]}'
+```
+
+Options: `--type {semantic,episodic,procedural}`, `--scope {project,global,all}` (default `all`), `--limit N` (default 8), `--as-of <ISO-date>`, `--filter <json|key=value>` (repeatable, AND-ed), `--category <path>`, `--include-archived`, `--tier {l0,l1,l2}`.
+
+`--category` is a namespace *scope* rather than a filter: `auth` also covers `auth/oauth`, because a `/` in a category makes it a path. It is resolved from the derived `memory_categories` index and applied *before* ranking and before link expansion picks its seeds, so a scoped search never spends rank on records it will discard. An unknown path scopes to nothing instead of silently matching everything — a typo narrows, it never widens.
+
+```bash
+memory search "token rotation" --category auth
+memory search "token rotation" --category auth/oauth   # exact node only
+memory categories                    # the whole namespace, with counts
+memory categories auth               # just the auth subtree
+```
+
+`--filter` accepts a JSON object or a bare `key=value` string, and repeated flags are AND-ed. Supported combinators are `and`/`or`/`not` (aliases `$and`/`$or`/`$not`, `all`/`any`/`none`); field conditions accept equality shorthand, operator dicts (`eq`, `ne`, `in`, `nin`, `contains`, `gt`, `gte`, `lt`, `lte`, `exists`, `startswith`, `endswith`, `regex`), dotted paths (`metadata.env`) and metadata shorthand (`{"metadata": {"env": "prod"}}`). Filters are applied after ranking and only narrow a result set.
 
 Omitted `--tier` keeps the legacy output: text is the compact injection format and JSON is summary-only. Disclosure tiers are independent of the record's `L0`-`L3` distillation level and never change eligibility. `l0` returns a derived compact abstract and identity (no body), `l1` a deterministic bounded overview with available entities/anchors and an explicit truncation marker, and `l2` the full selected revision's redacted content (never embedded revision history or a pending proposal).
 
@@ -192,7 +237,16 @@ memory add "Always use .venv/bin/pytest" --agent droid --session-id ses_8f3a
 memory add "Docs mirror is canonical" --trust verified_agent
 ```
 
-Options: `--type {semantic,episodic,procedural}` (default `semantic`), `--scope {project,global}` (default `project`), `--confidence {user-stated,agent-inferred,verified}` (default `user-stated`), `--trust {user,verified_agent}` (default `user`; provenance metadata, not authentication), `--entity <entity>` (repeatable), `--agent <agent>` (default `cli`), `--session-id <session>` (default `manual`). `--agent` and `--session-id` are recorded in the memory's provenance.
+```bash
+memory add "Deploys need a change ticket" --category deploy --category policy
+memory add "Staging profile is active" --metadata '{"env": "staging", "team": "core"}'
+memory add "Sprint-42 spike notes" --ttl 30d
+memory add "Incident follow-up" --expires-at 2026-12-01T00:00:00Z
+```
+
+Options: `--type {semantic,episodic,procedural}` (default `semantic`), `--scope {project,global}` (default `project`), `--confidence {user-stated,agent-inferred,verified}` (default `user-stated`), `--trust {user,verified_agent}` (default `user`; provenance metadata, not authentication), `--entity <entity>` (repeatable), `--category <category>` (repeatable, order-preserving dedupe), `--metadata <json-object>`, `--expires-at <ISO-timestamp>`, `--ttl {session,30d,90d,permanent,Nd}` (default `permanent`), `--agent <agent>` (default `cli`), `--session-id <session>` (default `manual`). `--agent` and `--session-id` are recorded in the memory's provenance.
+
+`--metadata` must be a JSON object and `--category` may repeat. Both are redacted before storage, covered by the poisoning scanner, and part of the payload-bound review fingerprint, so a meaningful edit restages a reviewed record instead of silently changing approved content. An elapsed `--expires-at` or `--ttl` makes the record ineligible for retrieval, session bundles, skill matching and the graph endpoints; `memory gc` then archives it.
 
 ### `memory correct <target> [content]`
 
@@ -205,7 +259,7 @@ memory correct mem_01J8Z... "Use canary deploys" --mode supersede --reason "new 
 memory correct mem_01J8Z... "Docs mirror is canonical" --scope global --agent droid --session-id ses_8f3a
 ```
 
-Options: `--mode {amend,supersede}` (default `amend`), `--scope {project,global}` (default: resolve across scopes), `--summary` / `--body` (alternative to positional content), `--entity <entity>` (repeatable; omitted preserves the target's entities), `--reason`, `--actor` (default `user`), `--agent` (default `cli`), `--session-id` (default `manual`), `--trust {user,verified_agent}` (default `user`; never upgrades the target's provenance).
+Options: `--mode {amend,supersede}` (default `amend`), `--scope {project,global}` (default: resolve across scopes), `--summary` / `--body` (alternative to positional content), `--entity <entity>` (repeatable; omitted preserves the target's entities), `--category <category>` (repeatable; omitted preserves the target's categories), `--metadata <json-object>` (omitted preserves the target's metadata), `--reason`, `--actor` (default `user`), `--agent` (default `cli`), `--session-id` (default `manual`), `--trust {user,verified_agent}` (default `user`; never upgrades the target's provenance).
 
 Ambiguous queries, a cross-scope ID collision without `--scope`, and an unavailable explicit project scope fail without changing canonical content. A clean provisional target is amended immediately. `verified` targets, core-backed records, previously reviewed payloads, and scanner-positive corrections become a `pending_amendment` listed by `memory review`; rejecting it keeps the approved content. A gated supersede replacement likewise leaves the predecessor active until approval.
 
@@ -301,6 +355,31 @@ Options: `--scope {project,global,all}` (default `all`), `--direction {in,out,bo
 Authored links live in the canonical `links`/`evolution` frontmatter or as `[[memory-id]]` wikilinks. Automatic neighbors are derived from compatible local embeddings plus a shared normalized entity/tag. Dangling authored targets stay inspectable but are never traversed. An explicit project scope with no configured project vault returns `project_scope_unavailable` rather than falling back to global.
 
 `--record-recommendations` is the one explicit write: it appends at most three redacted automatic-neighbor recommendations to the inspected record's own `evolution` history. Neighbor files, authored links and unrelated records are never modified, and plain reads, syncs and rebuilds do not author history.
+
+### `memory categories [prefix]`
+
+List the derived category namespace: every path, its depth, how many records are filed directly at it and how many are anywhere inside it. With a `prefix`, only that subtree is listed.
+
+```bash
+memory categories
+memory categories auth
+memory categories auth --scope project --json
+```
+
+A `/` in a category makes it a path, so `--category auth/oauth` on `memory add` files the record at the `oauth` node *and* registers the `auth` ancestor. The canonical frontmatter keeps exactly what you typed; the ancestors are derived. Casing is preserved on disk and ignored when matching, so `Auth/OAuth` and `auth/oauth` are the same node.
+
+### `memory grep <pattern>`
+
+Search the canonical memory Markdown for a literal (or `--regex`) pattern and report `memory_id:line:` matches. Unlike `memory search` this reads the files on disk: no ranking, no embeddings, no eligibility filtering, and a scope that was never synced is still searched. Matched lines are redacted before they are printed.
+
+```bash
+memory grep "pnpm dlx"
+memory grep "HS256" --ignore-case --context 2
+memory grep 'error_class: port-conflict' --regex
+memory grep "RS256" --scope project --json
+```
+
+Options: `--scope {project,global,all}` (default `all`), `--regex`, `--ignore-case`, `--context N` (max 5 lines each side), `--limit N` (default 200). `truncated` in the JSON output reports whether the cap was reached, so a bounded answer is never mistaken for a complete one. Without `--json` the output is plain `id:line: text` lines.
 
 ### `memory explain <id>`
 
@@ -513,11 +592,19 @@ memory hook session-start --payload-json '{"session_id":"ses_1"}'
 memory hook pre-prompt --payload-json '{"session_id":"ses_1","prompt":"docker port conflict"}'
 memory hook post-response --payload-json '{"session_id":"ses_1","plan":"ship it"}'
 memory hook stop --payload-json '{"session_id":"ses_1"}'
+memory hook stop --payload-json '{"session_id":"ses_1"}' --async-consolidation
 ```
 
 Events: `session-start`, `pre-prompt`, `post-response`, `stop`. Options: `--payload-json JSON`
 (default: read the payload from stdin, which is how agents deliver it), `--text` (print the
-session-start bundle as plain text for context injection).
+session-start bundle as plain text for context injection), `--async-consolidation` (stop event
+only).
+
+`--async-consolidation` makes the `stop` event return immediately: the session is written to the
+scope's durable `queue/` directory and a detached worker (`python -m agent_memory.consolidate`)
+is spawned to drain it. The queue entry is the source of truth, so a queued session survives the
+hook process, a worker that could not be spawned and a machine restart; a later session drains
+whatever is left. The other three events ignore the flag and keep their synchronous contract.
 
 There are exactly four hook events. There is no `session-end` event — the session-end hook is `stop`, which saves the final working state and marks the session `pending_consolidation` for the next `memory consolidate` or `memory_consolidate` call.
 
@@ -570,12 +657,12 @@ Six fixed categories are always reported in this order:
 
 | Category | Findings |
 |---|---|
-| `links` | Broken authored links (`links.broken_explicit`) and broken correction/supersession targets (`links.broken_correction`) |
+| `links` | Broken authored links (`links.broken_explicit`) and broken correction/supersession targets (`links.broken_correction`), one finding per unresolved target |
 | `anchors` | Explicit provenance anchors whose transcript source is missing/unreadable, is malformed, or points past the recorded turns |
 | `duplicates` | Duplicate active IDs (`duplicates.active_id`) and identical active content (`duplicates.active_content`), with intentional skill mirrors and L3 promotion clones reported as non-error exemptions |
 | `queue` | Staged/quarantined review items and pending amendment proposals |
 | `core` | `core.md` over the 20-line structural limit or the configured `retrieval.core_token_budget` |
-| `drift` | Malformed canonical frontmatter plus Markdown/index/vector/link drift |
+| `drift` | Malformed canonical frontmatter plus Markdown/index/vector/link drift, including derived category drift (`drift.category_missing`, `drift.category_stale`, `drift.category_leaf`, `drift.category_orphan`) |
 
 Findings have stable codes, severities (`error`, `warning`, `info`) and sorted subjects. The 0-100 score is deterministic: each category starts at 100 and loses 60 per error and 20 per warning (info costs nothing), floored at 0; an unavailable check scores 0 because missing evidence is not health. The overall score is the half-up rounded mean of the six category scores. The complete policy is returned in the report's `scoring` object. Exit status is 0 only for a healthy report; any warning, error, unavailable check or command-level failure returns 1 while still printing the full JSON diagnosis.
 
@@ -602,15 +689,26 @@ AGENT_MEMORY_CWD=/path/to/repo agent-memory-mcp
 | `AGENT_MEMORY_PROJECT_DIR` | Overrides the project scope directory directly (normally `<repo>/.agent-memory`). Set by `memory adapter-config`. |
 | `AGENT_MEMORY_GLOBAL_DIR` | Overrides the global scope directory (normally `~/.agent-memory`). |
 
-The server exposes 9 tools:
+The server exposes 12 tools:
 
-### `memory_search(query, type?, scope?, limit?, as_of?, include_archived?, tier?)`
+### `memory_search(query, type?, scope?, limit?, as_of?, filters?, category?, include_archived?, tier?)`
 
 Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). Omitting `tier` returns the legacy text injection output; passing `l0`/`l1`/`l2` returns the same shared disclosure projection as the CLI as JSON.
 
 ```json
 {"query": "how do we run database migrations?", "type": "procedural", "scope": "all", "limit": 8}
 {"query": "auth", "tier": "l1", "as_of": "2026-03-01T00:00:00Z"}
+{"query": "auth", "filters": {"status": "verified", "metadata.env": "prod"}}
+```
+
+`filters` is the same composable AST as the CLI's `--filter`, applied after ranking. `category` is a namespace scope rather than a filter: `auth` also covers `auth/oauth`, and it is resolved before ranking and before link expansion picks its seeds, so a scoped search never spends rank on records it will discard. An unknown path scopes to nothing rather than silently matching everything.
+
+### `memory_grep(pattern, scope?, regex?, ignore_case?, context?, limit?)`
+
+Search canonical memory Markdown for a literal (or `regex`) pattern. Reads the files on disk rather than the derived index, so it cannot be stale and works on a scope that was never synced. Matched lines are redacted before they are returned.
+
+```json
+{"pattern": "pnpm dlx", "ignore_case": true, "context": 2}
 ```
 
 ### `memory_recall(entity?, limit?, drill_down_id?, context_turns?, tier?, memory_content?, start_line?, end_line?, scope?)`
@@ -622,9 +720,9 @@ Retrieve active memories and 1-hop related entities for an entity (e.g. `path:sr
 {"drill_down_id": "mem_01J8Z...", "memory_content": true, "start_line": 3, "end_line": 12}
 ```
 
-### `memory_add(content, type?, scope?, confidence?, trust?, entities?, session_id?, agent?)`
+### `memory_add(content, type?, scope?, confidence?, trust?, entities?, categories?, metadata?, expires_at?, ttl_policy?, session_id?, agent?)`
 
-Explicitly store a memory record (`user-stated` indexes as `verified`; `agent-inferred` indexes as `provisional` or stages skills). Returns the new record's id, status, scope, and path. `trust` (`user` or `verified_agent`, default `user`) is provenance metadata, not authentication. A scanner-positive payload is returned with `quarantined: true` and staged for review instead of being indexed. `session_id` and `agent` (both default `mcp`) are recorded in the record's provenance — they are the MCP counterparts of the CLI's `memory add --session-id` and `--agent` flags, and `memory explain <id>` reads them back.
+Explicitly store a memory record (`user-stated` indexes as `verified`; `agent-inferred` indexes as `provisional` or stages skills). Returns the new record's id, status, scope, and path. `trust` (`user` or `verified_agent`, default `user`) is provenance metadata, not authentication. A scanner-positive payload is returned with `quarantined: true` and staged for review instead of being indexed. `session_id` and `agent` (both default `mcp`) are recorded in the record's provenance — they are the MCP counterparts of the CLI's `memory add --session-id` and `--agent` flags, and `memory explain <id>` reads them back. `categories`, `metadata`, `expires_at` and `ttl_policy` mirror the CLI flags: they are redacted, scanned and part of the payload-bound approval fingerprint, and an elapsed expiry makes the record ineligible for retrieval.
 
 ```json
 {"content": "Always use pnpm instead of npx", "type": "semantic", "scope": "project",
@@ -654,6 +752,22 @@ Challenge an inaccurate or harmful memory — demotes it immediately to `staging
 
 ```json
 {"id": "mem_01J8Z...", "reason": "Migrated from pnpm to bun"}
+```
+
+### `memory_edit(target, summary?, body?, entities?, categories?, metadata?, scope?, reason?, actor?, session_id?, agent?, trust?)`
+
+Patch an existing memory record. `target` is an exact ID or a query that resolves to exactly one active memory — never a ranked guess. Omitted fields are preserved. The edit goes through the same correction gates as `memory_correct`, so a `verified`, core-backed, already-reviewed or scanner-positive target returns a pending proposal for `memory_review` instead of changing approved content; an unknown or ambiguous target fails without mutation.
+
+```json
+{"target": "mem_01J8Z...", "summary": "Prefer bun over pnpm", "categories": ["tooling"]}
+```
+
+### `memory_search_replace(target, search_pattern, replace_text, scope?, reason?, actor?, session_id?, agent?, trust?)`
+
+Replace every occurrence of one literal pattern inside the body of one memory record. An empty pattern, a pattern that does not occur (`pattern_not_found`) and an unknown or ambiguous target all fail without mutation; otherwise the same amendment/pending-proposal gates apply as for `memory_edit`.
+
+```json
+{"target": "mem_01J8Z...", "search_pattern": "pnpm dlx", "replace_text": "bunx"}
 ```
 
 ### `memory_promote(id, to_scope?, copy?)`

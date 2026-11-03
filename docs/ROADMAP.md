@@ -1,6 +1,7 @@
 # Agent Memory — Status & Roadmap
 
-Snapshot of `v0.3.0` (2026-10-26). For the original design spec see
+Snapshot of `v0.3.0` (2026-10-26) plus the `Unreleased` work on `master`
+listed in Section 1b. For the original design spec see
 [`plan.md`](../plan.md); for module contracts see
 [`src/agent_memory/INTERFACES.md`](../src/agent_memory/INTERFACES.md).
 
@@ -132,6 +133,94 @@ Snapshot of `v0.3.0` (2026-10-26). For the original design spec see
   and `memory eval` regression gate. Both gates point eval at disposable
   project/global scopes.
 
+## 1b. Unreleased work on `master`
+
+Landed after the v0.3.0 cut, not yet released. Every addition keeps prior
+behavior when the new option is omitted.
+
+### Composable filters
+- `memory search --filter` (repeatable; repeated flags are AND-ed) and the
+  `filters` argument of `memory_search` narrow a ranked result set through a
+  dependency-free, SQL-free filter AST in `filters.py`.
+- Logical combinators `and`/`or`/`not` (aliases `$and`/`$or`/`$not`,
+  `all`/`any`/`none`), field operators (`eq`, `ne`, `in`, `nin`, `contains`,
+  `gt`, `gte`, `lt`, `lte`, `exists`, `startswith`, `endswith`, `regex`),
+  dotted metadata paths (`metadata.env`) and metadata shorthand. A bare
+  `key=value` string is accepted as a convenience.
+- Filtering is post-ranking and only narrows; hard lifecycle filters stay in
+  the shared eligibility policy, so a filter can never widen a result set.
+
+### Categories, metadata and TTL
+- `memory add` / `memory correct` gained `--category` (repeatable,
+  order-preserving dedupe), `--metadata` (JSON object), `--expires-at` (ISO
+  timestamp) and `--ttl` (`session`, `30d`, `90d`, `permanent`, `Nd`); the MCP
+  tools gained `categories`, `metadata`, `expires_at` and `ttl_policy`.
+- Both new fields round-trip through Markdown and SQLite, are redacted and
+  scanned before storage, and are part of the payload-bound review
+  fingerprint, so a meaningful edit restages a reviewed record.
+- An elapsed expiry makes a record ineligible for retrieval, session bundles,
+  skill matching and graph endpoints, and `memory gc` archives expired
+  non-staged records instead of leaving them to decay.
+
+### Self-edit surfaces
+- `memory_edit` patches an existing record's summary, body, entities,
+  categories and/or metadata (omitted fields preserved);
+  `memory_search_replace` replaces every occurrence of one literal pattern in a
+  record's body and reports `pattern_not_found` when nothing matches.
+- Both resolve their target through the shared correction surface (exact ID or
+  a uniquely resolving query, never a ranked guess) and route through `correct`,
+  so the same amendment/pending-proposal gates apply and approved content is
+  never changed without review.
+
+### Async consolidation queue
+- `memory hook --async-consolidation` affects only the `stop` event: the
+  session is written to the durable `<scope>/queue/` directory and a detached
+  worker (`python -m agent_memory.consolidate`) is spawned, so the hook returns
+  `status: "queued"` immediately.
+- The queue entry is the source of truth and survives the hook process, a
+  worker that could not be spawned and a machine restart;
+  `process_consolidation_queue` drains every pending job in order and is
+  importable for in-process use. Queued jobs run the same engine ingestion
+  gates as the inline path.
+
+### Temporal memory links
+- `memory_links` gained `valid_from`, `valid_to` and `invalidated_reason`; a
+  real supersession derives an `invalidates` edge beside its `supersedes` edge,
+  and an L3 promotion clone derives `promotes` only.
+- A current search drops any record an active successor invalidates, which
+  catches a predecessor whose own `superseded_by` frontmatter is stale or
+  absent. `--as-of` and `--include-archived` reads deliberately skip that drop,
+  and a staged proposal never retires its target.
+
+### Category namespace and subtree-scoped search
+- A `/` in a category makes it a path. Ancestors are derived, not authored:
+  canonical frontmatter keeps the typed casing and a disposable
+  `memory_categories` table materializes `(memory_id, path, leaf)` for every
+  ancestor, maintained in the same transaction as the record row and rebuilt by
+  `sync(rebuild=True)` and by `memory doctor --fix`.
+- `memory search --category auth` scopes to the whole `auth` subtree. The scope
+  resolves after every channel has contributed and before ranking and before
+  link-expansion seeds, so an out-of-scope record can neither earn RRF rank nor
+  drag its neighbours in on a one-hop edge. An unknown path narrows to nothing;
+  an empty path means "no scope"; `--as-of` reads stay unscoped.
+- `memory categories [prefix]` lists the tree per scope with direct
+  (`records`) and subtree (`subtree_records`) counts from a single statement, so
+  a wide tree cannot introduce an N+1 query.
+- The oracle counts the category index as part of the Markdown ↔ SQLite
+  bijection, and the doctor reports drift as `drift.category_missing`,
+  `drift.category_stale`, `drift.category_leaf` and `drift.category_orphan`.
+
+### Literal grep over canonical Markdown
+- `memory grep <pattern>` (MCP `memory_grep`) answers "where does this exact
+  string appear?" against the canonical files themselves, with `--regex`,
+  `--ignore-case`, `--context` (≤5 lines) and `--limit`.
+- It is deliberately not a retrieval path: no ranking, no embeddings, no
+  eligibility filter, and it never opens, creates or trusts the derived index —
+  so a hand-edited file the index has never seen is searched, and a scope that
+  was never indexed still answers.
+- Every matched line is redacted again before it is returned, malformed files
+  are skipped with a stable reason, and `truncated` marks a capped answer.
+
 ## 2. Highlights in 0.3.0 (since 0.2.0)
 
 | Area | Addition |
@@ -142,6 +231,15 @@ Snapshot of `v0.3.0` (2026-10-26). For the original design spec see
 | Links | Authored links/evolution/wikilinks, dangling diagnostics, bounded link retrieval, embedding automatic neighbors with effective-space tracking, `memory graph` |
 | Maintenance | Immutable scoped snapshots with safe restore, read-only six-category `memory doctor`, opt-in `memory install --rules` |
 | Release | v0.3.0 docs, nested generated CLI/MCP reference, metadata/lockfile/changelog parity, Windows gate eval isolation |
+
+Highlights since v0.3.0 (`Unreleased`): composable post-ranking search filters,
+categories/metadata/TTL fields with expiry-aware eligibility, `memory_edit` and
+`memory_search_replace` self-edit surfaces behind the existing correction
+gates, an async Stop-hook consolidation queue with a detached worker, temporal
+memory links whose `invalidates` edges let a current search retire a
+predecessor whose own frontmatter is stale, a derived category namespace with
+subtree-scoped search (`memory search --category`, `memory categories`), and a
+literal `memory grep` over canonical Markdown that never touches the index.
 
 Local fixture scorecard (run `.venv/bin/memory eval`; these are repository
 fixtures, not external benchmarks): Recall@5 = 1.00 for semantic, episodic and

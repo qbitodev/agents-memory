@@ -26,7 +26,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
-from . import derived_rebuild, embedding_index, memory_links
+from . import category_index, derived_rebuild, embedding_index, memory_links
 from .config import ensure_scope_layout
 from .core_ownership import reconcile_core_ownership
 from .eligibility import is_eligible
@@ -626,6 +626,15 @@ class ScopeStore:
 
                 CREATE INDEX IF NOT EXISTS idx_file_index_memory ON file_index(memory_id);
 
+                CREATE TABLE IF NOT EXISTS memory_categories (
+                    memory_id TEXT NOT NULL,
+                    path TEXT NOT NULL,
+                    leaf INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (memory_id, path)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_memory_categories_path ON memory_categories(path);
+
                 CREATE TABLE IF NOT EXISTS entity_graph (
                     entity_a TEXT NOT NULL,
                     entity_b TEXT NOT NULL,
@@ -675,6 +684,7 @@ class ScopeStore:
             self._ensure_revision_columns()
             self._ensure_link_columns()
             self._ensure_record_attribute_columns()
+            self._ensure_category_index()
             memory_links.ensure_memory_links_schema(self.conn)
 
     def _ensure_link_columns(self) -> None:
@@ -690,6 +700,10 @@ class ScopeStore:
             for name, kind in additions.items():
                 if name not in columns:
                     self.conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {kind}")
+
+    def _ensure_category_index(self) -> None:
+        """Additively create the derived category index on older databases."""
+        category_index.ensure_category_index_schema(self.conn)
 
     def _ensure_record_attribute_columns(self) -> None:
         """Additively add categories/metadata/expires_at columns to older DBs."""
@@ -1067,6 +1081,7 @@ class ScopeStore:
             self.conn.execute("DELETE FROM memories_fts WHERE id = ?", (memory_id,))
             self.conn.execute("DELETE FROM vector_embeddings WHERE memory_id = ?", (memory_id,))
             self.conn.execute("DELETE FROM recall_events WHERE memory_id = ?", (memory_id,))
+            self.conn.execute("DELETE FROM memory_categories WHERE memory_id = ?", (memory_id,))
             # Decrement entity_graph weights for the co-occurring pairs to
             # keep the graph from drifting upward across deletes. Staged or
             # superseded records never contributed, so leave the graph alone.
@@ -1145,6 +1160,7 @@ class ScopeStore:
                 self.conn.execute("DELETE FROM entity_graph")
                 self.conn.execute("DELETE FROM vector_embeddings")
                 self.conn.execute("DELETE FROM memory_links")
+                self.conn.execute("DELETE FROM memory_categories")
 
         existing: dict[str, tuple[int, str]] = {
             row["rel_path"]: (row["mtime_ns"], row["sha256"])
@@ -1497,6 +1513,13 @@ class ScopeStore:
     get_dangling_memory_links = memory_links.get_dangling_memory_links
     link_status = memory_links.link_status
 
+    # ------------------------------------------------------------ categories
+    # Derived category namespace paths live in ``memory_categories`` so this
+    # module stays focused on canonical Markdown/SQLite persistence.
+    replace_category_index = category_index.replace_category_index
+    category_subtree_ids = category_index.category_subtree_ids
+    category_namespace = category_index.category_namespace
+
     # ------------------------------------------------------------------ core
 
     def read_core_md(self) -> str:
@@ -1644,6 +1667,7 @@ class ScopeStore:
         )
         links_payload = json.dumps(list(record.links or []), default=str)
         evolution_payload = json.dumps(list(record.evolution or []), default=str)
+        category_rows = category_index.category_rows_for(record.id, record.categories)
         with self.conn:
             self.conn.execute(
                 """
@@ -1731,6 +1755,16 @@ class ScopeStore:
                     utc_now_iso(),
                 ),
             )
+            # Derived category paths are maintained here rather than in a
+            # separate refresh pass so a single write can never leave the
+            # index describing a record that no longer exists in ``memories``.
+            self.conn.execute("DELETE FROM memory_categories WHERE memory_id = ?", (record.id,))
+            if category_rows:
+                self.conn.executemany(
+                    "INSERT OR REPLACE INTO memory_categories(memory_id, path, leaf) "
+                    "VALUES (?, ?, ?)",
+                    category_rows,
+                )
 
     def _replace_fts_row(self, record: MemoryRecord) -> None:
         entities_blob = " ".join(record.entities)

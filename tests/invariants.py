@@ -10,7 +10,9 @@ The laws:
 
 **Law 1 - Markdown <-> SQLite bijection.** Every indexed record has an
 existing Markdown file and a matching ``file_index`` row, and ``sync()`` is a
-no-op (the index and the files agree).
+no-op (the index and the files agree). The derived category index holds exactly
+the ancestor-expanded paths of the record's canonical categories, with the leaf
+flag set only on the authored leaves, and no rows for unknown records.
 
 **Law 2 - Index parity.** Every non-archived record is present in
 ``memories_fts`` (and in ``vector_embeddings`` when ``check_vector_parity`` is
@@ -49,6 +51,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from agent_memory.categories import category_key, category_paths, normalize_categories
 from agent_memory.engine import MemoryEngine
 from agent_memory.memory_links import AUTOMATIC_LIMIT, AUTOMATIC_THRESHOLD, ORIGINS
 from agent_memory.redaction import redact_secrets
@@ -136,6 +139,34 @@ def _scope_violations(
             out.append(f"L1: {memory_id} -> no file_index row for {rel_path}")
         elif file_index[rel_path] != memory_id:
             out.append(f"L1: {memory_id} -> file_index maps {rel_path} to {file_index[rel_path]}")
+
+    # The derived category namespace is part of the bijection: it must hold the
+    # ancestor expansion of canonical frontmatter and nothing else.
+    known_ids = {row[0] for row in indexed}
+    category_rows: dict[str, dict[str, int]] = {}
+    for memory_id, path, leaf in q("SELECT memory_id, path, leaf FROM memory_categories"):
+        if memory_id not in known_ids:
+            out.append(f"L1: memory_categories row for unknown record {memory_id}")
+            continue
+        category_rows.setdefault(memory_id, {})[path] = int(leaf)
+    for memory_id, categories_raw in q("SELECT id, categories FROM memories"):
+        categories = _json_list(categories_raw)
+        if not all(isinstance(item, str) for item in categories):
+            out.append(f"L1: {memory_id} has a non-string category entry")
+            continue
+        expected = {path: 0 for path in category_paths(normalize_categories(categories))}
+        for category in normalize_categories(categories):
+            expected[category_key(category)] = 1
+        actual = category_rows.get(memory_id, {})
+        if actual != expected:
+            missing = sorted(set(expected) - set(actual))
+            stale = sorted(set(actual) - set(expected))
+            detail = f"missing={missing} stale={stale}"
+            if missing or stale:
+                out.append(f"L1: {memory_id} category index drift ({detail})")
+            else:
+                flags = sorted(path for path, leaf in expected.items() if actual[path] != leaf)
+                out.append(f"L1: {memory_id} category leaf flags differ on {flags}")
 
     # --- Law 2: index parity ---------------------------------------------
     non_archived = [row[0] for row in q("SELECT id FROM memories WHERE status != 'archived'")]

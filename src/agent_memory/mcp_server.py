@@ -20,7 +20,6 @@ from agent_memory.engine import MemoryEngine
 mcp = _MCPServerClass("agent-memory")
 
 
-
 def _engine() -> MemoryEngine:
     cwd = os.environ.get("AGENT_MEMORY_CWD") or None
     return MemoryEngine(cwd=cwd)
@@ -41,8 +40,9 @@ def memory_search(
     include_archived: bool = False,
     tier: str | None = None,
     filters: dict[str, Any] | list[Any] | str | None = None,
+    category: str | None = None,
 ) -> str:
-    """Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph)."""
+    """Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). ``category`` scopes the search to one category subtree (``auth`` covers ``auth/oauth``) and is resolved before ranking; an unknown path matches nothing."""
     try:
         tier_value = parse_disclosure_tier(tier)
     except DisclosureError as exc:
@@ -63,6 +63,7 @@ def memory_search(
         as_of=as_of,
         include_archived=include_archived,
         filters=filters,
+        category=category,
     )
     if not results:
         return "No matching memories found."
@@ -334,6 +335,35 @@ def memory_search_replace(
         session_id=session_id,
         agent=agent,
         trust=trust,
+    )
+    return json.dumps(result, indent=2, default=str)
+
+
+@mcp.tool()
+def memory_grep(
+    pattern: str,
+    scope: Literal["project", "global", "all"] | None = None,
+    regex: bool = False,
+    ignore_case: bool = False,
+    context: int = 0,
+    limit: int = 200,
+) -> str:
+    """Search canonical memory Markdown for a literal (or regex) pattern.
+
+    Unlike ``memory_search`` this reads the Markdown files on disk instead of
+    the derived index: no ranking, no embeddings, no eligibility filtering, and
+    a scope that was never synced is still searched. Matched lines are redacted
+    before they are returned, and ``truncated`` reports whether the ``limit``
+    cap was reached.
+    """
+    eng = _engine()
+    result = eng.grep(
+        pattern,
+        scope=scope or "all",
+        regex=regex,
+        ignore_case=ignore_case,
+        limit=limit,
+        context=context,
     )
     return json.dumps(result, indent=2, default=str)
 

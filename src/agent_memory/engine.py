@@ -9,6 +9,7 @@ from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from typing import Any, Literal
 
+from agent_memory.category_index import category_namespace
 from agent_memory.config import DEFAULT_GITIGNORE, MemoryConfig, load_config, resolve_project_root
 from agent_memory.consolidate import (
     compute_record_heat,
@@ -33,6 +34,7 @@ from agent_memory.disclosure import (
 )
 from agent_memory.embeddings import get_embedding_provider
 from agent_memory.graph_surface import inspect_memory_graph
+from agent_memory.grep_surface import MAX_RESULTS, grep_memories
 from agent_memory.logging import record_analytics_event, trace_context
 from agent_memory.models import (
     CandidateAtom,
@@ -324,6 +326,7 @@ class MemoryEngine:
         as_of: str | None = None,
         include_archived: bool = False,
         filters: Any = None,
+        category: str | None = None,
     ) -> list[SearchResult]:
         with trace_context("engine.search", query_len=len(query), scope=scope or "all"):
             record_analytics_event("memory.search", {"scope": scope or "all", "type": type_filter})
@@ -338,6 +341,7 @@ class MemoryEngine:
                 as_of=as_of,
                 include_archived=include_archived,
                 filters=filters,
+                category=category,
             )
 
     def search_formatted(
@@ -351,6 +355,7 @@ class MemoryEngine:
         include_archived: bool = False,
         tier: DisclosureTier | None = None,
         filters: Any = None,
+        category: str | None = None,
     ) -> str:
         results = self.search(
             query=query,
@@ -360,6 +365,7 @@ class MemoryEngine:
             as_of=as_of,
             include_archived=include_archived,
             filters=filters,
+            category=category,
         )
         budget = max_tokens or self.config.retrieval.auto_recall_budget_tokens
         return format_results_within_budget(
@@ -393,6 +399,83 @@ class MemoryEngine:
             direction=direction,
             record_recommendations=record_recommendations,
         )
+
+    def categories(
+        self,
+        prefix: str | None = None,
+        *,
+        scope: Literal["project", "global", "all"] = "all",
+    ) -> dict[str, Any]:
+        """List the derived category namespace, optionally scoped to a subtree.
+
+        Reports each node's path, depth, how many records are filed directly at
+        it and how many are anywhere inside it. Read-only: it reconciles the
+        derived index and never touches canonical Markdown. An explicit project
+        scope that does not exist is an error rather than a global fallback.
+        """
+        result: dict[str, Any] = {"ok": True, "scopes": []}
+        for store in self.active_stores(scope=scope):
+            nodes = category_namespace(store, prefix)
+            result["scopes"].append({"scope": store.scope, "nodes": nodes, "count": len(nodes)})
+        if not result["scopes"]:
+            return {"ok": False, "error": "scope_unavailable"}
+        result["total"] = sum(int(item["count"]) for item in result["scopes"])
+        return result
+
+    def grep(
+        self,
+        pattern: str,
+        *,
+        scope: Literal["project", "global", "all"] = "all",
+        regex: bool = False,
+        ignore_case: bool = False,
+        limit: int = MAX_RESULTS,
+        context: int = 0,
+    ) -> dict[str, Any]:
+        """Search canonical memory Markdown for a literal (or regex) pattern.
+
+        Reads the files on disk rather than the derived index, so it works on a
+        scope that was never synced and can never be stale. Matched lines are
+        redacted before they are returned.
+        """
+        if not pattern:
+            return {"ok": False, "error": "empty_pattern"}
+        if scope == "all":
+            scope_dirs = [store.scope_dir for store in self.active_stores(scope="all")]
+        else:
+            store = self.target_store(scope)
+            if store is None:
+                return {"ok": False, "error": "scope_unavailable", "scope": scope}
+            scope_dirs = [store.scope_dir]
+
+        merged: list[dict[str, Any]] = []
+        skipped: list[dict[str, str]] = []
+        truncated = False
+        for scope_dir in scope_dirs:
+            try:
+                report = grep_memories(
+                    scope_dir,
+                    pattern,
+                    regex=regex,
+                    ignore_case=ignore_case,
+                    limit=limit,
+                    context=context,
+                )
+            except ValueError as exc:
+                return {"ok": False, "error": "invalid_pattern", "detail": str(exc)}
+            merged.extend(report["matches"])
+            skipped.extend(report["skipped"])
+            truncated = truncated or bool(report["truncated"])
+        merged.sort(key=lambda item: (str(item["memory_id"]), int(item["line"])))
+        return {
+            "ok": True,
+            "pattern": pattern,
+            "regex": bool(regex),
+            "ignore_case": bool(ignore_case),
+            "matches": merged[:limit],
+            "truncated": truncated,
+            "skipped": sorted(skipped, key=lambda item: item["path"]),
+        }
 
     def recall(
         self, entity: str, limit: int = 20, tier: DisclosureTier | None = None

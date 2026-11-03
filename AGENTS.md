@@ -7,12 +7,13 @@
 ## Architecture & Data Flow
 
 - **Source of truth**: Markdown with YAML frontmatter under `.agent-memory/memories/` (`semantic/`, `episodic/`, `skills/`, `staging/`, `archive/`, `core.md`).
-- **Derived index**: `.agent-memory/memory.db` (SQLite WAL) — `memories`, `memories_fts` (FTS5), `file_index`, `entity_graph`, `vector_embeddings`, `memory_links`, `recall_events`.
+- **Derived index**: `.agent-memory/memory.db` (SQLite WAL) — `memories`, `memories_fts` (FTS5), `file_index`, `entity_graph`, `vector_embeddings`, `memory_links`, `memory_categories`, `recall_events`.
 - **Sync**: `ScopeStore.sync()` compares `(rel_path, mtime_ns, sha256)` against `file_index`, re-indexes changed/added, removes deleted, reconciles skill sidecars, retracts ineligible core bullets, rebuilds derived links.
 - **Embeddings**: `EmbeddingProvider` (fastembed if installed, else deterministic hash embedding, dim=384). Vectors persist with a frozen `EmbeddingSpace` identity; mismatched spaces are never compared.
-- **Retrieval**: `hybrid_search` runs FTS + entity recall + vector + one link-hop expansion, then RRF fusion with project-scope boost, then deterministic rerank. Filters archived/staged/superseded.
-- **Consolidation**: L0 transcript capture → L1 MCP extraction → L2/L3 ingestion gates; ingress scan quarantines suspicious atoms; lazy merge at cosine≥0.88 / jaccard≥0.75.
-- **Corrections**: same-ID amendments with pending proposals, supersession with predecessor closure, managed content changes, reentrant `scope_mutation` lock.
+- **Retrieval**: `hybrid_search` runs FTS + entity recall + vector + one link-hop expansion, then RRF fusion with project-scope boost, then deterministic rerank, then optional composable filters (`filters.py`). Filters archived/staged/superseded/expired, plus records an active successor invalidated on current reads. A `category` scope resolves before ranking and before link seeds, from the derived `memory_categories` table (`categories.py`, `category_index.py`).
+- **Literal grep**: `grep_surface.py` searches canonical Markdown directly (no index, no ranking) for `memory grep` / `memory_grep`.
+- **Consolidation**: L0 transcript capture → L1 MCP extraction → L2/L3 ingestion gates; ingress scan quarantines suspicious atoms; lazy merge at cosine≥0.88 / jaccard≥0.75. The Stop hook can queue a session to a durable `queue/` directory and return immediately (`--async-consolidation`), drained by a detached worker.
+- **Corrections**: same-ID amendments with pending proposals, supersession with predecessor closure, managed content changes, reentrant `scope_mutation` lock. Self-edit MCP tools (`memory_edit`, `memory_search_replace`) reuse the same gates.
 - **Engine facade**: `MemoryEngine` (engine.py) coordinates global + optional project `ScopeStore` instances and the shared embedding provider.
 
 ## Key Directories
@@ -75,6 +76,8 @@ uv pip install -e ".[dev]"
 - `src/agent_memory/cli.py` — `memory` CLI (`main`).
 - `src/agent_memory/mcp_server.py` — MCP stdio server.
 - `src/agent_memory/retrieval.py`, `embedding_index.py`, `embeddings.py` — search.
+- `src/agent_memory/categories.py`, `category_index.py` — category namespace (pure path rules + derived table).
+- `src/agent_memory/grep_surface.py` — literal search over canonical Markdown.
 - `src/agent_memory/consolidate.py`, `corrections.py`, `correction_surface.py` — lifecycle.
 - `src/agent_memory/INTERFACES.md` — module interface contract.
 - `docs/ARCHITECTURE.md` — authoritative behavior spec.

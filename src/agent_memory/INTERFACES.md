@@ -87,6 +87,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 **Owned files (ONLY create/edit these files):**
 - `src/agent_memory/embeddings.py`
 - `src/agent_memory/retrieval.py`
+- `src/agent_memory/filters.py`
 - `src/agent_memory/eval_harness.py`
 - `tests/test_retrieval_and_eval.py`
 
@@ -160,6 +161,9 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
   - Applies Reciprocal Rank Fusion (`k = config.rrf_k`), boosting `project` scope over `global` scope (e.g. `1.15x`).
   - Applies deterministic reranking: `rrf_score * type_prior * status_weight * recency_decay * (1.0 + 0.25 * math.log1p(record.recall_count)) * (0.85 ** record.ignored_count)`.
   - Filters out `status in ("archived", "staged")` and `superseded_by is not None`.
+  - Applies the optional `filters` argument (see `filters.py`) after ranking, so filtering narrows an already-ranked set without re-scoring it.
+  - Resolves the optional `category` scope after every channel has contributed and *before* ranking and before link-expansion seeds, so an out-of-scope record can neither earn RRF rank nor drag its neighbours in on a one-hop edge. An unknown path narrows to nothing, an empty path means "no scope", and `as_of` reads are unscoped.
+  - On a current read only, drops records that an active (non-`staged`) successor invalidates, using the `invalidates` edges in `memory_links`. `as_of` and `include_archived` reads skip that drop so retired content stays reachable.
 - `format_results_within_budget(results: list[SearchResult], max_tokens: int = 800, project_name: str | None = None, tier: DisclosureTier | None = None) -> str`
 - `build_session_start_bundle(project_store: ScopeStore | None, global_store: ScopeStore | None, touched_files: list[str] | None = None, task_hint: str | None = None, max_tokens: int = 1500) -> dict[str, Any]`:
   - Stratified session-start bundle (Section 8):
@@ -169,6 +173,34 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
     - Up to 2 global preferences
     - Suppresses memories in `get_recent_ignored_ids(last_n_sessions=2)` (novelty check).
     - Returns `{"text": formatted_bundle, "injected_ids": [...], "sections": {...}}`.
+
+### Contract for `src/agent_memory/filters.py`
+- `parse_filter(value: Any) -> Any`: accepts `None`, a JSON string (or a bare `key=value` string), or an already-decoded object.
+- `matches(record: Any, filters: Any) -> bool`: pure, deterministic, SQL-free evaluation of a filter against a record. Supports implicit-AND lists and maps, `and`/`or`/`not` (plus `$and`/`$or`/`$not` and `all`/`any`/`none`), single `{"field", "op", "value"}` conditions, equality shorthand, operator dicts (`eq`, `ne`, `in`, `nin`, `contains`, `gt`, `gte`, `lt`, `lte`, `exists`, `startswith`, `endswith`, `regex`), dotted metadata paths (`metadata.env`) and metadata shorthand.
+
+### Contract for `src/agent_memory/categories.py`
+- Pure, dependency-free path rules shared by every consumer. No I/O, no SQL.
+- `normalize_category(value) -> str`: trims, collapses whitespace around `/` segments, drops empty segments. Casing is **preserved** (display is canonical), and a leading/trailing `/` is dropped.
+- `normalize_categories(value) -> list[str]`: accepts `None`, a single string or an iterable; order-preserving dedupe on the case-folded key.
+- `category_key(value) -> str`: the case-folded comparison form of one category.
+- `category_paths(categories) -> list[str]`: the ancestor expansion, sorted. `["auth/oauth"]` yields `["auth", "auth/oauth"]`.
+- `subtree_matches(category, prefix) -> bool`: `prefix` matches `category` when it equals it or is an ancestor of it, compared case-insensitively. An empty `prefix` matches nothing, so an empty scope can never silently mean "everything".
+
+### Contract for `src/agent_memory/category_index.py`
+- Derived namespace table `memory_categories(memory_id, path, leaf)` with a `path` index. Disposable state: rebuilt by `sync(rebuild=True)`, by `rebuild_derived_state` and by `replace_category_index`; never written to canonical Markdown.
+- `ensure_category_index_schema(conn)`: additive `CREATE TABLE IF NOT EXISTS` + index, so an existing database is migrated in place.
+- `category_rows_for(memory_id, categories) -> list[tuple[str, str, int]]`: pure, transaction-free `(id, path, leaf)` expansion, so a caller already inside a write transaction maintains the index without opening a nested one. `leaf` is 1 only on the record's own full path.
+- `category_subtree_ids(store, prefix) -> set[str]`: one exact-match indexed lookup. Unknown or empty prefix returns an empty set.
+- `category_namespace(store, prefix=None) -> list[dict]`: one statement, filtered in Python through `subtree_matches` so no `LIKE` pattern is built from caller input. Each node reports `path`, `depth`, `records` (filed directly) and `subtree_records` (anywhere inside). No `prefix` lists the whole tree; a prefix naming no node returns `[]`.
+- `ScopeStore` exposes these as methods (`replace_category_index`, `category_subtree_ids`, `category_namespace`) and maintains the rows inside `_replace_db_row`'s existing transaction, plus on `delete_record`.
+
+### Contract for `src/agent_memory/grep_surface.py`
+- `grep_memories(scope_dir, pattern, *, regex=False, ignore_case=False, limit=MAX_RESULTS, context=0, status=None) -> dict`: literal (or `--regex`) search over canonical Markdown in one scope.
+  - Reads through `iter_canonical_paths` / `parse_canonical_file`: the derived index is never opened, created or trusted, so a hand-edited file and a never-indexed scope both still answer.
+  - No ranking, no embeddings, no eligibility filtering — a `staged` record is still greppable.
+  - Returns `ok`, `pattern`, `regex`, `ignore_case`, `scanned_files`, `matches` (`memory_id`, `rel_path`, `summary`, `status`, `categories`, `line`, `text`), `truncated` and `skipped` (`path` + stable reason).
+  - Every returned line is redacted again, because a grep result is quoted verbatim into an agent's context.
+  - Malformed files are skipped with the canonical parser's reason code rather than parsed permissively. `limit` caps matches (and therefore files read); `context` is clamped to `MAX_CONTEXT_LINES = 5`. An empty pattern or an invalid regex raises `ValueError`.
 
 ### Contract for `src/agent_memory/eval_harness.py`
 - `run_eval(fixtures_path: Path | str | None = None) -> dict[str, Any]`:
@@ -249,9 +281,9 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 ## Lead Agent (`lead`)
 **Owned files:**
 - `src/agent_memory/engine.py` (High-level `MemoryEngine` unifying `project_store` + `global_store` + all MCP/CLI operations + `explain(memory_id)`)
-- `src/agent_memory/mcp_server.py` (MCP stdio server exposing `memory_search`, `memory_recall`, `memory_add`, `memory_correct`, `memory_forget`, `memory_dispute`, `memory_promote`, `memory_consolidate`, `memory_review`)
+- `src/agent_memory/mcp_server.py` (MCP stdio server exposing `memory_search`, `memory_recall`, `memory_add`, `memory_correct`, `memory_forget`, `memory_dispute`, `memory_promote`, `memory_consolidate`, `memory_review`, `memory_edit`, `memory_search_replace`, `memory_grep`)
 - `src/agent_memory/install.py` (Multi-agent installer behind `memory install`/`uninstall`: per-agent MCP/hook dialects, detection, backups, dry-run, `--check` status, opt-in `--rules` managed instruction blocks)
-- `src/agent_memory/cli.py` (CLI `memory` with 28 subcommands: `search`, `recall`, `add`, `correct`, `forget`, `dispute`, `promote`, `consolidate`, `telemetry`, `review`, `sync`, `remote-sync`, `explain`, `graph`, `snapshot`, `doctor`, `drill-down`, `evolve-skill`, `session-start`, `gc`, `import-docs`, `import-transcripts`, `eval`, `adapter-config`, `install`, `uninstall`, `hook`, `watch`)
+- `src/agent_memory/cli.py` (CLI `memory` with 30 subcommands: `search`, `recall`, `add`, `correct`, `forget`, `dispute`, `promote`, `consolidate`, `telemetry`, `review`, `sync`, `remote-sync`, `explain`, `graph`, `snapshot`, `doctor`, `drill-down`, `evolve-skill`, `session-start`, `gc`, `import-docs`, `import-transcripts`, `eval`, `adapter-config`, `install`, `uninstall`, `hook`, `watch`, `categories`, `grep`)
 - `tests/test_surface_and_wire.py` (End-to-end integration tests)
 - `tests/test_install_adapters.py` (Installer + adapter dialect tests)
 
