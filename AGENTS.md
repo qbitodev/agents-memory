@@ -21,9 +21,10 @@
 - `src/agent_memory/` — package source (Python 3.11+).
 - `tests/` — flat pytest functions + `invariants.py` oracle (7 laws).
 - `scripts/` — quality gate, docs gen, release, requirements sync, validation.
-- `docs/` — ARCHITECTURE.md, ROADMAP.md, ADAPTERS.md, CLI_AND_MCP_REFERENCE.md, RUNBOOKS.md.
+- `docs/` — ARCHITECTURE.md, ROADMAP.md, ADAPTERS.md, CLI_AND_MCP_REFERENCE.md, RUNBOOKS.md, MEMORY_PROJECT_COMPARISON.md.
 - `examples/` — demo workflow + hook scripts.
-- `benchmarks/` — eval harness + fixtures.
+- `benchmarks/` — eval harness + fixtures + `results/` (measured comparison reports).
+- `conformance/` — development-only cross-project suite (behavioural contract, retrieval benchmark, peer adapters). Not shipped in the wheel; never changes engine behaviour.
 - `.github/` — CODEOWNERS, PR/issue templates (no CI workflows; gate is local).
 
 ## Development Commands
@@ -93,10 +94,11 @@ uv pip install -e ".[dev]"
 
 ## Testing & QA
 
-- Framework: pytest ≥8, `pythonpath = ["src"]`, `testpaths = ["tests"]`.
+- Framework: pytest ≥8, `pythonpath = ["src", "."]`, `testpaths = ["tests"]`.
 - Tests MUST be flat `def test_*` functions only — no `class Test*` wrappers.
 - Invariant oracle: `tests/invariants.py` (`assert_memory_invariants`, `collect_violations`) — 7 laws covering Markdown↔SQLite bijection, index parity, zero secret leakage, provenance/L3 uniqueness, retrieval/budget, nonrecursive revision history, derived-link integrity.
 - Coverage gate: `--cov=agent_memory --cov-fail-under=65` (branch=false).
 - Stateful property-style invariant checks across many modules; use `store.count_queries(max_queries=..., max_n_plus_one=...)` to guard N+1 regressions.
 - Benchmarks: `benchmarks/run_benchmark.py` runs eval harness vs Section 15 scorecard targets (recall@5, precision@5, p95 latency 75ms); requires FTS5.
+- Cross-project comparison: `.venv/bin/python -m conformance --adapter agent-memory` runs the shared behavioural contract and the shared retrieval benchmark against this engine; `--all` additionally runs the peer adapters that have an interpreter (`--peer-python NAME=PATH`) or a binary (`--xerj-binary PATH`). Exit codes: 0 = executed and clean, 1 = executed failures, 2 = invalid request / nothing executable.
 - Examples: `examples/demo_workflow.py` (`run_demo(tmp_root=...)`) exercises 6 staged operations in an isolated temp workspace with no network.

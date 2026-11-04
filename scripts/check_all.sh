@@ -25,8 +25,8 @@ run_step() {
     printf '    [timing] %s: %dms\n' "$title" "$elapsed_ms"
 }
 
-run_step "ruff lint" "$BIN/ruff" check src tests benchmarks examples scripts
-run_step "ruff format check" "$BIN/ruff" format --check src tests benchmarks examples scripts
+run_step "ruff lint" "$BIN/ruff" check src tests benchmarks examples scripts conformance
+run_step "ruff format check" "$BIN/ruff" format --check src tests benchmarks examples scripts conformance
 run_step "mypy --strict" "$BIN/mypy" --strict src/agent_memory
 run_step "vulture dead code" "$BIN/vulture" src/agent_memory --min-confidence 80
 run_step "deptry dependency check" "$BIN/deptry" src

@@ -7,6 +7,17 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- **Cross-project conformance and retrieval comparison**: a development-only
+  `conformance/` package that runs one shared behavioural contract and one
+  shared retrieval benchmark against this engine and against real peer
+  implementations, each in its own interpreter. Four engines are executable
+  here — this repository, the Tigerless `agent-memory` core, Semantica's
+  `AgentMemory` and the Xerj agent-memory REST API — while all eleven cloned
+  projects are covered by a source-backed review in
+  `docs/MEMORY_PROJECT_COMPARISON.md`. The suite is a development tool: it is
+  not part of the production wheel and it does not change engine behaviour.
+  `benchmarks/fixtures/memory_comparison.json` is a synthetic 40-record /
+  24-query corpus; `benchmarks/results/` holds the measured reports.
 - **Composable search filters** for `memory search --filter` (repeatable; repeated
   flags are AND-ed) and the `memory_search` MCP tool (`filters`). A filter is
   `None`, a JSON string, a list (implicit AND), a logical combination

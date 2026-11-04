@@ -221,6 +221,24 @@ behavior when the new option is omitted.
 - Every matched line is redacted again before it is returned, malformed files
   are skipped with a stable reason, and `truncated` marks a capped answer.
 
+### Cross-project comparison and shared benchmark
+- `conformance/` is a development-only package that runs one shared behavioural
+  contract and one shared retrieval benchmark against this engine and against
+  real peer implementations, each in its own interpreter. It is not shipped in
+  the wheel and it changes no engine behaviour.
+- Executable here: this repository, the Tigerless `agent-memory` core,
+  Semantica's `AgentMemory` and the Xerj agent-memory REST API. The other
+  eight cloned projects are covered by a source-backed review only — their
+  documented quality paths need provider credentials, model downloads or a
+  service stack that a credential-free local run cannot provide.
+- `benchmarks/fixtures/memory_comparison.json` is a synthetic 40-record /
+  24-query corpus with explicit gold ids; the measured reports land in
+  `benchmarks/results/`.
+- The comparison, the feature matrix and the prioritised adoption shortlist
+  live in [`docs/MEMORY_PROJECT_COMPARISON.md`](MEMORY_PROJECT_COMPARISON.md).
+  **No engine change is authorised by that shortlist yet**: the shortlist is a
+  decision, this work is the evidence for it.
+
 ## 2. Highlights in 0.3.0 (since 0.2.0)
 
 | Area | Addition |
