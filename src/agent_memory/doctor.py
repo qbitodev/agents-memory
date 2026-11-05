@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_memory.canonical_files import CanonicalFile, iter_canonical_paths, parse_canonical_file
+from agent_memory.categories import category_key, category_paths, normalize_categories
 from agent_memory.config import MemoryConfig, load_config
 from agent_memory.core_ownership import CORE_BULLET_MAX_LINES, core_content_lines
 from agent_memory.eligibility import is_eligible
@@ -275,10 +276,22 @@ def _load_canonical_files(scope_dir: Path) -> tuple[list[CanonicalFile], list[Ca
 # ---------------------------------------------------------------------------
 
 
+def _link_detail(relations: set[str], vias: set[str]) -> str:
+    return f"relation={','.join(sorted(relations))};via={','.join(sorted(vias))}"
+
+
 def _check_links(records: list[MemoryRecord]) -> list[Finding]:
+    """Report each unresolved authored target once per source record.
+
+    One reference can be expressed by several edges: a ``supersedes`` target
+    yields both the ``supersedes`` and the ``invalidates`` temporal edge, and a
+    wikilink can repeat a frontmatter target. Those are distinct graph rows but
+    a single diagnostic problem, so relations and ``via`` markers are folded
+    into one finding per ``(source, target, code)`` triple instead of one
+    finding per edge.
+    """
     known_ids = {record.id for record in records}
-    findings: list[Finding] = []
-    seen: set[tuple[str, str, str]] = set()
+    grouped: dict[tuple[str, str, str], tuple[set[str], set[str]]] = {}
     for record in sorted(records, key=lambda item: (item.rel_path or "", item.id)):
         correction_targets = {
             str(value).strip()
@@ -288,24 +301,25 @@ def _check_links(records: list[MemoryRecord]) -> list[Finding]:
         for edge in authored_edges(record, known_ids):
             if edge.target_id in known_ids:
                 continue
-            correction = edge.target_id in correction_targets
-            key = (
-                edge.source_id,
-                edge.target_id,
-                "correction" if correction else edge.relation,
+            code = (
+                "links.broken_correction"
+                if edge.target_id in correction_targets
+                else "links.broken_explicit"
             )
-            if key in seen:
-                continue
-            seen.add(key)
-            findings.append(
-                Finding(
-                    category="links",
-                    code="links.broken_correction" if correction else "links.broken_explicit",
-                    severity="error" if correction else "warning",
-                    subject=f"{record.id}->{edge.target_id}",
-                    detail=f"relation={edge.relation};via={edge.via}",
-                )
+            relations, vias = grouped.setdefault((code, record.id, edge.target_id), (set(), set()))
+            relations.add(edge.relation)
+            vias.add(edge.via)
+    findings: list[Finding] = []
+    for (code, source_id, target_id), (relations, vias) in sorted(grouped.items()):
+        findings.append(
+            Finding(
+                category="links",
+                code=code,
+                severity="error" if code == "links.broken_correction" else "warning",
+                subject=f"{source_id}->{target_id}",
+                detail=_link_detail(relations, vias),
             )
+        )
     return findings
 
 
@@ -631,6 +645,7 @@ def _check_drift(
 
         records = [item.record for item in files if item.record is not None]
         findings.extend(_check_index_rows(connection, files))
+        findings.extend(_check_category_rows(connection, records))
         findings.extend(_check_vectors(connection, records, provider))
         findings.extend(_check_link_rows(connection, records, provider))
         return findings, None
@@ -695,6 +710,97 @@ def _check_index_rows(connection: sqlite3.Connection, files: list[CanonicalFile]
     for rel_path in sorted(rows):
         if rel_path not in on_disk:
             findings.append(Finding("drift", "drift.index_orphan", "warning", rel_path))
+    return findings
+
+
+def _check_category_rows(
+    connection: sqlite3.Connection,
+    records: list[MemoryRecord],
+) -> list[Finding]:
+    """Compare the derived category index against canonical frontmatter.
+
+    The index is a bijection of what each record authored, expanded with its
+    ancestor paths: a missing row hides a record from its own subtree, a stale
+    row answers for a record that no longer claims the path, and a wrong leaf
+    flag misreports what is filed directly at a node. The same expectation the
+    invariant oracle derives, so a scope the oracle would reject is a scope the
+    doctor reports and ``--fix`` repairs.
+    """
+    findings: list[Finding] = []
+    tables = {
+        str(row["name"])
+        for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")
+    }
+    if "memory_categories" not in tables:
+        findings.append(
+            Finding(
+                "drift",
+                "drift.index_unavailable",
+                "error",
+                "memory.db",
+                "schema_missing:memory_categories",
+            )
+        )
+        return findings
+
+    indexed: dict[str, dict[str, int]] = {}
+    for row in connection.execute("SELECT memory_id, path, leaf FROM memory_categories"):
+        indexed.setdefault(str(row["memory_id"]), {})[str(row["path"])] = int(row["leaf"])
+    known_ids = {record.id for record in records}
+
+    for record in sorted(records, key=lambda item: item.id):
+        expected = {path: 0 for path in category_paths(normalize_categories(record.categories))}
+        for category in normalize_categories(record.categories):
+            expected[category_key(category)] = 1
+        actual = indexed.get(record.id, {})
+        if actual == expected:
+            continue
+        missing = sorted(set(expected) - set(actual))
+        stale = sorted(set(actual) - set(expected))
+        flags = sorted(
+            path for path in set(expected) & set(actual) if actual[path] != expected[path]
+        )
+        if missing:
+            findings.append(
+                Finding(
+                    "drift",
+                    "drift.category_missing",
+                    "warning",
+                    record.id,
+                    "paths=" + ",".join(missing),
+                )
+            )
+        if stale:
+            findings.append(
+                Finding(
+                    "drift",
+                    "drift.category_stale",
+                    "warning",
+                    record.id,
+                    "paths=" + ",".join(stale),
+                )
+            )
+        if flags:
+            findings.append(
+                Finding(
+                    "drift",
+                    "drift.category_leaf",
+                    "warning",
+                    record.id,
+                    "paths=" + ",".join(flags),
+                )
+            )
+
+    for memory_id in sorted(set(indexed) - known_ids):
+        findings.append(
+            Finding(
+                "drift",
+                "drift.category_orphan",
+                "warning",
+                memory_id,
+                "paths=" + ",".join(sorted(indexed[memory_id])),
+            )
+        )
     return findings
 
 

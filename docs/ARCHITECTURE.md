@@ -57,19 +57,22 @@ The provenance flags `--agent` and `--session-id` (on `add` and `consolidate`) a
 
 Two console scripts — `agent-memory` and `agent-memory-mcp` — both resolve to `agent_memory.mcp_server:main` and start the same stdio server. Either name may be used in an agent's MCP config; `memory adapter-config` emits `agent-memory-mcp`.
 
-The server exposes 9 tools: `memory_search`, `memory_recall`, `memory_add`, `memory_correct`, `memory_forget`, `memory_dispute`, `memory_promote`, `memory_consolidate`, `memory_review`.
+The server exposes 12 tools: `memory_search`, `memory_recall`, `memory_add`, `memory_correct`, `memory_forget`, `memory_dispute`, `memory_promote`, `memory_consolidate`, `memory_review`, `memory_edit`, `memory_search_replace`, `memory_grep`.
 
 Parameters that carry provenance and payloads:
 
-- `memory_search(query, type?, scope?, limit?, as_of?, include_archived?, tier?)` — with a `tier` (`l0`/`l1`/`l2`) the tool returns the shared disclosure projection as JSON; omitted keeps the legacy text injection output. An invalid tier returns `{"ok": false, "error": "invalid_tier"}`.
+- `memory_search(query, type?, scope?, limit?, as_of?, category?, filters?, include_archived?, tier?)` — `filters` is the composable filter AST described in the retrieval pipeline, applied after ranking; `category` scopes the search to a category subtree, resolved before ranking (Section 5.9). With a `tier` (`l0`/`l1`/`l2`) the tool returns the shared disclosure projection as JSON; omitted keeps the legacy text injection output. An invalid tier returns `{"ok": false, "error": "invalid_tier"}`.
 - `memory_recall(entity?, limit?, drill_down_id?, context_turns?, tier?, memory_content?, start_line?, end_line?, scope?)` — `tier` projects the entity recall. `drill_down_id` alone keeps the legacy transcript anchor/context output; `drill_down_id` with `memory_content=true` slices that memory's canonical content instead and returns the `id`/`scope`/`version`/`total_lines`/range envelope.
-- `memory_add(content, type?, scope?, confidence?, trust?, entities?, session_id?, agent?)` — `session_id` and `agent` (both default `mcp`) are the MCP counterparts of `memory add --session-id` / `--agent`. `trust` defaults to `user`; it is recorded provenance, not authentication, and never bypasses scanning.
+- `memory_add(content, type?, scope?, confidence?, trust?, entities?, categories?, metadata?, expires_at?, ttl_policy?, session_id?, agent?)` — `session_id` and `agent` (both default `mcp`) are the MCP counterparts of `memory add --session-id` / `--agent`. `trust` defaults to `user`; it is recorded provenance, not authentication, and never bypasses scanning. `categories`/`metadata`/`expires_at`/`ttl_policy` mirror the CLI flags, and expiry makes the record ineligible for retrieval once elapsed.
+- `memory_edit(target, summary?, body?, entities?, categories?, metadata?, scope?, reason?, actor?, session_id?, agent?, trust?)` — patches an existing record; omitted fields are preserved. Target resolution and the amendment/pending-proposal gates are the shared correction surface's, so a verified, core-backed, already-reviewed or scanner-positive target returns a pending proposal for `memory_review` instead of changing approved content.
+- `memory_search_replace(target, search_pattern, replace_text, scope?, reason?, actor?, session_id?, agent?, trust?)` — replaces every occurrence of one literal pattern inside one record's body. An empty pattern, a pattern that does not occur (`pattern_not_found`) and an unknown or ambiguous target all fail without mutation.
+- `memory_grep(pattern, scope?, regex?, ignore_case?, context?, limit?)` — literal (or `--regex`) search over canonical Markdown; see Section 5.9. `scope` defaults to `all`. It is a read over files, not over the index, so it answers for a scope that has never been indexed.
 - `memory_correct(target, content?, mode?, scope?, summary?, body?, entities?, reason?, actor?, session_id?, agent?, trust?)` — `target` is an exact ID or a query matching exactly one active record. `mode` is `amend` or `supersede`. Ambiguous targets, cross-scope ID collisions without `scope`, and an unavailable explicit project scope return an error object without mutation; review-required changes return `pending: true` and are resolved with `memory_review`.
 - `memory_consolidate(session_id?, atoms?, atoms_json?, telemetry?, open_loops?, agent?, scope?)` — `agent` (default `mcp`) is recorded in each ingested atom's provenance. `atoms` accepts a full Tier-1 payload object (`atoms` / `open_loops` / `telemetry` keys); `atoms_json` takes the same payload as a JSON string. MCP clients that JSON-encode complex arguments are pre-parsed by the SDK before validation, so `atoms_json` may arrive already decoded — the JSON string and the decoded object are both accepted.
 
 ### Hook events
 
-`memory hook <event>` handles four lifecycle events: `session-start`, `pre-prompt`, `post-response`, `stop`. `stop` is the session-end hook (there is no `session-end` event); it saves the final working state and marks the session `pending_consolidation` for the next consolidation call. Copy-ready wrapper scripts live in `examples/hooks/`, one per event.
+`memory hook <event>` handles four lifecycle events: `session-start`, `pre-prompt`, `post-response`, `stop`. `stop` is the session-end hook (there is no `session-end` event); it saves the final working state and marks the session `pending_consolidation` for the next consolidation call. With `--async-consolidation` the `stop` event instead queues the session and spawns the detached worker, returning `status: "queued"` immediately (Section 5.8); the other three events ignore the flag. Copy-ready wrapper scripts live in `examples/hooks/`, one per event.
 
 ## Data model
 
@@ -85,6 +88,8 @@ level: L1                       # L1 (atom) | L2 (scenario) | L3 (core)
 status: verified                # provisional | verified | staged | archived
 scope: project                  # global | project
 entities: [repo:api, topic:auth, path:src/auth/jwt.py]
+categories: [security, auth]    # authored labels, order-preserving dedupe
+metadata: {env: prod, team: core}   # free-form key/value, redacted like content
 source:
   agent: claude-code
   session_id: ses_8f3a
@@ -99,6 +104,7 @@ superseded_by: null
 links: []                       # authored outgoing links (target ID + relation)
 evolution: []                   # authored evolution history (target ID + relation)
 ttl_policy: permanent           # session | 30d | 90d | permanent
+expires_at: null                # explicit ISO expiry, overrides ttl_policy
 version: 1
 trigger: {tool: docker, error_class: port-conflict}   # procedural skills only
 success_rate: 1.0               # procedural skills only
@@ -116,6 +122,8 @@ Field semantics:
 | `level` | Distillation tier: `L1` atom, `L2` merged scenario, `L3` core |
 | `status` | `provisional` (auto-indexed, decays), `verified` (trusted), `staged` (pending human review), `archived` (cold) |
 | `entities` | `kind:value` tags (`path:…`, `repo:…`, `topic:…`, `error:…`, `symbol:…`, `tool:…`) feeding FTS and the entity graph |
+| `categories` | Authored labels (repeatable flag, order-preserving dedupe). A `/` makes a label a path and its ancestors are derived, not authored (Section 5.9). Serialized only when non-empty, so legacy files are unchanged. Redacted, scanned and fingerprinted like content |
+| `metadata` | Free-form key/value map, serialized only when non-empty. Dotted lookups (`metadata.env`) address one key in filters. Values are redacted and scanned, and the whole map is part of the payload-bound approval fingerprint |
 | `source` | Provenance: which agent, session, turn, and extraction confidence produced the record |
 | `source.trust` | Claimed origin: `user`, `verified_agent`, `transcript`, or `untrusted` (legacy records default to `untrusted`) |
 | `security_findings` / `security_scan` | Scanner results and scope-relative script identity/presence/content hashes. `security_scan` also holds the payload-bound `approval` fingerprint (record fields + scripts + scanner + findings), `review_required` reason, and `changed_fields`. Only codes/hashes are stored, never matched text or script bytes |
@@ -126,6 +134,7 @@ Field semantics:
 | `pending_amendment` | Proposal for a reviewed target: proposal ID, base version/content fingerprint, redacted proposed content, reason/actor/time and scanner findings. The approved content/status/version stay unchanged until review |
 | `correction_kind` | `supersede` on new-ID replacements, distinguishing them from L3 promotion clones that also carry `supersedes` |
 | `links` / `evolution` | Authored graph metadata: exact same-scope target IDs plus optional relation/reason. Serialized only when present, so legacy files are unchanged. Automatic neighbors are never written here |
+| `ttl_policy` / `expires_at` | Expiry. `ttl_policy` is `session` (one day), `90d`, `permanent`, or `Nd`; `expires_at` is an explicit ISO timestamp that overrides the policy. An elapsed expiry makes the record ineligible everywhere retrieval, bundles, skill matching and graph endpoints share one policy; `memory gc` archives expired non-staged records (Section 5.7). Records without the field read as `permanent` |
 | `trigger` / `success_rate` / `version` | Skill metadata (Section 6) |
 
 Supporting records: `CandidateAtom` (schema-validated L1 extraction atom), `TelemetryItem` (`used | ignored | harmful` recall feedback), `SearchResult` (ranked hit with RRF score and matched channels), and `SessionWorkingState` (crash-recoverable working memory mirrored to `working/<session_id>.json`).
@@ -150,6 +159,10 @@ The projection never serializes `revisions`, `pending_amendment`, `links` or `ev
 
 Memory-content drill-down (`memory drill-down <id> --content` / MCP `memory_recall` with `drill_down_id` and `memory_content=true`) slices canonical memory content rather than transcript turns. Ranges are 1-based inclusive over redacted content lines, blank lines are preserved, an end past EOF clips and a start past EOF returns an empty slice. Malformed, zero, negative and reversed ranges fail. One slice is bounded to `MAX_SLICE_LINES = 200`; wider requests are clipped and report `truncated` with `next_start`. The envelope reports `id`, `scope`, `version`, `total_lines` and the effective range. IDs are validated as exact IDs and are never opened as paths. The legacy transcript anchor/context mode is unchanged.
 
+### Self-edit surfaces
+
+Two MCP tools let an agent edit a memory it already owns, and both are correction surfaces rather than raw writers. `memory_edit` patches a target's summary, body, entities, categories and/or metadata (omitted fields are preserved); `memory_search_replace` replaces every occurrence of one literal pattern inside a target's body and reports a `pattern_not_found` error when nothing matches, so a typo cannot silently rewrite nothing. Both resolve their target through `correction_surface.resolve_correction_target` — an exact ID, or a query that resolves to exactly one active memory, never a ranked guess — so a cross-scope ID collision without an explicit scope fails without mutation. Both then route through `correct`, which means the same gates apply as everywhere else: a clean provisional non-core target amends in place with one canonical revision, while a verified, core-backed, already-reviewed or scanner-positive target files a payload-bound `pending_amendment` for `memory review` instead of changing approved content. Categories and metadata are redacted and scanned before storage and are part of the approval fingerprint.
+
 Revisions cover changes performed through the system. An arbitrary external edit to a Markdown file cannot reconstruct history that was never recorded; the next `sync` sees only the new content. Multi-file transitions use a cooperative per-scope lock under `working/` and explicit recoverable failure results rather than a filesystem-wide transaction.
 
 ### Memory links and embedding neighbors
@@ -170,6 +183,10 @@ Search adds one bounded link channel beside (not instead of) the entity channel.
 `memory graph [id]` (`graph_surface.py`) is the inspection surface. Each node reports its scope, type, status, level, current summary, whether a pending proposal or recorded history exists, the effective embedding space, incoming/outgoing edges (`direction`, `relation`, `origin`, `via`, automatic `score`/backend, `dangling`), unresolved authored links, automatic-neighbor recommendations, and a redacted, bounded projection of authored `evolution`. It never returns bodies, revision snapshots or pending proposal content. Without an ID it reports per-scope edge/origin counts and dangling links. Inspection reconciles only the disposable SQLite index; canonical Markdown is not edited. An explicit unavailable project scope is an error rather than a global fallback, and the same ID in both scopes yields one node per scope with scope-local edges.
 
 The one explicit evolution write is `memory graph <id> --record-recommendations`. It stores at most three recommendations (`target`, `relation: recommends`, effective `score`/`backend`, timestamp) in the inspected record's own `evolution` list, replacing the previous generated set and preserving authored entries and links. Redaction applies to the projected history, and no neighbor file is touched. Plain reads, searches, syncs and rebuilds never call this path, so derived maintenance cannot manufacture authored history.
+
+Edges are temporal. Each row carries `valid_from` (the rebuild instant that materialized it), `valid_to` (`NULL` while the relationship holds) and `invalidated_reason`. A real supersession derives an `invalidates` edge beside its `supersedes` edge, both targeting the predecessor; an L3 promotion clone derives `promotes` only, because it records provenance rather than a replacement and must not retire its source. `select_link_expansion` traverses neither an `invalidates` edge nor a closed interval.
+
+Retrieval uses that interval as a cross-check on eligibility. `retrieval._invalidated_ids` collects the targets of open `invalidates` edges whose source is not `staged`, and a **current** search drops those IDs. This catches the case frontmatter cannot: a predecessor whose own `superseded_by` was never written (hand edit, or a record written before the field existed) but which an active successor still names. Three guards keep it conservative — a staged source is an unapproved proposal, so its target stays searchable until activation; `--as-of` reads must still see content that was invalidated later, so they skip the check; and `--include-archived` explicitly asks for retired records, so it skips it too. The check is one batched query per scope and never re-reads a record.
 
 ### Memory tiers (L0 → L3)
 
@@ -213,7 +230,8 @@ capture; they are never part of the derived index or canonical capture set.
 - `entity_graph(entity_a, entity_b, weight, PRIMARY KEY (entity_a, entity_b))` — co-occurrence counts.
 - `recall_events(id, session_id, memory_id, label, reason, created_at)` — recall telemetry log.
 - `vector_embeddings(memory_id PRIMARY KEY, dim, vector_json, space_key, space_json, content_fingerprint, embedded_at)` — plus a `vec0` virtual table when `sqlite-vec` is importable (clean fallback otherwise). `space_key`/`content_fingerprint` record the effective backend identity and canonical input that produced each vector; legacy rows with `NULL` metadata are unknown and refreshed rather than compared.
-- `memory_links(source_id, target_id, relation, origin, via, score, backend, model, dimensions, algorithm, space_key, source_fingerprint, target_fingerprint, dangling, updated_at, PRIMARY KEY(source_id, target_id, relation, origin))` — derived explicit/automatic edges. `origin` is `explicit` or `automatic`; `via` records frontmatter/wikilink/evolution/embedding provenance, `dangling` marks unresolved authored IDs, and automatic rows carry their effective backend identity.
+- `memory_links(source_id, target_id, relation, origin, via, score, backend, model, dimensions, algorithm, space_key, source_fingerprint, target_fingerprint, dangling, valid_from, valid_to, invalidated_reason, updated_at, PRIMARY KEY(source_id, target_id, relation, origin))` — derived explicit/automatic edges. `origin` is `explicit` or `automatic`; `via` records frontmatter/wikilink/evolution/embedding provenance, `dangling` marks unresolved authored IDs, and automatic rows carry their effective backend identity. `valid_from`/`valid_to`/`invalidated_reason` make an edge temporal: `valid_to IS NULL` means the relationship still holds, and an `invalidates` row marks a predecessor retired by a real supersession.
+- `memory_categories(memory_id, path, leaf, PRIMARY KEY(memory_id, path))` — derived category namespace, one row per *(record, ancestor path)* with `leaf = 1` only on the record's own full path. Indexed on `path` (Section 5.9).
 
 Connections run `PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;`. Writes are `INSERT … ON CONFLICT(id) DO UPDATE` (idempotent upserts).
 
@@ -248,7 +266,7 @@ Diagnosis always reports six categories in fixed order: `links`, `anchors`, `dup
 - `duplicates` groups canonical files by ID and eligible records by normalized redacted content. Identical-ID files with identical content where one path is `SKILL.md` are an informational skill mirror; an identical-content group whose extra members are L3 clones pointing at the group source is an informational promotion clone. Other duplicate IDs are errors and other duplicate content is a warning.
 - `queue` reports staged records (`queue.staged` or `queue.quarantined` with stable finding codes only) and pending amendments (`queue.pending_amendment`, proposal ID only; no proposed body).
 - `core` counts non-comment/non-empty lines against the 20-line structural limit and estimates tokens against `retrieval.core_token_budget`. It never truncates or rewrites core; a missing or unreadable `core.md` is an unavailable check.
-- `drift` compares canonical files with `file_index` (missing/stale/identity/orphan), vectors with the current effective embedding space and content fingerprints (missing/stale/foreign-space/invalid/orphan), and derived links with canonical authored edges, endpoints and the link-state marker (pending/missing/extra/stale endpoint/foreign space). Missing or unreadable databases and missing schema tables are explicit unavailable checks.
+- `drift` compares canonical files with `file_index` (missing/stale/identity/orphan), vectors with the current effective embedding space and content fingerprints (missing/stale/foreign-space/invalid/orphan), and derived links with canonical authored edges, endpoints and the link-state marker (pending/missing/extra/stale endpoint/foreign space). It also compares the derived category index with canonical frontmatter (missing/stale/leaf/orphan), so a namespace that would mis-answer a subtree scope is reported and repaired rather than trusted. Missing or unreadable databases and missing schema tables are explicit unavailable checks.
 
 Findings carry a stable code, severity and subject and are sorted by fixed category order, then code, subject and detail. Each category scores `max(0, 100 - (60 * errors + 20 * warnings))` (info costs nothing; an unavailable check scores 0). The overall 0-100 score is the half-up rounded mean of the six category scores. Repeated unchanged inputs produce identical reports and scores. A completed diagnosis exits 0 only when every category is healthy; any warning, error, unavailable check or command-level failure exits 1 after printing the full JSON report.
 
@@ -257,7 +275,7 @@ Findings carry a stable code, severity and subject and are sorted by fixed categ
 ## Retrieval pipeline
 
 ```
-query → [1] sync check → [2] understand → [3] candidates → [4] RRF fusion → [5] rerank → [6] budget & format
+query → [1] sync check → [2] understand → [3] candidates → [4] RRF fusion → [5] rerank → [6] filter → [7] budget & format
 ```
 
 1. **Sync check** (< 5 ms): stat `memories/` against `file_index` so manual edits are reflected.
@@ -280,13 +298,16 @@ query → [1] sync check → [2] understand → [3] candidates → [4] RRF fusio
    - `status_weight`: `verified` 1.10, `provisional` 1.00, `staged` 0.60, `archived` 0.40.
    - Recency decay: exponential with a 365-day time constant from `created_at`.
    - Ties break by `created_at` (newer first), then `id`.
-6. **Budget & format.** Hard token budgets (1500 proactive injection / 800 auto-recall; ~4 chars/token estimate). Each memory serializes as:
+6. **Filter** (optional, post-ranking): `--filter` / the `filters` argument applies a composable filter AST (`filters.py`) to the already-ranked results, so filtering narrows a set without re-scoring it. Hard lifecycle filters (archived, staged, superseded, expired) still run earlier in the shared eligibility policy; the filter stage only narrows further, and a filter never widens a result set. A current search additionally drops records an active successor invalidated (see *Memory links and embedding neighbors*); `--as-of` and `--include-archived` reads skip that drop. A `--category` scope is resolved earlier still — before ranking, and before link-expansion seeds (Section 5.9).
+7. **Budget & format.** Hard token budgets (1500 proactive injection / 800 auto-recall; ~4 chars/token estimate). Each memory serializes as:
 
    ```
    [memory:semantic | status:verified | project:api | recalled 3× | 2026-09-14]
    User prefers pnpm over npm; use `pnpm dlx` not `npx`.
    (provenance: session 8f3a turn 12 id:mem_01J8Z...)
    ```
+
+`filters.py` parses and evaluates the filter without touching SQL. A filter is `None` (matches everything), a JSON string, a list (implicit AND), a logical combination (`and`/`or`/`not`, with the `$and`/`$or`/`$not` and `all`/`any`/`none` aliases), an implicit-AND map of field conditions, or a single `{"field", "op", "value"}` condition. Field conditions accept equality shorthand (`{"type": "semantic"}`), operator dicts (`eq`, `ne`, `in`, `nin`, `contains`, `gt`, `gte`, `lt`, `lte`, `exists`, `startswith`, `endswith`, `regex`, each also `$`-prefixed), dotted paths (`metadata.env`) and metadata shorthand (`{"metadata": {"env": "prod"}}`); a bare `key=value` string is a convenience form. Evaluation is pure and deterministic: an unknown operator falls back to equality, an invalid regex matches nothing, and a missing field never matches an operator that needs a value. The CLI repeats `--filter` and ANDs the parsed values.
 
 **Session-start injection** is stratified, not pure top-K: `core.md` (≤ 20 lines), ≤ 3 open loops from the latest working state, ≤ 4 project facts matched to recently touched files, ≤ 2 global preferences, ≤ 2 task-matched skills. A novelty check suppresses non-core memories injected in the previous 2 sessions that were labeled `ignored`.
 
@@ -345,6 +366,22 @@ Every injected or searched memory ID is logged per session. At session end, `use
 ### 5.7 Garbage collection (`memory gc`)
 
 Archives unrecalled L1 episodic/provisional memories older than `episodic_archive_days` (90), merges near-duplicate active records, and rotates transcripts older than the cutoff. Returns `{"archived", "merged", "transcripts_rotated", "removed"}`.
+
+Expiry is applied first and separately from decay. A record is expired when its `expires_at` timestamp has elapsed, or when its `ttl_policy` has: `session` counts one day from `created_at`, `90d`/`Nd` count the named number of days, and `permanent` (the default for records without the field) never expires. An expired record is ineligible for every consumer that shares `eligibility.is_eligible` — retrieval, session bundles, skill matching and the graph endpoints — so it stops steering injection immediately, and `memory gc` then archives it. Staged records and records a successor already retired are never archived by expiry, and a pending amendment never inherits an expiry the base record did not have.
+
+### 5.8 Async consolidation queue (Stop hook)
+
+`memory hook --async-consolidation` changes only the `stop` event. Instead of running extraction inline and returning a `pending_consolidation` marker, the hook writes one durable job under `<scope>/queue/` (`enqueue_consolidation`) and then spawns a detached worker, `python -m agent_memory.consolidate`, so the hook process exits immediately with `status: "queued"`. The queue entry is the source of truth and the subprocess is only the fast path that drains it: if the worker cannot be spawned, the hook still reports `queued` and the next session drains the job, so a queued session survives the hook process, a failed spawn and a machine restart. `process_consolidation_queue` drains every pending job in order and is the worker's body, importable so it can also run in-process; `run_queued_consolidation` runs one job and clears its entry on success. The worker is a subprocess rather than a thread because the hook process must be free to exit. Queued jobs run the same engine ingestion gates as the inline path, including the scanner and staged quarantine, so an async write is never a weaker write. `session-start`, `pre-prompt` and `post-response` are unaffected and keep their synchronous contract.
+
+### 5.9 Category namespace, subtree-scoped search, and literal grep
+
+A `/` inside a category makes it a *path*: `auth/oauth` is a record filed at `auth/oauth`, and therefore also inside `auth`. Ancestors are **derived, never authored** — canonical frontmatter keeps exactly what was typed, including casing — so the tree can be reorganized without rewriting history, and the same canonical input always derives the same rows. `categories.py` owns the pure rules (segment normalization collapses surrounding whitespace, casing is preserved for display and folded for comparison); `category_index.py` owns the disposable table.
+
+`memory_categories` holds one row per *(record, path)* for every ancestor, plus a `leaf` flag set only on the record's own full path. Materializing ancestors at write time is what makes a subtree lookup a single exact-match indexed query (`WHERE path = ?`) instead of a scan over every record's category list, and what lets a namespace listing report direct and subtree counts from one statement. The rows are maintained inside the same transaction that writes the record row, so a single write can never leave the index describing a record that no longer exists; deletes and `sync(rebuild=True)` clear them, and `rebuild_derived_state` (`memory doctor --fix`) rebuilds them from canonical Markdown.
+
+Scoping is a **resolution order**, not a filter on results. `hybrid_search(..., category=...)` collects candidates from every channel first, then drops out-of-scope IDs *before* ranking and *before* link-expansion seeds are chosen. Placing the prune there rather than after fusion means an out-of-scope record can neither earn an RRF rank nor drag its neighbours along on a one-hop edge — a record inside `billing` never arrives because something in `auth` pointed at it. Three edge cases are deliberate: an **unknown** path narrows to nothing (a typo must not silently match everything), an **empty** path means "no scope", and `--as-of` reads are unscoped because a historical read asks for a retired revision. Case is folded on both sides, so `--category AUTH` matches `auth/oauth`.
+
+`memory grep` answers the opposite question from search: "where does this exact string appear?" Hybrid retrieval ranks fuzzy evidence; a grep reports literal line matches, and is better answered by the canonical files than by an index — the Markdown *is* the source of truth, so a grep cannot be stale, cannot miss a hand-edited file, and needs no rebuild. It therefore never opens, creates or trusts `memory.db`: a scope that has never been indexed still answers, and a file the index has never seen is still searched. There is no ranking, no embedding and no eligibility filtering — a `staged` record is still greppable, because the caller asked a literal question. Every matched line is redacted again before it is returned (idempotent in practice, applied because a grep result is quoted verbatim into an agent's context and must not become the one path that echoes a secret that slipped through). Malformed files are skipped with a stable reason rather than parsed permissively into an invented identity, and `truncated` reports when the match cap was hit so a bounded answer is never mistaken for a complete one. `MAX_RESULTS = 200` and `MAX_CONTEXT_LINES = 5` bound the response.
 
 ## Skills
 

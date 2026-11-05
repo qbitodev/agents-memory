@@ -4,6 +4,122 @@ All notable changes to this project are documented here. Format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning follows
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Cross-project conformance and retrieval comparison**: a development-only
+  `conformance/` package that runs one shared behavioural contract and one
+  shared retrieval benchmark against this engine and against real peer
+  implementations, each in its own interpreter. Four engines are executable
+  here — this repository, the Tigerless `agent-memory` core, Semantica's
+  `AgentMemory` and the Xerj agent-memory REST API — while all eleven cloned
+  projects are covered by a source-backed review in
+  `docs/MEMORY_PROJECT_COMPARISON.md`. The suite is a development tool: it is
+  not part of the production wheel and it does not change engine behaviour.
+  `benchmarks/fixtures/memory_comparison.json` is a synthetic 40-record /
+  24-query corpus; `benchmarks/results/` holds the measured reports.
+- **Composable search filters** for `memory search --filter` (repeatable; repeated
+  flags are AND-ed) and the `memory_search` MCP tool (`filters`). A filter is
+  `None`, a JSON string, a list (implicit AND), a logical combination
+  (`and`/`or`/`not` with the `$and`/`$or`/`$not` and `all`/`any`/`none`
+  aliases), an implicit-AND map of field conditions, or a single
+  `{"field", "op", "value"}` condition. Field conditions accept equality
+  shorthand (`{"type": "semantic"}`), operator dicts (`eq`, `ne`, `in`, `nin`,
+  `contains`, `gt`, `gte`, `lt`, `lte`, `exists`, `startswith`, `endswith`,
+  `regex` — each with `$`-prefixed aliases), dotted paths (`metadata.env`) and
+  metadata shorthand (`{"metadata": {"env": "prod"}}`); a bare `key=value`
+  string is accepted as a convenience. Filters are applied after ranking, so
+  they narrow a result set without changing scores, and every record the
+  channels already returned is still filtered through the same shared
+  eligibility policy. `filters.py` is dependency-free and has no SQL surface.
+- **Categories and metadata** on records: `memory add`/`memory correct` gained
+  `--category` (repeatable, order-preserving dedupe) and `--metadata` (JSON
+  object), mirrored by `categories`/`metadata` on `memory_add`,
+  `memory_correct` and `memory_edit`. Both round-trip through canonical
+  frontmatter and SQLite, are secret-redacted before storage, are covered by
+  the poisoning scanner, and are part of the payload-bound review fingerprint,
+  so a meaningful edit restages a reviewed record instead of silently changing
+  approved content.
+- **TTL and explicit expiry**: `memory add --expires-at <ISO>` and `--ttl`
+  (`session`, `30d`, `90d`, `permanent`, or `Nd`), mirrored by `expires_at` /
+  `ttl_policy` on `memory_add`. An elapsed expiry makes a record ineligible for
+  retrieval, session bundles, skill matching and graph endpoints; `memory gc`
+  archives explicitly expired non-staged records instead of leaving them to
+  decay, and a pending proposal never inherits an expiry it did not ask for.
+- **Self-edit surfaces**: the `memory_edit` MCP tool patches an existing
+  record's summary, body, entities, categories and/or metadata, and
+  `memory_search_replace` replaces every occurrence of a literal pattern inside
+  one record's body. Both resolve their target through the shared correction
+  surface (exact ID or a query that resolves to exactly one active memory —
+  never a ranked guess), and both route through the same amendment gates, so a
+  verified, core-backed, previously reviewed or scanner-positive target files a
+  payload-bound pending proposal for `memory review` rather than changing
+  approved content. An empty pattern or an unknown/ambiguous target fails
+  without mutation.
+- **Async consolidation on the stop hook**: `memory hook --async-consolidation`
+  writes a durable job under `<scope>/queue/` and spawns a detached worker
+  (`python -m agent_memory.consolidate`) so the hook returns `queued`
+  immediately instead of blocking on extraction. The queue entry is the source
+  of truth and survives the hook process, a worker that cannot be spawned and a
+  machine restart; a later session or `process_consolidation_queue` drains it.
+  Only the `stop` event is affected — `session-start`, `pre-prompt` and
+  `post-response` keep their synchronous contract — and the worker runs the
+  same engine ingestion gates as the inline path, including staged quarantine.
+- **Temporal memory links**: `memory_links` gained `valid_from`, `valid_to` and
+  `invalidated_reason`. A real supersession now derives an `invalidates` edge
+  (target = predecessor) alongside its `supersedes` edge, and a current search
+  hides any record an active successor invalidates even when that record's own
+  `superseded_by` frontmatter is stale or absent. `--as-of` reads and
+  `--include-archived` reads deliberately still return retired records, and a
+  staged proposal or an L3 promotion clone never retires its target: a
+  promotion clone records a `promotes` edge and no `invalidates` edge, because
+  it is provenance rather than a replacement.
+
+### Added
+- **Hierarchical category namespace**: a `/` in a category makes it a path, so
+  `auth/oauth` is filed under `auth` as well. Ancestors are *derived*, never
+  authored — canonical frontmatter keeps exactly what was typed — and live in a
+  rebuildable `memory_categories` table (`(memory_id, path, leaf)`, one row per
+  ancestor) maintained inside the same transaction that writes the record, so a
+  single write can never leave the index describing a record that no longer
+  exists. Scoping a subtree is therefore one exact-match indexed lookup instead
+  of a scan over every record's category list.
+- **Subtree-scoped search**: `memory search --category auth` returns everything
+  under `auth` (`auth/jwt`, `auth/oauth`, ...) and never anything outside it.
+  The scope resolves after every retrieval channel has contributed and *before*
+  ranking and before link-expansion seeds, so an out-of-scope record can
+  neither earn RRF rank nor drag its neighbours along on a one-hop edge. An
+  unknown path narrows to nothing rather than silently matching everything; an
+  empty path means "no scope". `--as-of` reads are deliberately unscoped,
+  because a historical read asks for a retired revision. `memory categories
+  [prefix]` lists the tree with direct and subtree record counts in one query,
+  per scope.
+- **`memory grep`** over canonical Markdown (`memory_grep` on MCP): a literal or
+  `--regex` pattern searched against the files themselves, with `--ignore-case`,
+  `--context` (bounded at 5 lines) and `--limit`. It is deliberately not a
+  search: no ranking, no embeddings, no eligibility filtering, and it never
+  opens, creates or trusts the derived index, so a hand-edited file the index
+  has never seen is still searched and a scope that was never indexed still
+  answers. Matches report `memory_id`, line and text; every line is redacted
+  again before it is returned, because a grep result is quoted verbatim into an
+  agent's context. Malformed files are skipped with a stable reason rather than
+  parsed permissively into an invented identity, and `truncated` says when the
+  match cap was reached so a bounded answer is never mistaken for a complete
+  one.
+- The invariant oracle now treats the derived category index as part of the
+  Markdown ↔ SQLite bijection: it must hold exactly the ancestor expansion of
+  canonical frontmatter, with the leaf flag set only on authored leaves and no
+  rows for unknown records. `memory doctor` reports the same comparison as
+  `drift.category_missing` / `category_stale` / `category_leaf` /
+  `category_orphan`, so `--fix` repairs it.
+
+### Fixed
+- `memory doctor` reports one `links` finding per unresolved target instead of
+  one per derived edge, so a `supersedes` reference to a missing ID (which
+  yields both a `supersedes` and an `invalidates` edge) is counted once. The
+  folded relations and `via` markers stay in the finding detail, and the
+  category score, counts and `--fix` report are unchanged.
+
 ## [0.3.0] - 2026-10-26
 
 ### Added

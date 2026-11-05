@@ -7,12 +7,13 @@
 ## Architecture & Data Flow
 
 - **Source of truth**: Markdown with YAML frontmatter under `.agent-memory/memories/` (`semantic/`, `episodic/`, `skills/`, `staging/`, `archive/`, `core.md`).
-- **Derived index**: `.agent-memory/memory.db` (SQLite WAL) — `memories`, `memories_fts` (FTS5), `file_index`, `entity_graph`, `vector_embeddings`, `memory_links`, `recall_events`.
+- **Derived index**: `.agent-memory/memory.db` (SQLite WAL) — `memories`, `memories_fts` (FTS5), `file_index`, `entity_graph`, `vector_embeddings`, `memory_links`, `memory_categories`, `recall_events`.
 - **Sync**: `ScopeStore.sync()` compares `(rel_path, mtime_ns, sha256)` against `file_index`, re-indexes changed/added, removes deleted, reconciles skill sidecars, retracts ineligible core bullets, rebuilds derived links.
 - **Embeddings**: `EmbeddingProvider` (fastembed if installed, else deterministic hash embedding, dim=384). Vectors persist with a frozen `EmbeddingSpace` identity; mismatched spaces are never compared.
-- **Retrieval**: `hybrid_search` runs FTS + entity recall + vector + one link-hop expansion, then RRF fusion with project-scope boost, then deterministic rerank. Filters archived/staged/superseded.
-- **Consolidation**: L0 transcript capture → L1 MCP extraction → L2/L3 ingestion gates; ingress scan quarantines suspicious atoms; lazy merge at cosine≥0.88 / jaccard≥0.75.
-- **Corrections**: same-ID amendments with pending proposals, supersession with predecessor closure, managed content changes, reentrant `scope_mutation` lock.
+- **Retrieval**: `hybrid_search` runs FTS + entity recall + vector + one link-hop expansion, then RRF fusion with project-scope boost, then deterministic rerank, then optional composable filters (`filters.py`). Filters archived/staged/superseded/expired, plus records an active successor invalidated on current reads. A `category` scope resolves before ranking and before link seeds, from the derived `memory_categories` table (`categories.py`, `category_index.py`).
+- **Literal grep**: `grep_surface.py` searches canonical Markdown directly (no index, no ranking) for `memory grep` / `memory_grep`.
+- **Consolidation**: L0 transcript capture → L1 MCP extraction → L2/L3 ingestion gates; ingress scan quarantines suspicious atoms; lazy merge at cosine≥0.88 / jaccard≥0.75. The Stop hook can queue a session to a durable `queue/` directory and return immediately (`--async-consolidation`), drained by a detached worker.
+- **Corrections**: same-ID amendments with pending proposals, supersession with predecessor closure, managed content changes, reentrant `scope_mutation` lock. Self-edit MCP tools (`memory_edit`, `memory_search_replace`) reuse the same gates.
 - **Engine facade**: `MemoryEngine` (engine.py) coordinates global + optional project `ScopeStore` instances and the shared embedding provider.
 
 ## Key Directories
@@ -20,9 +21,10 @@
 - `src/agent_memory/` — package source (Python 3.11+).
 - `tests/` — flat pytest functions + `invariants.py` oracle (7 laws).
 - `scripts/` — quality gate, docs gen, release, requirements sync, validation.
-- `docs/` — ARCHITECTURE.md, ROADMAP.md, ADAPTERS.md, CLI_AND_MCP_REFERENCE.md, RUNBOOKS.md.
+- `docs/` — ARCHITECTURE.md, ROADMAP.md, ADAPTERS.md, CLI_AND_MCP_REFERENCE.md, RUNBOOKS.md, MEMORY_PROJECT_COMPARISON.md.
 - `examples/` — demo workflow + hook scripts.
-- `benchmarks/` — eval harness + fixtures.
+- `benchmarks/` — eval harness + fixtures + `results/` (measured comparison reports).
+- `conformance/` — development-only cross-project suite (behavioural contract, retrieval benchmark, peer adapters). Not shipped in the wheel; never changes engine behaviour.
 - `.github/` — CODEOWNERS, PR/issue templates (no CI workflows; gate is local).
 
 ## Development Commands
@@ -75,6 +77,8 @@ uv pip install -e ".[dev]"
 - `src/agent_memory/cli.py` — `memory` CLI (`main`).
 - `src/agent_memory/mcp_server.py` — MCP stdio server.
 - `src/agent_memory/retrieval.py`, `embedding_index.py`, `embeddings.py` — search.
+- `src/agent_memory/categories.py`, `category_index.py` — category namespace (pure path rules + derived table).
+- `src/agent_memory/grep_surface.py` — literal search over canonical Markdown.
 - `src/agent_memory/consolidate.py`, `corrections.py`, `correction_surface.py` — lifecycle.
 - `src/agent_memory/INTERFACES.md` — module interface contract.
 - `docs/ARCHITECTURE.md` — authoritative behavior spec.
@@ -90,10 +94,11 @@ uv pip install -e ".[dev]"
 
 ## Testing & QA
 
-- Framework: pytest ≥8, `pythonpath = ["src"]`, `testpaths = ["tests"]`.
+- Framework: pytest ≥8, `pythonpath = ["src", "."]`, `testpaths = ["tests"]`.
 - Tests MUST be flat `def test_*` functions only — no `class Test*` wrappers.
 - Invariant oracle: `tests/invariants.py` (`assert_memory_invariants`, `collect_violations`) — 7 laws covering Markdown↔SQLite bijection, index parity, zero secret leakage, provenance/L3 uniqueness, retrieval/budget, nonrecursive revision history, derived-link integrity.
 - Coverage gate: `--cov=agent_memory --cov-fail-under=65` (branch=false).
 - Stateful property-style invariant checks across many modules; use `store.count_queries(max_queries=..., max_n_plus_one=...)` to guard N+1 regressions.
 - Benchmarks: `benchmarks/run_benchmark.py` runs eval harness vs Section 15 scorecard targets (recall@5, precision@5, p95 latency 75ms); requires FTS5.
+- Cross-project comparison: `.venv/bin/python -m conformance --adapter agent-memory` runs the shared behavioural contract and the shared retrieval benchmark against this engine; `--all` additionally runs the peer adapters that have an interpreter (`--peer-python NAME=PATH`) or a binary (`--xerj-binary PATH`). Exit codes: 0 = executed and clean, 1 = executed failures, 2 = invalid request / nothing executable.
 - Examples: `examples/demo_workflow.py` (`run_demo(tmp_root=...)`) exercises 6 staged operations in an isolated temp workspace with no network.

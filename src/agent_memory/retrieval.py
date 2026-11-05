@@ -10,6 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .categories import category_key
+from .category_index import category_subtree_ids
 from .config import RetrievalConfig
 from .disclosure import DisclosureTier, format_memory_record
 from .eligibility import is_eligible
@@ -547,6 +549,36 @@ def _historical_matches(
     return matches[:candidate_limit]
 
 
+def _invalidated_ids(store: ScopeStore) -> set[str]:
+    """Return IDs that an active record currently invalidates.
+
+    ``memory_links`` materializes one open ``invalidates`` edge per authored
+    supersession (target = predecessor, ``via = evolution``), rebuilt from
+    canonical frontmatter. Eligibility already drops a record that carries its
+    own ``superseded_by``; this catches the cross-check the frontmatter can miss
+    after a hand edit or a write by an older version, where a successor still
+    names the target.
+
+    Two guards keep the check conservative. A staged source is a pending
+    proposal or quarantined payload, so its invalidation is not in effect yet
+    and the predecessor stays searchable until approval. A closed interval
+    (``valid_to``) means the invalidation was retracted, so the target is
+    searchable again. Only current reads call this: an ``--as-of`` read selects
+    the revision valid at that instant and must still see content that was
+    invalidated later, and ``include_archived`` asks for retired records too.
+    """
+    try:
+        rows = store.conn.execute(
+            "SELECT DISTINCT l.target_id FROM memory_links AS l "
+            "JOIN memories AS m ON m.id = l.source_id "
+            "WHERE l.relation = 'invalidates' AND l.valid_to IS NULL "
+            "AND COALESCE(m.status, '') <> 'staged'"
+        ).fetchall()
+    except Exception:
+        return set()
+    return {str(row["target_id"] if hasattr(row, "keys") else row[0]) for row in rows}
+
+
 def hybrid_search(
     query: str,
     stores: list[ScopeStore],
@@ -557,15 +589,27 @@ def hybrid_search(
     as_of: str | None = None,
     include_archived: bool = False,
     filters: Any = None,
+    category: str | None = None,
 ) -> list[SearchResult]:
     """Run hybrid search across stores and return ranked ``SearchResult``s.
 
     Syncs each store, expands query entities one hop via the entity graph,
     gathers FTS / entity-recall / vector candidates, fuses ranks with RRF
     (``k = config.rrf_k``), boosts project-scope stores 1.15x over global,
-    then applies the deterministic reranker. Archived, staged, and
-    superseded records are filtered out unless ``include_archived`` is
-    supplied.
+    then applies the deterministic reranker. Archived, staged, superseded and
+    expired records are filtered out unless ``include_archived`` is supplied.
+
+    ``filters`` (see :mod:`agent_memory.filters`) narrows the ranked results
+    without re-scoring them. A current read also drops records an active
+    successor invalidated; ``as_of`` and ``include_archived`` reads keep those
+    retired records reachable.
+
+    ``category`` is a namespace *scope*, not a filter: it resolves the subtree
+    from the derived ``memory_categories`` index and removes out-of-scope
+    candidates before ranking and before link-expansion seeds are chosen, so a
+    scoped search never spends RRF rank on records it will discard. Matching is
+    exact on materialized ancestor paths, so ``auth`` covers ``auth/oauth`` and
+    an unknown path scopes to nothing rather than silently matching everything.
 
     With ``as_of`` the search is historical: each record's revision valid at
     that instant is selected through its half-open activation interval and
@@ -591,20 +635,22 @@ def hybrid_search(
     rrf_scores: dict[str, float] = defaultdict(float)
     records: dict[str, MemoryRecord] = {}
     channels: dict[str, set[str]] = defaultdict(set)
+    # Only a current read hides graph-invalidated targets; historical and
+    # archived reads are asked for exactly those retired records.
+    track_invalidation = as_of_dt is None and not include_archived
     invalidated_ids: set[str] = set()
+    category_prefix = category_key(category) if category else ""
+    # Union across stores; ``None`` means "no scope was requested".
+    category_allowed: set[str] | None = set() if category_prefix else None
 
     for store in stores or []:
         if store is None:
             continue
         _safe_call(store.sync, default={"added": 0, "updated": 0, "removed": 0})
-        try:
-            for row in store.conn.execute(
-                "SELECT target_id FROM memory_links WHERE relation='invalidates' "
-                "AND (via IS NULL OR via <> 'evolution')"
-            ).fetchall():
-                invalidated_ids.add(str(row["target_id"]) if hasattr(row, "keys") else str(row[0]))
-        except Exception:
-            pass
+        if track_invalidation:
+            invalidated_ids |= _invalidated_ids(store)
+        if category_allowed is not None:
+            category_allowed |= category_subtree_ids(store, category_prefix)
 
         boost = 1.0
         scope = getattr(store, "scope", None)
@@ -751,6 +797,15 @@ def hybrid_search(
                     records[rec.id] = rec
                     channels[rec.id].add(ch)
 
+        # Category scope is applied here, after every channel for this store
+        # has contributed and before ranking or link seeds, so an out-of-scope
+        # record can neither earn RRF rank nor drag its neighbors along.
+        if category_allowed is not None:
+            for memory_id in list(store_candidates):
+                if memory_id not in category_allowed:
+                    del store_candidates[memory_id]
+                    store_scores.pop(memory_id, None)
+
         # One bounded memory-link hop. Seeds are the scope's direct candidates
         # in deterministic rank order; expansion never recurses, duplicates a
         # target or reuses an ineligible endpoint (rechecked by the helper).
@@ -795,6 +850,8 @@ def hybrid_search(
     if not include_archived:
         results = _dedupe_results(results)
 
+    if category_allowed is not None:
+        results = [r for r in results if r.record.id in category_allowed]
     if invalidated_ids:
         results = [r for r in results if r.record.id not in invalidated_ids]
     if filters is not None:

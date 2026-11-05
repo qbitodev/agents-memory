@@ -72,6 +72,15 @@ def build_parser() -> argparse.ArgumentParser:
         help="Composable filter (JSON or key=value); repeat for AND",
     )
     p_search.add_argument(
+        "--category",
+        type=str,
+        default=None,
+        help=(
+            "Scope the search to one category subtree (e.g. auth covers "
+            "auth/oauth). Resolved before ranking; an unknown path matches nothing"
+        ),
+    )
+    p_search.add_argument(
         "--include-archived",
         action="store_true",
         help="Include superseded and archived records",
@@ -381,6 +390,30 @@ def build_parser() -> argparse.ArgumentParser:
             "files are never modified."
         ),
     )
+
+    # categories
+    p_categories = sub.add_parser(
+        "categories",
+        parents=[sub_common],
+        help="List the derived category namespace, optionally scoped to a subtree",
+    )
+    p_categories.add_argument(
+        "prefix", nargs="?", default=None, help="Category subtree (e.g. auth)"
+    )
+    p_categories.add_argument("--scope", choices=["project", "global", "all"], default="all")
+
+    # grep
+    p_grep = sub.add_parser(
+        "grep",
+        parents=[sub_common],
+        help="Search canonical memory Markdown for a literal or regex pattern",
+    )
+    p_grep.add_argument("pattern", help="Literal pattern (or regex with --regex)")
+    p_grep.add_argument("--scope", choices=["project", "global", "all"], default="all")
+    p_grep.add_argument("--regex", action="store_true", help="Treat pattern as a regex")
+    p_grep.add_argument("--ignore-case", action="store_true", help="Case-insensitive match")
+    p_grep.add_argument("--context", type=int, default=0, help="Context lines (max 5)")
+    p_grep.add_argument("--limit", type=int, default=200, help="Maximum matched lines")
 
     # snapshot
     p_snapshot = sub.add_parser(
@@ -791,6 +824,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 as_of=args.as_of,
                 include_archived=args.include_archived,
                 filters=filters,
+                category=args.category,
             )
         except ValueError as exc:
             print(json.dumps({"error": str(exc)}, indent=2), file=sys.stderr)
@@ -824,6 +858,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     include_archived=args.include_archived,
                     tier=tier,
                     filters=filters,
+                    category=args.category,
                 )
             )
         return 0
@@ -1039,6 +1074,29 @@ def _main_impl(argv: list[str] | None = None) -> int:
             return 1
         print(json.dumps(info, indent=2, default=str))
         return 0
+
+    if args.command == "categories":
+        res = eng.categories(args.prefix, scope=args.scope)
+        print(json.dumps(res, indent=2, default=str))
+        return 0 if res.get("ok") else 1
+
+    if args.command == "grep":
+        res = eng.grep(
+            args.pattern,
+            scope=args.scope,
+            regex=args.regex,
+            ignore_case=args.ignore_case,
+            limit=args.limit,
+            context=args.context,
+        )
+        if not args.json:
+            for match in res.get("matches", []):
+                print(f"{match['memory_id']}:{match['line']}: {match['text']}")
+            if res.get("truncated"):
+                print(f"... truncated at {args.limit} matches")
+            return 0
+        print(json.dumps(res, indent=2, default=str))
+        return 0 if res.get("ok") else 1
 
     if args.command == "graph":
         target_id = args.id or args.flag_id

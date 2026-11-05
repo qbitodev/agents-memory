@@ -344,16 +344,18 @@ def authored_edges(record: MemoryRecord, known_ids: set[str]) -> list[DerivedEdg
         add(target, "related", VIA_WIKILINK)
 
     if record.supersedes:
-        relation = (
-            "promotes" if record.level == "L3" and not record.correction_kind else "supersedes"
-        )
-        add(str(record.supersedes), relation, VIA_EVOLUTION)
-        add(
-            str(record.supersedes),
-            "invalidates",
-            VIA_EVOLUTION,
-            invalidated_reason=f"superseded by {record.id}",
-        )
+        # An L3 promotion clone also carries ``supersedes`` but is not a
+        # correction replacement: it records provenance, not invalidation, so
+        # only a real supersession closes the target's validity interval.
+        promotes = record.level == "L3" and not record.correction_kind
+        add(str(record.supersedes), "promotes" if promotes else "supersedes", VIA_EVOLUTION)
+        if not promotes:
+            add(
+                str(record.supersedes),
+                "invalidates",
+                VIA_EVOLUTION,
+                invalidated_reason=f"superseded by {record.id}",
+            )
     if record.superseded_by:
         add(str(record.superseded_by), "superseded_by", VIA_EVOLUTION)
 

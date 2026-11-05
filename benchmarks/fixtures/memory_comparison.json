@@ -1,0 +1,313 @@
+{
+  "schema_version": 1,
+  "name": "memory-comparison",
+  "description": "Synthetic coding-agent memory corpus shared by every engine in the comparison. Hand-authored to avoid third-party dataset licensing and private conversation data.",
+  "records": [
+    {
+      "id": "rec-01",
+      "content": "The staging cluster runs PostgreSQL 16 with logical replication enabled.\nPrimary writes go to pg-primary.internal:5432.\nA standby is promoted with pg_ctl promote during a failover drill."
+    },
+    {
+      "id": "rec-02",
+      "content": "The staging cluster ran PostgreSQL 15 until the extension audit closed.\nUpgrading to 16 stayed blocked while the audit was open."
+    },
+    {
+      "id": "rec-03",
+      "content": "CI runs the integration suite on every pull request.\nThe job has a 20 minute timeout and retries flaky network tests once."
+    },
+    {
+      "id": "rec-04",
+      "content": "Release tags are signed with the deploy key held in the team vault.\nThe key itself must never be committed to the repository."
+    },
+    {
+      "id": "rec-05",
+      "content": "The mobile client retries failed uploads with exponential backoff.\nThe retry count is capped at 5 attempts before the upload is parked."
+    },
+    {
+      "id": "rec-06",
+      "content": "The API gateway strips the X-Internal-Auth header before forwarding a request.\nDownstream services therefore never see the internal credential."
+    },
+    {
+      "id": "rec-07",
+      "content": "Database migrations are applied by the release bot.\nEngineers must never apply a migration by hand from a laptop."
+    },
+    {
+      "id": "rec-08",
+      "content": "The search index is rebuilt every night from the primary database.\nRebuilding from a replica is not supported because the replica lags."
+    },
+    {
+      "id": "rec-09",
+      "content": "Frontend feature flags are served by the flag service.\nThe client caches a flag response for 60 seconds."
+    },
+    {
+      "id": "rec-10",
+      "content": "The job that rotates API keys runs at 03:30 UTC.\nA full rotation takes about 4 minutes and writes an audit line per key."
+    },
+    {
+      "id": "rec-11",
+      "content": "Log files older than 14 days are shipped to the cold bucket.\nThe log shipper removes the local copy after a successful upload."
+    },
+    {
+      "id": "rec-12",
+      "content": "The payments webhook consumer acknowledges an event only after the ledger write succeeds.\nA failed ledger write leaves the event unacknowledged for redelivery."
+    },
+    {
+      "id": "rec-13",
+      "content": "When the queue depth passes 10000 messages the autoscaler adds a second worker pool.\nScaling back happens once the depth stays below 2000 messages."
+    },
+    {
+      "id": "rec-14",
+      "content": "The documentation site is built with mkdocs from the docs folder.\nEvery push to the default branch triggers a documentation build."
+    },
+    {
+      "id": "rec-15",
+      "content": "Billing test fixtures live under tests/fixtures/billing.\nThe fixtures are generated from the billing schema, not written by hand."
+    },
+    {
+      "id": "rec-16",
+      "content": "Local development uses docker compose up to start postgres, redis and the api.\nThe compose file pins every image tag to a released version."
+    },
+    {
+      "id": "rec-17",
+      "content": "The GraphQL schema is generated from the type definitions under api/schema.\nGenerated types are never edited directly."
+    },
+    {
+      "id": "rec-18",
+      "content": "Rate limiting is applied per API key.\nThe burst allowance is 20 requests before the limiter starts shedding load."
+    },
+    {
+      "id": "rec-19",
+      "content": "The staging smoke test submits a canary order to the sandbox checkout.\nIt asserts that a receipt email is produced."
+    },
+    {
+      "id": "rec-20",
+      "content": "The customer profile cache is invalidated by a version bump on the profile row.\nReaders compare the cached version with the row version on every hit."
+    },
+    {
+      "id": "rec-21",
+      "content": "The on-call rotation runs weekly and is handed over on Mondays at 10:00 local time.\nEach handover records the outgoing and incoming engineer."
+    },
+    {
+      "id": "rec-22",
+      "content": "The incident review template asks for a timeline, contributing factors and follow-up actions.\nFollow-up actions get an owner and a due date before the review is closed."
+    },
+    {
+      "id": "rec-23",
+      "content": "Feature flags default to off for the self-hosted edition.\nThe cloud edition ships with the same flags enabled."
+    },
+    {
+      "id": "rec-24",
+      "content": "The password reset flow emails a single-use link.\nThat link expires after 30 minutes and can only be redeemed once."
+    },
+    {
+      "id": "rec-25",
+      "content": "The public API reference is generated from the OpenAPI file at api/openapi.yaml.\nThe generated reference is published with every release."
+    },
+    {
+      "id": "rec-26",
+      "content": "Binary uploads go straight to object storage.\nThe api hands out a pre-signed URL and never proxies the bytes itself."
+    },
+    {
+      "id": "rec-27",
+      "content": "The nightly index rebuild can also be started by hand with the reindex script.\nThe script refuses to run while a rebuild is already in flight."
+    },
+    {
+      "id": "rec-28",
+      "content": "Postgres connection pooling is handled by pgbouncer in transaction mode.\nSession state is kept in the application rather than in the server."
+    },
+    {
+      "id": "rec-29",
+      "content": "The mobile offline queue keeps pending mutations in sqlite.\nThe queue is drained once the device regains network access."
+    },
+    {
+      "id": "rec-30",
+      "content": "Every production deploy needs a green canary for 10 minutes.\nOnly after the canary window is the traffic shifted to the new build."
+    },
+    {
+      "id": "rec-31",
+      "content": "The retry budget for third-party calls is 20 percent of the request budget.\nRetries beyond the budget are rejected instead of queued."
+    },
+    {
+      "id": "rec-32",
+      "content": "Schema evolution stays backward compatible for one release.\nA column is dropped only in the release after the compatibility window."
+    },
+    {
+      "id": "rec-33",
+      "content": "The staging environment mirrors production traffic volume at one percent.\nSynthetic traffic is replayed from a scrubbed trace file."
+    },
+    {
+      "id": "rec-34",
+      "content": "Every log line carries the request id.\nThe request id lets one user action be traced end to end across services."
+    },
+    {
+      "id": "rec-35",
+      "content": "The billing webhook sandbox listens on sandbox-pay.internal.\nThe sandbox needs a fake card number and never charges a real account."
+    },
+    {
+      "id": "rec-36",
+      "content": "Secrets are read from the environment when the process starts.\nA secret is never read from a configuration file that lives on disk."
+    },
+    {
+      "id": "rec-37",
+      "content": "The pull request template asks for a test plan and a rollback note.\nA reviewer refuses a pull request that leaves the rollback path implicit."
+    },
+    {
+      "id": "rec-38",
+      "content": "Database connection timeouts are 5 seconds.\nA stuck query therefore fails fast instead of holding a worker for minutes."
+    },
+    {
+      "id": "rec-39",
+      "content": "The support macro for billing disputes links to the refund policy and to a ledger export.\nThe export is filtered by the customer id before it is attached."
+    },
+    {
+      "id": "rec-40",
+      "content": "The performance budget caps the home page at 200 KB of JavaScript on first load.\nAnything larger has to be split into a lazily loaded chunk."
+    }
+  ],
+  "queries": [
+    {
+      "id": "q-lex-01",
+      "category": "lexical",
+      "query": "postgres logical replication",
+      "relevant_ids": ["rec-01"]
+    },
+    {
+      "id": "q-lex-02",
+      "category": "lexical",
+      "query": "exponential backoff capped at 5 attempts",
+      "relevant_ids": ["rec-05"]
+    },
+    {
+      "id": "q-lex-03",
+      "category": "lexical",
+      "query": "mkdocs docs folder",
+      "relevant_ids": ["rec-14"]
+    },
+    {
+      "id": "q-lex-04",
+      "category": "lexical",
+      "query": "pgbouncer transaction mode",
+      "relevant_ids": ["rec-28"]
+    },
+    {
+      "id": "q-lex-05",
+      "category": "lexical",
+      "query": "pre-signed URL object storage",
+      "relevant_ids": ["rec-26"]
+    },
+    {
+      "id": "q-lex-06",
+      "category": "lexical",
+      "query": "X-Internal-Auth header",
+      "relevant_ids": ["rec-06"]
+    },
+    {
+      "id": "q-lex-07",
+      "category": "lexical",
+      "query": "api/openapi.yaml",
+      "relevant_ids": ["rec-25"]
+    },
+    {
+      "id": "q-lex-08",
+      "category": "lexical",
+      "query": "request id log lines",
+      "relevant_ids": ["rec-34"]
+    },
+    {
+      "id": "q-par-01",
+      "category": "paraphrase",
+      "query": "how do we keep the read replica in sync with the primary?",
+      "relevant_ids": ["rec-01"]
+    },
+    {
+      "id": "q-par-02",
+      "category": "paraphrase",
+      "query": "how often is the search index refreshed?",
+      "relevant_ids": ["rec-08"]
+    },
+    {
+      "id": "q-par-03",
+      "category": "paraphrase",
+      "query": "why does my upload keep retrying?",
+      "relevant_ids": ["rec-05"]
+    },
+    {
+      "id": "q-par-04",
+      "category": "paraphrase",
+      "query": "where is the public API reference documented?",
+      "relevant_ids": ["rec-25"]
+    },
+    {
+      "id": "q-par-05",
+      "category": "paraphrase",
+      "query": "who applies schema changes to the database?",
+      "relevant_ids": ["rec-07"]
+    },
+    {
+      "id": "q-par-06",
+      "category": "paraphrase",
+      "query": "what happens when the message queue backs up?",
+      "relevant_ids": ["rec-13"]
+    },
+    {
+      "id": "q-par-07",
+      "category": "paraphrase",
+      "query": "how long is a password reset link valid?",
+      "relevant_ids": ["rec-24"]
+    },
+    {
+      "id": "q-par-08",
+      "category": "paraphrase",
+      "query": "how large may the landing page JavaScript be?",
+      "relevant_ids": ["rec-40"]
+    },
+    {
+      "id": "q-multi-01",
+      "category": "multi_evidence",
+      "query": "What is the release path from signing the tag to promoting the build?",
+      "relevant_ids": ["rec-04", "rec-07", "rec-30"]
+    },
+    {
+      "id": "q-multi-02",
+      "category": "multi_evidence",
+      "query": "How do I debug a billing dispute from the webhook to the ledger?",
+      "relevant_ids": ["rec-12", "rec-35", "rec-39"]
+    },
+    {
+      "id": "q-multi-03",
+      "category": "multi_evidence",
+      "query": "What has to hold before a change reaches production?",
+      "relevant_ids": ["rec-03", "rec-30", "rec-33"]
+    },
+    {
+      "id": "q-multi-04",
+      "category": "multi_evidence",
+      "query": "How are credentials kept safe and how are they rotated?",
+      "relevant_ids": ["rec-10", "rec-36"]
+    },
+    {
+      "id": "q-unans-01",
+      "category": "unanswerable",
+      "query": "What was the customer refund rate last quarter?",
+      "relevant_ids": []
+    },
+    {
+      "id": "q-unans-02",
+      "category": "unanswerable",
+      "query": "Which database product do we use for the analytics warehouse?",
+      "relevant_ids": []
+    },
+    {
+      "id": "q-unans-03",
+      "category": "unanswerable",
+      "query": "Who is on call in the Tokyo office right now?",
+      "relevant_ids": []
+    },
+    {
+      "id": "q-unans-04",
+      "category": "unanswerable",
+      "query": "Which Kubernetes ingress controller runs in production?",
+      "relevant_ids": []
+    }
+  ]
+}

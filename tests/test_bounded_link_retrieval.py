@@ -32,6 +32,7 @@ from typing import Any
 
 import pytest
 
+from agent_memory.eligibility import is_eligible
 from agent_memory.embeddings import EmbeddingProvider, EmbeddingSpace
 from agent_memory.graph_surface import inspect_memory_graph
 from agent_memory.link_retrieval import (
@@ -115,6 +116,15 @@ def _record(
 
 def _add(store: ScopeStore, record: MemoryRecord) -> MemoryRecord:
     return store.upsert_record(record)
+
+
+def _edges(store: ScopeStore, source_id: str, target_id: str, relation: str) -> bool:
+    """Whether one derived ``memory_links`` row exists."""
+    row = store.conn.execute(
+        "SELECT 1 FROM memory_links WHERE source_id = ? AND target_id = ? AND relation = ?",
+        (source_id, target_id, relation),
+    ).fetchone()
+    return row is not None
 
 
 def _canonical_hashes(store: ScopeStore) -> dict[str, str]:
@@ -363,6 +373,96 @@ def test_as_of_search_omits_current_automatic_link_channel(tmp_path: Path) -> No
     historical = hybrid_search("histseedunique", [store], limit=10, as_of="2024-03-01")
     assert "future_target" not in {result.record.id for result in historical}
     assert all("link" not in result.matched_channels for result in historical)
+
+
+def test_current_search_hides_a_target_with_stale_superseded_by(tmp_path: Path) -> None:
+    """A graph-invalidated target stays hidden even with stale frontmatter.
+
+    Eligibility drops a record that carries its own ``superseded_by``. The
+    derived ``invalidates`` edge is the cross-check for the case that
+    frontmatter cannot cover: a predecessor whose own field was never written
+    (hand edit, or a record written before the field existed) but which an
+    active successor still names. The successor deliberately does not match the
+    query, so nothing but the invalidation can hide the predecessor.
+    """
+    store = _store(tmp_path)
+    predecessor = _add(store, _record("mem_stale", "staleunique signing rule", status="verified"))
+    _add(
+        store,
+        _record(
+            "mem_replacement",
+            "unrelated successor note",
+            supersedes="mem_stale",
+            status="verified",
+            created_at="2024-02-01T00:00:00Z",
+        ),
+    )
+
+    # The target never recorded ``superseded_by``, so only the derived edge
+    # knows it was retired.
+    saved = store.get_record(predecessor.id)
+    assert saved is not None and saved.superseded_by is None
+    assert is_eligible(saved)
+    store.sync(rebuild=True)
+    assert _edges(store, "mem_replacement", "mem_stale", "invalidates")
+
+    current = hybrid_search("staleunique signing", [store], limit=10)
+    assert "mem_stale" not in {result.record.id for result in current}
+
+    # The retired record is still returned when the caller asks for it, and an
+    # as-of read from before the replacement still sees the old content.
+    archived = hybrid_search("staleunique signing", [store], limit=10, include_archived=True)
+    assert "mem_stale" in {result.record.id for result in archived}
+    historical = hybrid_search("staleunique signing", [store], limit=10, as_of="2024-01-15")
+    assert "mem_stale" in {result.record.id for result in historical}
+
+
+def test_staged_supersede_and_promotion_clone_do_not_invalidate(tmp_path: Path) -> None:
+    """Neither a pending proposal nor a promotion clone retires its target.
+
+    A staged successor is a proposal that has not been approved, so its target
+    stays searchable until activation. An L3 promotion clone carries
+    ``supersedes`` for provenance only, so it records a ``promotes`` edge and no
+    ``invalidates`` edge at all.
+    """
+    store = _store(tmp_path)
+    _add(store, _record("mem_pending_target", "pendingunique rule", status="verified"))
+    _add(
+        store,
+        _record(
+            "mem_pending_proposal",
+            "pendingunique rule proposed",
+            supersedes="mem_pending_target",
+            status="staged",
+            created_at="2024-02-01T00:00:00Z",
+        ),
+    )
+    _add(store, _record("mem_promoted_source", "promotedunique rule", status="verified"))
+    _add(
+        store,
+        _record(
+            "mem_promotion_clone",
+            "promotedunique rule in core",
+            supersedes="mem_promoted_source",
+            status="verified",
+            level="L3",
+            created_at="2024-02-01T00:00:00Z",
+        ),
+    )
+
+    pending = hybrid_search("pendingunique rule", [store], limit=10)
+    pending_ids = {result.record.id for result in pending}
+    assert "mem_pending_target" in pending_ids
+    assert "mem_pending_proposal" not in pending_ids
+
+    promoted = hybrid_search("promotedunique rule", [store], limit=10)
+    assert "mem_promoted_source" in {result.record.id for result in promoted}
+
+    # The pending proposal still derives its edge; the guard that keeps the
+    # predecessor visible is the staged source, not a missing row.
+    assert _edges(store, "mem_pending_proposal", "mem_pending_target", "invalidates")
+    assert not _edges(store, "mem_promotion_clone", "mem_promoted_source", "invalidates")
+    assert _edges(store, "mem_promotion_clone", "mem_promoted_source", "promotes")
 
 
 # ---------------------------------------------------------------------------

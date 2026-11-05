@@ -59,7 +59,7 @@ packages = ["src/agent_memory"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
+pythonpath = ["src", "."]
 addopts = "--cov=agent_memory --cov-fail-under=65 --durations=10"
 
 [tool.coverage.run]
@@ -73,7 +73,7 @@ show_missing = true
 [tool.ruff]
 line-length = 100
 target-version = "py311"
-src = ["src", "tests", "benchmarks", "examples", "scripts"]
+src = ["src", "tests", "benchmarks", "examples", "scripts", "conformance"]
 
 [tool.ruff.lint]
 select = [

@@ -183,6 +183,14 @@ def _db_counts(scope_dir: Path) -> dict[str, int]:
         conn.close()
 
 
+def _db_query(scope_dir: Path, sql: str) -> list[tuple[Any, ...]]:
+    conn = sqlite3.connect(str(scope_dir / "memory.db"))
+    try:
+        return [tuple(row) for row in conn.execute(sql).fetchall()]
+    finally:
+        conn.close()
+
+
 def _seed_clean(config: MemoryConfig) -> tuple[MemoryEngine, str, str]:
     engine = _engine(config)
     first = engine.add(
@@ -365,7 +373,15 @@ def test_doctor_reports_canonical_findings_with_stable_codes_and_score(tmp_path:
     assert (
         _by_code(report, "links.broken_correction")[0]["subject"] == "mem_a->mem_missing_correction"
     )
+    # One finding per unresolved target: the ``supersedes`` reference yields
+    # both a ``supersedes`` and an ``invalidates`` edge, folded into one code.
+    assert _by_code(report, "links.broken_correction")[0]["detail"] == (
+        "relation=invalidates,supersedes;via=evolution"
+    )
     assert _by_code(report, "links.broken_explicit")[0]["subject"] == "mem_a->mem_missing_link"
+    assert _by_code(report, "links.broken_explicit")[0]["detail"] == (
+        "relation=relates_to;via=frontmatter"
+    )
     assert _by_code(report, "duplicates.active_content")[0]["subject"] == "mem_b|mem_c"
     assert _by_code(report, "core.line_budget")[0]["detail"] == "lines=21;limit=20"
     assert _by_code(report, "drift.canonical_malformed")[0]["detail"] == "unterminated_frontmatter"
@@ -540,6 +556,56 @@ def test_doctor_fix_repairs_only_derived_drift(tmp_path: Path) -> None:
 
     assert _tree_hashes(scope_dir, exclude_names=DB_FILES) == canonical_before
     assert _tree_hashes(global_dir, exclude_names=DB_FILES) == global_before
+
+
+def test_doctor_reports_and_repairs_derived_category_drift(tmp_path: Path) -> None:
+    """The derived namespace is checked against canonical frontmatter.
+
+    A category index that disagrees with what a record authored is derived
+    drift: a missing row hides a record from its own subtree and a stale row
+    answers for a path the record no longer claims. Both are repairable, and the
+    repair rewrites no canonical bytes.
+    """
+    config, project, scope_dir, global_dir = _config(tmp_path)
+    engine, first_id, _ = _seed_clean(config)
+    engine.add(
+        "OAuth tokens rotate every 30 days",
+        type="semantic",
+        scope="project",
+        categories=["auth/oauth"],
+    )
+    engine.sync(rebuild=True)
+    _close(engine)
+
+    # Drop the ancestor row and mislabel the leaf, so two codes are reported.
+    _db_execute(
+        scope_dir,
+        [
+            ("DELETE FROM memory_categories WHERE path = 'auth'", ()),
+            ("UPDATE memory_categories SET leaf = 0 WHERE path = 'auth/oauth'", ()),
+        ],
+    )
+    canonical_before = _tree_hashes(scope_dir, exclude_names=DB_FILES)
+
+    before = _json(_cli(project, global_dir))
+    assert before["ok"] is True
+    assert {"drift.category_missing", "drift.category_leaf"} <= set(_codes(before))
+    assert _category(before, "drift")["status"] == "warning"
+    assert _tree_hashes(scope_dir, exclude_names=DB_FILES) == canonical_before
+
+    fixed = _json(_cli(project, global_dir, "--fix"))
+    assert fixed["ok"] is True
+    assert fixed["fix"]["performed"] is True
+    assert fixed["fix"]["repaired"] is True
+    assert fixed["fix"]["errors"] == []
+    assert fixed["score"] == 100
+    assert _tree_hashes(scope_dir, exclude_names=DB_FILES) == canonical_before
+
+    rows = {
+        str(row[0]): int(row[1])
+        for row in _db_query(scope_dir, "SELECT path, leaf FROM memory_categories")
+    }
+    assert rows == {"auth": 0, "auth/oauth": 1}
 
 
 def test_doctor_fix_reports_unrepairable_findings(tmp_path: Path) -> None:
