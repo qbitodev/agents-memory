@@ -150,7 +150,7 @@ def test_rules_reinstall_is_idempotent_and_keeps_original_backup(home: Path) -> 
     """A second identical install changes nothing and does not re-back-up."""
     target = home / ".claude" / "CLAUDE.md"
     original = "# Personal\nkeep\n"
-    target.write_text(original, encoding="utf-8")
+    target.write_bytes(original.encode("utf-8"))
     _install(home, agents=["claude-code"], rules=True)
     after_first = target.read_bytes()
     backup = target.with_name("CLAUDE.md.agent-memory.bak")

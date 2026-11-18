@@ -394,24 +394,51 @@ def _atomic_write_text(path: Path, content: str) -> None:
         raise
 
 
+def _fts_stem_prefix(token: str) -> str | None:
+    """Return a safe >=3-char alphabetic stem for FTS5 prefix matching, or None."""
+    low = token.lower()
+    if not low.isalpha() or len(low) < 3 or low in _STOP_WORDS:
+        return None
+    for suffix in ("ation", "tion", "ing", "ied", "ies", "ed", "es", "s"):
+        if low.endswith(suffix) and len(low) - len(suffix) >= 4:
+            return low[: -len(suffix)]
+    if low.endswith("s") and len(low) - 1 >= 3:
+        return low[:-1]
+    return low
+
+
 def _sanitize_fts5(query: str) -> str:
-    """Convert free-text into a safe FTS5 MATCH expression.
+    """Convert free-text into a safe FTS5 MATCH expression with stem prefixes.
 
     FTS5's MATCH parser treats ``AND`` / ``OR`` / ``NOT`` / ``NEAR`` as
     operators and unquoted tokens may be reinterpreted as column filters
     when they look like identifier references (e.g. ``-alpha`` triggers
-    ``no such column: alpha``). The defensive approach is to drop every
-    non-alphanumeric character (including ``-``, ``:``, ``*``, ``(``,
-    ``)``), then quote each surviving token as a literal phrase and join
-    them with ``OR`` so a natural-language multi-word query still matches
-    documents through BM25 scoring without relying on FTS5 operators.
+    ``no such column: alpha``). Tokens are quoted literally, deduplicated
+    case-insensitively, and expanded with safe morphological stem prefixes
+    (``"stem"*``) for non-stopword alphabetic words.
     """
     if not query or not query.strip():
         return ""
     tokens = re.findall(r"[A-Za-z0-9_]+", query)
     if not tokens:
         return ""
-    return " OR ".join(f'"{tok}"' for tok in tokens)
+    terms: list[str] = []
+    seen: set[str] = set()
+    for tok in tokens:
+        low = tok.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        terms.append(f'"{tok}"')
+        stem = _fts_stem_prefix(tok)
+        if stem and stem not in _STOP_WORDS:
+            pref = f'"{stem}"*'
+            if stem != low:
+                terms.extend([pref, pref])
+            elif pref not in seen:
+                seen.add(pref)
+                terms.append(pref)
+    return " OR ".join(terms)
 
 
 def _canonical_entity_pair(a: str, b: str) -> tuple[str, str]:

@@ -14,7 +14,8 @@ MemoryLevel = Literal["L1", "L2", "L3"]
 MemoryStatus = Literal["provisional", "verified", "staged", "archived"]
 MemoryScope = Literal["global", "project"]
 ConfidenceType = Literal["user-stated", "agent-inferred", "verified"]
-TTLPolicy = Literal["session", "30d", "90d", "permanent"]
+# Day-based TTL policies are validated at the shared MemoryEngine.add boundary.
+TTLPolicy = str
 TelemetryLabel = Literal["used", "ignored", "harmful"]
 TrustLevel = Literal["user", "verified_agent", "transcript", "untrusted"]
 

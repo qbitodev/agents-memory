@@ -16,6 +16,7 @@ from agent_memory.disclosure import (
     project_search_results,
 )
 from agent_memory.engine import MemoryEngine
+from agent_memory.ttl import TTLValidationError
 
 mcp = _MCPServerClass("agent-memory")
 
@@ -157,20 +158,23 @@ def memory_add(
 ) -> str:
     """Explicitly store a memory record (user-stated indexes as verified; agent-inferred indexes as provisional or stages skills). ``trust`` (user or verified_agent) is a provenance claim, not authentication, and never bypasses poisoning scanning: scanner-positive payloads are returned with status ``staged``."""
     eng = _engine()
-    rec = eng.add(
-        content=content,
-        type=type,
-        scope=scope,
-        confidence=confidence,
-        entities=entities,
-        categories=categories,
-        metadata=metadata,
-        expires_at=expires_at,
-        ttl_policy=ttl_policy,
-        session_id=session_id,
-        agent=agent,
-        trust=trust,
-    )
+    try:
+        rec = eng.add(
+            content=content,
+            type=type,
+            scope=scope,
+            confidence=confidence,
+            entities=entities,
+            categories=categories,
+            metadata=metadata,
+            expires_at=expires_at,
+            ttl_policy=ttl_policy,
+            session_id=session_id,
+            agent=agent,
+            trust=trust,
+        )
+    except TTLValidationError as exc:
+        return json.dumps(exc.as_result())
     return json.dumps(
         {
             "id": rec.id,

@@ -180,6 +180,22 @@ def estimate_tokens(text: str) -> int:
     return max(1, math.ceil(len(text) / 4))
 
 
+def query_channel_weights(token_count: int, *, has_vectors: bool = True) -> tuple[float, float]:
+    """Return ``(lexical_weight, vector_weight)`` for RRF channel fusion.
+
+    Short identifier/keyword queries (``<= 2`` non-stopword tokens) emphasize
+    exact lexical matching; longer natural-language queries emphasize dense
+    vector similarity when a vector leg is active. When no vector leg is
+    present, lexical weight remains ``1.0`` so single-channel RRF scores are
+    unchanged.
+    """
+    if not has_vectors:
+        return (1.0, 0.0)
+    if token_count <= 2:
+        return (1.15, 0.85)
+    return (0.90, 1.10)
+
+
 def understand_query(query: str) -> dict[str, Any]:
     """Extract structured entities, search tokens, and intent from a query.
 
@@ -631,6 +647,8 @@ def hybrid_search(
     query_embedding = prepare_query_embedding(provider, query)
     if query_embedding is not None:
         query_vector = query_embedding.vector
+    has_vec = bool(query_vector and query_embedding is not None)
+    lex_weight, vec_weight = query_channel_weights(len(understood["tokens"]), has_vectors=has_vec)
 
     rrf_scores: dict[str, float] = defaultdict(float)
     records: dict[str, MemoryRecord] = {}
@@ -696,8 +714,8 @@ def hybrid_search(
             if not _eligible_temporal(record, include_archived):
                 continue
             store_candidates[record.id] = record
-            store_scores[record.id] += 1.0 / (cfg.rrf_k + rank + 1)
-            rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
+            store_scores[record.id] += lex_weight / (cfg.rrf_k + rank + 1)
+            rrf_scores[record.id] += boost * lex_weight / (cfg.rrf_k + rank + 1)
             records[record.id] = record
             channels[record.id].add("fts")
 
@@ -731,8 +749,8 @@ def hybrid_search(
                 if not _eligible_temporal(record, include_archived):
                     continue
                 store_candidates[record.id] = record
-                store_scores[record.id] += 1.0 / (cfg.rrf_k + rank + 1)
-                rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
+                store_scores[record.id] += vec_weight / (cfg.rrf_k + rank + 1)
+                rrf_scores[record.id] += boost * vec_weight / (cfg.rrf_k + rank + 1)
                 records[record.id] = record
                 channels[record.id].add("vector")
 

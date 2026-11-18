@@ -32,6 +32,7 @@ from agent_memory.snapshots import (
     preview_restore,
     restore_snapshot,
 )
+from agent_memory.ttl import TTLValidationError
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -890,20 +891,24 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "add":
-        rec = eng.add(
-            content=args.content,
-            type=args.type,
-            scope=args.scope,
-            confidence=args.confidence,
-            entities=args.entities,
-            categories=args.categories,
-            metadata=(json.loads(args.metadata) if args.metadata else None),
-            expires_at=args.expires_at,
-            ttl_policy=args.ttl,
-            agent=args.agent,
-            session_id=args.session_id,
-            trust=args.trust,
-        )
+        try:
+            rec = eng.add(
+                content=args.content,
+                type=args.type,
+                scope=args.scope,
+                confidence=args.confidence,
+                entities=args.entities,
+                categories=args.categories,
+                metadata=(json.loads(args.metadata) if args.metadata else None),
+                expires_at=args.expires_at,
+                ttl_policy=args.ttl,
+                agent=args.agent,
+                session_id=args.session_id,
+                trust=args.trust,
+            )
+        except TTLValidationError as exc:
+            print(json.dumps(exc.as_result(), indent=2))
+            return 2
         print(
             json.dumps(
                 {

@@ -18,6 +18,7 @@ import json
 import os
 import queue
 import re
+import sqlite3
 import subprocess
 import threading
 from pathlib import Path
@@ -249,6 +250,85 @@ def test_cli_workflow_end_to_end(wire: dict) -> None:
     assert {"added", "updated", "removed"} <= set(synced["project"])
 
     assert run_cli(wire, "forget", rec["id"]) == {"id": rec["id"], "deleted": True}
+
+
+def test_cli_and_mcp_add_validate_ttl_and_expiry(
+    wire: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both add surfaces share validation, UTC normalization, and write safety."""
+    invalid_cli = subprocess.run(
+        [
+            str(MEMORY),
+            "--cwd",
+            str(wire["cwd"]),
+            "--json",
+            "add",
+            "Rejected CLI memory",
+            "--ttl=-1d",
+        ],
+        env=wire["env"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert invalid_cli.returncode == 2
+    cli_error = json.loads(invalid_cli.stdout)
+    assert cli_error["ok"] is False
+    assert cli_error["error"] == "invalid_ttl_input"
+    assert cli_error["field"] == "ttl_policy"
+
+    db_path = wire["am"] / "memory.db"
+
+    def row_counts() -> tuple[int, int]:
+        with sqlite3.connect(db_path) as connection:
+            memories = int(connection.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
+            indexed = int(connection.execute("SELECT COUNT(*) FROM file_index").fetchone()[0])
+        return memories, indexed
+
+    assert row_counts() == (0, 0)
+
+    from agent_memory import mcp_server
+    from agent_memory.engine import MemoryEngine
+
+    monkeypatch.setenv("AGENT_MEMORY_CWD", str(wire["cwd"]))
+    monkeypatch.setenv("AGENT_MEMORY_PROJECT_DIR", str(wire["am"]))
+    monkeypatch.setenv("AGENT_MEMORY_GLOBAL_DIR", wire["env"]["AGENT_MEMORY_GLOBAL_DIR"])
+    mcp_error = json.loads(
+        mcp_server.memory_add(content="Rejected MCP memory", expires_at="invalid")
+    )
+    assert mcp_error["ok"] is False
+    assert mcp_error["error"] == cli_error["error"]
+    assert mcp_error["field"] == "expires_at"
+    assert row_counts() == (0, 0)
+
+    cli_record = run_cli(
+        wire,
+        "add",
+        "Valid CLI expiration",
+        "--ttl",
+        "30d",
+        "--expires-at",
+        "2099-01-02T03:04:05+02:00",
+    )
+    mcp_record = json.loads(
+        mcp_server.memory_add(
+            content="Valid MCP expiration",
+            ttl_policy="session",
+            expires_at="2099-01-02T03:04:05+02:00",
+        )
+    )
+    engine = MemoryEngine(
+        cwd=wire["cwd"],
+        global_dir=wire["env"]["AGENT_MEMORY_GLOBAL_DIR"],
+        project_dir=wire["am"],
+    )
+    assert engine.project_store is not None
+    cli_saved = engine.project_store.get_record(cli_record["id"])
+    mcp_saved = engine.project_store.get_record(mcp_record["id"])
+    assert cli_saved is not None and cli_saved.ttl_policy == "30d"
+    assert mcp_saved is not None and mcp_saved.ttl_policy == "session"
+    assert cli_saved.expires_at == "2099-01-02T01:04:05Z"
+    assert mcp_saved.expires_at == "2099-01-02T01:04:05Z"
 
 
 def test_hook_events_match_skills_end_to_end(wire: dict) -> None:

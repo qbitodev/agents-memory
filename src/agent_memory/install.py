@@ -124,7 +124,7 @@ def _devin_dir(home: Path) -> Path:
         return home / ".config" / "devin"
     if os.name == "nt":
         appdata = os.environ.get("APPDATA")
-        if appdata:
+        if appdata and Path(appdata).resolve().is_relative_to(home.resolve()):
             return Path(appdata) / "devin"
     return home / ".config" / "devin"
 

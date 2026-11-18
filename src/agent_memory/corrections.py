@@ -59,10 +59,13 @@ def _canonical_json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
 
 
+_fcntl: Any = None
 try:  # pragma: no cover - platform dependent
-    import fcntl as _fcntl
+    import fcntl as _fcntl_mod
+
+    _fcntl = _fcntl_mod
 except ImportError:  # pragma: no cover - Windows
-    _fcntl = None  # type: ignore[assignment]
+    pass
 
 __all__ = [
     "amend_record",
