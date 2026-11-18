@@ -555,7 +555,11 @@ def install_agent(
     if write_hooks and spec.hooks_path is not None:
         report.hooks_path = str(spec.hooks_path)
         commands = {
-            agent_event: f"{quote_command(cli_command)} hook {cli_event}"
+            agent_event: (
+                f"{quote_command(cli_command)} hook {cli_event} --async-consolidation"
+                if cli_event == "stop"
+                else f"{quote_command(cli_command)} hook {cli_event}"
+            )
             for agent_event, cli_event in AGENT_HOOK_EVENTS.items()
         }
         if spec.hooks_format == "toml":

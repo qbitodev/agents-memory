@@ -1,6 +1,6 @@
 # External & Mode/Scale Benchmark Report
 
-- Generated: `2026-11-18T00:33:10+00:00`
+- Generated: `2026-11-18T01:48:51+00:00`
 
 ## LoCoMo-Protocol (5-Category Multi-Session)
 
@@ -33,12 +33,12 @@
 
 | Mode | Hit@1 | Hit@5 | Recall@5 | MRR@10 | nDCG@10 | Warm p50 (ms) | Warm p95 (ms) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| native-no-vectors | 0.950 | 1.000 | 0.925 | 0.975 | 0.946 | 17.71 | 23.35 |
-| native-hybrid-hash | 0.850 | 1.000 | 0.908 | 0.904 | 0.888 | 30.81 | 44.34 |
+| native-no-vectors | 0.950 | 1.000 | 0.925 | 0.975 | 0.946 | 10.92 | 17.03 |
+| native-hybrid-hash | 0.850 | 1.000 | 0.908 | 0.904 | 0.888 | 14.97 | 19.28 |
 
 ## Scale Curve
 
 | Records | Write Time (s) | Throughput (rec/s) | Rebuild (ms) | Search p50 (ms) | Search p95 (ms) | DB Size (KB) |
 |---:|---:|---:|---:|---:|---:|---:|
-| 50 | 0.681 | 73.4 | 274.4 | 22.85 | 27.56 | 188.0 |
-| 200 | 3.728 | 53.6 | 1314.4 | 83.42 | 101.38 | 388.0 |
+| 50 | 0.625 | 80.0 | 251.4 | 13.43 | 14.93 | 188.0 |
+| 200 | 3.957 | 50.5 | 1230.7 | 59.84 | 73.46 | 388.0 |

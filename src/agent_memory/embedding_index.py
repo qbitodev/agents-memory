@@ -18,6 +18,7 @@ from .embedding_preparation import (
     coerce_vector,
     document_embedding_text,
     document_fingerprint,
+    document_fingerprint_from_parts,
     prepare_document_embedding,
 )
 from .embeddings import EmbeddingSpace
@@ -44,6 +45,11 @@ def upsert_embedding(
     vector_json = json.dumps(vec_floats)
     norm_b = sum(map(mul, vec_floats, vec_floats)) ** 0.5
     store._vector_cache[memory_id] = (vector_json, vec_floats, norm_b)
+    seq = getattr(store, "_vector_seq_counter", 0) + 1
+    store._vector_seq_counter = seq
+    vec_seqs = getattr(store, "_vector_seqs", None)
+    if isinstance(vec_seqs, dict):
+        vec_seqs[memory_id] = seq
     space_key = space.key if space is not None else None
     space_json = json.dumps(space.to_dict()) if space is not None else None
     with store.conn:
@@ -194,8 +200,18 @@ def refresh_embeddings(store: ScopeStore) -> int:
     metadata = vector_metadata_map(store)
     rows = store.conn.execute("SELECT * FROM memories").fetchall()
     for row in rows:
+        row_id = str(row["id"])
+        existing_meta = metadata.get(row_id)
+        if existing_meta is not None:
+            fp = document_fingerprint_from_parts(str(row["summary"] or ""), str(row["body"] or ""))
+            if (
+                existing_meta[0] == current.key
+                and existing_meta[1] == fp
+                and existing_meta[2] == current.dimensions
+            ):
+                continue
         record = store._row_to_record(row)
-        if refresh_record_embedding(store, record, current, metadata.get(record.id)):
+        if refresh_record_embedding(store, record, current, existing_meta):
             refreshed += 1
 
     final_space = current_embedding_space(store)

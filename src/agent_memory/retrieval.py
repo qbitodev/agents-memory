@@ -957,6 +957,22 @@ def _latest_working_state(store: ScopeStore | None) -> SessionWorkingState | Non
     return state if isinstance(state, SessionWorkingState) else None
 
 
+def _recent_working_states(
+    store: ScopeStore | None,
+    limit: int = 5,
+) -> list[SessionWorkingState]:
+    if store is None or limit <= 0:
+        return []
+    if hasattr(store, "list_working_states"):
+        listed = _safe_call(store.list_working_states, limit, default=None)
+        if isinstance(listed, list):
+            states = [item for item in listed if isinstance(item, SessionWorkingState)]
+            if states:
+                return states[:limit]
+    latest = _latest_working_state(store)
+    return [latest] if latest is not None else []
+
+
 def _match_score(record: MemoryRecord, touched_files: list[str]) -> int:
     text = f"{record.summary} {record.body}".lower()
     blob = " ".join(record.entities).lower()
@@ -1018,26 +1034,34 @@ def build_session_start_bundle(
 
     open_loops: list[str] = []
     for store in (project_store, global_store):
-        if len(open_loops) >= 3 or store is None:
-            break
-        state = _latest_working_state(store)
-        for raw_loop in state.open_loops if state else []:
-            s = str(raw_loop).strip()
-            candidates_loops: list[str] = [s]
-            if s.startswith("[") and s.endswith("]"):
-                import json as _json
-
-                try:
-                    parsed_loops = _json.loads(s)
-                    if isinstance(parsed_loops, list):
-                        candidates_loops = [str(x).strip() for x in parsed_loops if str(x).strip()]
-                except Exception:
-                    pass
-            for loop in candidates_loops:
-                if loop and loop not in open_loops:
-                    open_loops.append(loop)
         if len(open_loops) >= 3:
             break
+        if store is None:
+            continue
+        for state in _recent_working_states(store):
+            for raw_loop in state.open_loops:
+                s = str(raw_loop).strip()
+                candidates_loops: list[str] = [s]
+                if s.startswith("[") and s.endswith("]"):
+                    import json as _json
+
+                    try:
+                        parsed_loops = _json.loads(s)
+                        if isinstance(parsed_loops, list):
+                            candidates_loops = [
+                                str(x).strip() for x in parsed_loops if str(x).strip()
+                            ]
+                    except Exception:
+                        pass
+                for loop in candidates_loops:
+                    if loop and loop not in open_loops:
+                        open_loops.append(loop)
+                        if len(open_loops) >= 3:
+                            break
+                if len(open_loops) >= 3:
+                    break
+            if len(open_loops) >= 3:
+                break
     if len(open_loops) < 3 and project_store is not None:
         episodic = _safe_call(project_store.list_records, type="episodic", default=[]) or []
         episodic = [item for item in episodic if isinstance(item, MemoryRecord) and _eligible(item)]

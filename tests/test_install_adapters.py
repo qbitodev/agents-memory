@@ -475,3 +475,28 @@ def test_uninstall_dry_run_writes_nothing(home: Path) -> None:
         json.loads(before)["mcpServers"].get(MCP_SERVER_NAME) is not None
         or (home / ".claude.json").read_text(encoding="utf-8") == before
     )
+
+
+def test_installed_stop_hooks_enable_async_consolidation(home: Path) -> None:
+    """Installed Stop hooks and adapter snippets enable --async-consolidation."""
+    _install(home, mcp_command="/opt/am/agent-memory-mcp", cli_command="/opt/am/memory")
+
+    claude_hooks = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))[
+        "hooks"
+    ]
+    assert "--async-consolidation" in claude_hooks["Stop"][0]["hooks"][0]["command"]
+    assert "--async-consolidation" not in claude_hooks["SessionStart"][0]["hooks"][0]["command"]
+
+    codex_hooks = json.loads((home / ".codex" / "hooks.json").read_text(encoding="utf-8"))["hooks"]
+    assert "--async-consolidation" in codex_hooks["Stop"][0]["hooks"][0]["command"]
+
+    kimi_cfg = (home / ".kimi-code" / "config.toml").read_text(encoding="utf-8")
+    assert "hook stop --async-consolidation" in kimi_cfg
+
+    for agent in ("claude-code", "codex"):
+        cfg = generate_agent_config(agent)
+        if agent == "claude-code":
+            stop_cmd = cfg["hooks"]["Stop"][0]["hooks"][0]["command"]
+        else:
+            stop_cmd = cfg["hooks"]["Stop"][0]["command"]
+        assert "--async-consolidation" in stop_cmd

@@ -52,7 +52,7 @@ def generate_agent_config(
     entry: dict[str, Any] = {"command": MCP_SERVER_COMMAND, "args": [], "env": env}
     hooks: dict[str, Any] = {
         "SessionStart": [{"type": "command", "command": f"{CLI_COMMAND} hook session-start"}],
-        "Stop": [{"type": "command", "command": f"{CLI_COMMAND} hook stop"}],
+        "Stop": [{"type": "command", "command": f"{CLI_COMMAND} hook stop --async-consolidation"}],
     }
     if agent == "claude-code":
         hooks = {k: [{"matcher": "", "hooks": v}] for k, v in hooks.items()}

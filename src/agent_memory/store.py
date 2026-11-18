@@ -22,7 +22,9 @@ import os
 import re
 import sqlite3
 import tempfile
+import time
 from collections.abc import Iterable, Iterator, Sequence
+from operator import mul
 from pathlib import Path
 from typing import Any
 
@@ -564,6 +566,10 @@ class ScopeStore:
         self._configure_connection()
         self._vec_available = self._attempt_sqlite_vec()
         self._vector_cache: dict[str, tuple[str, list[float], float]] = {}
+        self._vector_seq_counter: int = 0
+        self._vector_seqs: dict[str, int] = {}
+        self._pair_cosine_cache: dict[tuple[str, str, int, str, int], float] = {}
+        self._stat_hash_cache: dict[str, tuple[int, int, str]] = {}
         self._init_schema()
 
     # ------------------------------------------------------------------ setup
@@ -1137,6 +1143,7 @@ class ScopeStore:
         if other_owner is None:
             with self.conn:
                 self.conn.execute("DELETE FROM file_index WHERE rel_path = ?", (rel,))
+            self._stat_hash_cache.pop(rel, None)
             with contextlib.suppress(OSError):
                 if abs_path.exists():
                     abs_path.unlink()
@@ -1182,6 +1189,10 @@ class ScopeStore:
         Returns ``{"added", "updated", "removed"}`` counts.
         """
         if rebuild:
+            self._stat_hash_cache.clear()
+            self._pair_cosine_cache.clear()
+            self._vector_cache.clear()
+            self._vector_seqs.clear()
             with self.conn:
                 self.conn.execute("DELETE FROM memories")
                 self.conn.execute("DELETE FROM file_index")
@@ -1205,15 +1216,36 @@ class ScopeStore:
         markdown_updated = 0
         touched_rel_paths: set[str] = set()
         touched_ids: set[str] = set()
+        now_ns = time.time_ns()
         for abs_path, rel in self._walk_markdown():
             seen_rel_paths.add(rel)
-            stat = abs_path.stat()
-            mtime_ns = stat.st_mtime_ns
             try:
-                sha = _sha256_file(abs_path)
+                stat = abs_path.stat()
             except OSError:
                 continue
+            mtime_ns = stat.st_mtime_ns
+            size = stat.st_size
             prior = existing.get(rel)
+            cached_stat = self._stat_hash_cache.get(rel)
+            if (
+                not rebuild
+                and prior is not None
+                and prior[0] == mtime_ns
+                and cached_stat is not None
+                and cached_stat[0] == mtime_ns
+                and cached_stat[1] == size
+                and cached_stat[2] == prior[1]
+            ):
+                sha = cached_stat[2]
+            else:
+                try:
+                    sha = _sha256_file(abs_path)
+                except OSError:
+                    continue
+                if now_ns - mtime_ns > 100_000_000:
+                    self._stat_hash_cache[rel] = (mtime_ns, size, sha)
+                else:
+                    self._stat_hash_cache.pop(rel, None)
             if prior is None:
                 if self._is_duplicate_of_indexed_record(abs_path, rel):
                     # The same record is already indexed under another path
@@ -1270,6 +1302,7 @@ class ScopeStore:
                     )
                     removed += 1
                 self.conn.execute("DELETE FROM file_index WHERE rel_path = ?", (rel,))
+            self._stat_hash_cache.pop(rel, None)
 
         for _rel in touched_rel_paths:
             _row = self.conn.execute(
@@ -1383,7 +1416,7 @@ class ScopeStore:
                 ):
                     if not (source_entities & memory_links.normalized_entities(target_record)):
                         continue
-                    dot = sum(a * b for a, b in zip(source_vector, target_vector, strict=True))
+                    dot = float(sum(map(mul, source_vector, target_vector)))
                     denom = source_norm * target_norm
                     if denom <= 0:
                         continue
@@ -1586,6 +1619,22 @@ class ScopeStore:
         _atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=False))
         return path
 
+    @staticmethod
+    def _sorted_working_files(working: Path) -> list[Path]:
+        candidates = [p for p in working.iterdir() if p.suffix == ".json" and p.is_file()]
+        candidates.sort(key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
+        return candidates
+
+    @staticmethod
+    def _read_working_state_file(path: Path) -> SessionWorkingState | None:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        return SessionWorkingState.from_dict(data)
+
     def load_working_state(self, session_id: str = "latest") -> SessionWorkingState | None:
         """Load a session's working state.
 
@@ -1597,22 +1646,31 @@ class ScopeStore:
         if not working.is_dir():
             return None
         if session_id == "latest":
-            candidates = [p for p in working.iterdir() if p.suffix == ".json"]
+            candidates = self._sorted_working_files(working)
             if not candidates:
                 return None
-            candidates.sort(key=lambda p: p.stat().st_mtime, reverse=True)
             path = candidates[0]
         else:
             path = working / f"{session_id}.json"
             if not path.exists():
                 return None
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            return None
-        if not isinstance(data, dict):
-            return None
-        return SessionWorkingState.from_dict(data)
+        return self._read_working_state_file(path)
+
+    def list_working_states(self, limit: int = 5) -> list[SessionWorkingState]:
+        """Return up to ``limit`` most-recent working states across sessions."""
+        if limit <= 0:
+            return []
+        working = self.scope_dir / "working"
+        if not working.is_dir():
+            return []
+        out: list[SessionWorkingState] = []
+        for path in self._sorted_working_files(working):
+            state = self._read_working_state_file(path)
+            if state is not None:
+                out.append(state)
+                if len(out) >= limit:
+                    break
+        return out
 
     # ---------------------------------------------------------------- telemetry
 
@@ -1825,6 +1883,10 @@ class ScopeStore:
         except OSError:
             return
         rel = record.rel_path or self.target_rel_path(record)
+        if time.time_ns() - stat.st_mtime_ns > 100_000_000:
+            self._stat_hash_cache[rel] = (stat.st_mtime_ns, stat.st_size, sha)
+        else:
+            self._stat_hash_cache.pop(rel, None)
         with self.conn:
             self.conn.execute(
                 "INSERT INTO file_index(rel_path, mtime_ns, sha256, memory_id) "
@@ -2100,6 +2162,18 @@ class ScopeStore:
         data = {key: row[key] for key in row.keys()}
         return self._record_from_data(data)
 
+    @staticmethod
+    def _parse_json_list(raw: Any) -> list[Any]:
+        if not raw or raw == "[]":
+            return []
+        if isinstance(raw, list):
+            return raw
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return []
+        return parsed if isinstance(parsed, list) else []
+
     def _record_from_data(self, data: dict[str, Any]) -> MemoryRecord:
         from .models import MemorySource
 
@@ -2110,16 +2184,11 @@ class ScopeStore:
             except json.JSONDecodeError:
                 trigger = None
         source = MemorySource.from_dict(json.loads(data.get("source") or "{}"))
-        entities = json.loads(data.get("entities") or "[]")
-        try:
-            categories = json.loads(data.get("categories") or "[]")
-        except (TypeError, json.JSONDecodeError):
-            categories = []
-        if not isinstance(categories, list):
-            categories = []
+        entities = self._parse_json_list(data.get("entities"))
+        categories = self._parse_json_list(data.get("categories"))
         metadata_raw = data.get("metadata")
         metadata: dict[str, Any] = {}
-        if isinstance(metadata_raw, str) and metadata_raw:
+        if isinstance(metadata_raw, str) and metadata_raw and metadata_raw != "{}":
             try:
                 parsed_metadata = json.loads(metadata_raw)
             except (TypeError, json.JSONDecodeError):
@@ -2128,18 +2197,16 @@ class ScopeStore:
                 metadata = dict(parsed_metadata)
         elif isinstance(metadata_raw, dict):
             metadata = dict(metadata_raw)
-        try:
-            extra_provenance = json.loads(data.get("extra_provenance") or "[]")
-        except json.JSONDecodeError:
-            extra_provenance = []
-        if not isinstance(extra_provenance, list):
-            extra_provenance = []
-        try:
-            security_findings = json.loads(data.get("security_findings") or "[]")
-        except json.JSONDecodeError:
-            security_findings = []
-        if not isinstance(security_findings, list):
-            security_findings = []
+        extra_provenance = [
+            item
+            for item in self._parse_json_list(data.get("extra_provenance"))
+            if isinstance(item, dict)
+        ]
+        security_findings = [
+            item
+            for item in self._parse_json_list(data.get("security_findings"))
+            if isinstance(item, dict)
+        ]
         security_scan_raw = data.get("security_scan")
         security_scan: dict[str, Any] | None = None
         if isinstance(security_scan_raw, str) and security_scan_raw:
@@ -2151,35 +2218,23 @@ class ScopeStore:
                 security_scan = parsed_scan
         elif isinstance(security_scan_raw, dict):
             security_scan = dict(security_scan_raw)
-        revisions: list[dict[str, Any]] = []
-        try:
-            parsed_revisions = json.loads(data.get("revisions") or "[]")
-        except (TypeError, json.JSONDecodeError):
-            parsed_revisions = []
-        if isinstance(parsed_revisions, list):
-            revisions = [dict(item) for item in parsed_revisions if isinstance(item, dict)]
+        revisions = [
+            dict(item)
+            for item in self._parse_json_list(data.get("revisions"))
+            if isinstance(item, dict)
+        ]
         links: list[dict[str, Any]] = []
-        try:
-            parsed_links = json.loads(data.get("links") or "[]")
-        except (TypeError, json.JSONDecodeError):
-            parsed_links = []
-        if isinstance(parsed_links, list):
-            for item in parsed_links:
-                if isinstance(item, dict):
-                    links.append(dict(item))
-                elif isinstance(item, str):
-                    links.append({"target": item})
+        for item in self._parse_json_list(data.get("links")):
+            if isinstance(item, dict):
+                links.append(dict(item))
+            elif isinstance(item, str):
+                links.append({"target": item})
         evolution: list[dict[str, Any]] = []
-        try:
-            parsed_evolution = json.loads(data.get("evolution") or "[]")
-        except (TypeError, json.JSONDecodeError):
-            parsed_evolution = []
-        if isinstance(parsed_evolution, list):
-            for item in parsed_evolution:
-                if isinstance(item, dict):
-                    evolution.append(dict(item))
-                elif isinstance(item, str):
-                    evolution.append({"target": item})
+        for item in self._parse_json_list(data.get("evolution")):
+            if isinstance(item, dict):
+                evolution.append(dict(item))
+            elif isinstance(item, str):
+                evolution.append({"target": item})
         pending_raw = data.get("pending_amendment")
         pending_amendment: dict[str, Any] | None = None
         if isinstance(pending_raw, str) and pending_raw:

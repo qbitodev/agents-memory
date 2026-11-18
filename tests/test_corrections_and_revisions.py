@@ -917,3 +917,50 @@ def test_pending_listing_and_review_use_bounded_queries(tmp_path: Path) -> None:
         listed = review_staging(store, "list")
     assert len(pending) == 5
     assert listed["count"] == 5
+
+
+def test_scope_mutation_blocks_concurrent_process(tmp_path: Path) -> None:
+    """scope_mutation coordinates across separate OS processes, including on Windows."""
+    import subprocess
+    import sys
+
+    store = _store(tmp_path)
+    child_code = "\n".join(
+        [
+            "import sys",
+            "from agent_memory.corrections import scope_mutation",
+            "from agent_memory.store import ScopeStore",
+            f"s = ScopeStore({str(store.scope_dir)!r}, scope='project', is_project=True)",
+            "try:",
+            "    with scope_mutation(s, timeout=5.0):",
+            "        print('LOCKED', flush=True)",
+            "        sys.stdin.readline()",
+            "finally:",
+            "    s.close()",
+        ]
+    )
+    proc = subprocess.Popen(
+        [sys.executable, "-c", child_code],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        line = proc.stdout.readline().strip()
+        assert line == "LOCKED", f"child failed: {proc.stderr.read() if proc.stderr else ''}"
+        with pytest.raises(TimeoutError):
+            with scope_mutation(store, timeout=0.05):
+                pass
+        assert proc.stdin is not None
+        proc.stdin.write("release\n")
+        proc.stdin.flush()
+        proc.wait(timeout=10)
+        assert proc.returncode == 0
+        with scope_mutation(store, timeout=2.0):
+            pass
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        store.close()

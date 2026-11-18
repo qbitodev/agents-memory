@@ -67,6 +67,14 @@ try:  # pragma: no cover - platform dependent
 except ImportError:  # pragma: no cover - Windows
     pass
 
+_msvcrt: Any = None
+try:  # pragma: no cover - platform dependent
+    import msvcrt as _msvcrt_mod
+
+    _msvcrt = _msvcrt_mod
+except ImportError:  # pragma: no cover - POSIX
+    pass
+
 __all__ = [
     "amend_record",
     "apply_managed_content_change",
@@ -198,9 +206,19 @@ def _try_lock(handle: Any, key: str) -> bool:
         except OSError:
             return False
         return True
-    # No POSIX advisory locks (e.g. Windows): fall back to an in-process lock
-    # so multi-threaded callers still serialize, and document the limitation.
-    return _fallback_lock(key).acquire(blocking=False)
+    # Serialize intra-process threads first, then coordinate cross-process
+    # access via msvcrt byte-range locking when available on Windows.
+    thread_lock = _fallback_lock(key)
+    if not thread_lock.acquire(blocking=False):
+        return False
+    if _msvcrt is not None:
+        try:
+            handle.seek(0)
+            _msvcrt.locking(handle.fileno(), _msvcrt.LK_NBLCK, 1)
+        except OSError:
+            thread_lock.release()
+            return False
+    return True
 
 
 def _release_lock(handle: Any, key: str) -> None:
@@ -208,6 +226,10 @@ def _release_lock(handle: Any, key: str) -> None:
         with suppress(OSError):
             _fcntl.flock(handle.fileno(), _fcntl.LOCK_UN)
         return
+    if _msvcrt is not None:
+        with suppress(OSError):
+            handle.seek(0)
+            _msvcrt.locking(handle.fileno(), _msvcrt.LK_UNLCK, 1)
     lock = _fallback_lock(key)
     if lock.locked():
         lock.release()
