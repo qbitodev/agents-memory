@@ -86,11 +86,15 @@ def _tokenize(text: str) -> list[str]:
 
 
 def _hash_index(feature: str, dim: int) -> int:
+    # security: allow WEAK_HASH -- md5 here is a locality-sensitive hash for
+    # feature bucketing in the offline fallback embedder, not a security
+    # digest; changing it would invalidate every stored vector.
     digest = hashlib.md5(feature.encode("utf-8")).hexdigest()
     return int(digest[:8], 16) % dim
 
 
 def _sign(feature: str) -> float:
+    # security: allow WEAK_HASH -- see _hash_index; same non-security use.
     digest = hashlib.md5(feature.encode("utf-8")).hexdigest()
     return 1.0 if (int(digest[8], 16) & 1) == 0 else -1.0
 

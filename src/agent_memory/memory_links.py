@@ -183,6 +183,9 @@ def ensure_memory_links_schema(conn: sqlite3.Connection) -> None:
     with conn:
         for name, kind in additions.items():
             if name not in columns:
+                # security: allow SQL_FSTRING -- name/kind come from the
+                # hardcoded additions dict above, never from user input;
+                # SQLite DDL cannot bind identifiers.
                 conn.execute(f"ALTER TABLE memory_links ADD COLUMN {name} {kind}")
 
 

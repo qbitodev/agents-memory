@@ -26,6 +26,11 @@ repos:
         entry: .venv/bin/mypy --strict src/agent_memory
         language: system
         pass_filenames: false
+      - id: import-linter-contracts
+        name: import-linter architecture contracts
+        entry: .venv/bin/lint-imports
+        language: system
+        pass_filenames: false
       - id: vulture-dead-code
         name: vulture dead code check
         entry: .venv/bin/vulture src/agent_memory --min-confidence 80
@@ -34,6 +39,16 @@ repos:
       - id: deptry-unused-deps
         name: deptry unused dependencies check
         entry: .venv/bin/deptry src
+        language: system
+        pass_filenames: false
+      - id: feature-flag-census
+        name: feature flag census (no dead flags)
+        entry: .venv/bin/python scripts/check_feature_flags.py
+        language: system
+        pass_filenames: false
+      - id: security-review
+        name: security review (no HIGH findings)
+        entry: .venv/bin/python scripts/security_review.py
         language: system
         pass_filenames: false
       - id: validate-docs-and-agents-md

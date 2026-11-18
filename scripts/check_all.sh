@@ -28,8 +28,11 @@ run_step() {
 run_step "ruff lint" "$BIN/ruff" check src tests benchmarks examples scripts conformance
 run_step "ruff format check" "$BIN/ruff" format --check src tests benchmarks examples scripts conformance
 run_step "mypy --strict" "$BIN/mypy" --strict src/agent_memory
+run_step "import-linter architecture contracts" "$BIN/lint-imports"
 run_step "vulture dead code" "$BIN/vulture" src/agent_memory --min-confidence 80
 run_step "deptry dependency check" "$BIN/deptry" src
+run_step "feature flag census (no dead flags)" "$BIN/python" scripts/check_feature_flags.py
+run_step "security review (no HIGH findings)" "$BIN/python" scripts/security_review.py --output "$EVAL_ROOT/security-report.md"
 run_step "AGENTS.md freshness / file sizes / tech-debt / DRY" "$BIN/python" scripts/validate_docs.py
 run_step "requirements.txt sync check" "$BIN/python" scripts/sync_requirements.py --check
 run_step "release notes & version parity check" "$BIN/python" scripts/release.py --check

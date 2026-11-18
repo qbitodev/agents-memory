@@ -28,13 +28,15 @@ All checks run locally — there is no CI, by design (no GitHub Actions minutes)
 pwsh ./scripts/check_all.ps1
 ```
 
-It executes, in order: `ruff check`, `ruff format --check`, `mypy --strict`, `vulture`, `deptry`, `validate_docs.py`, `sync_requirements.py --check`, `generate_docs.py --check`, the full `pytest` suite (coverage gate ≥65%), and `memory eval` (exits non-zero if retrieval targets regress).
+It executes, in order: `ruff check`, `ruff format --check`, `mypy --strict`, `lint-imports` (architecture contracts), `vulture`, `deptry`, `check_feature_flags.py` (dead flag census), `security_review.py` (fails on HIGH findings), `validate_docs.py`, `sync_requirements.py --check`, `generate_docs.py --check`, the full `pytest` suite (coverage gate ≥65%), and `memory eval` (exits non-zero if retrieval targets regress).
 
 Install the same gates as git hooks:
 
 ```bash
 .venv/bin/pre-commit install
 ```
+
+The hooks include ruff, mypy strict, import-linter contracts, vulture, deptry, the feature-flag census, the security review (HIGH findings fail), AGENTS.md/doc validation and generated-doc checks.
 
 Before committing, also regenerate reference docs or `requirements.txt` if the CLI/MCP surface or `uv.lock` changed:
 

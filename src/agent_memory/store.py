@@ -732,6 +732,9 @@ class ScopeStore:
         with self.conn:
             for name, kind in additions.items():
                 if name not in columns:
+                    # security: allow SQL_FSTRING -- name/kind come from the
+                    # hardcoded additions dict above, never from user input;
+                    # SQLite DDL cannot bind identifiers.
                     self.conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {kind}")
 
     def _ensure_category_index(self) -> None:
@@ -751,6 +754,9 @@ class ScopeStore:
         with self.conn:
             for name, kind in additions.items():
                 if name not in columns:
+                    # security: allow SQL_FSTRING -- name/kind come from the
+                    # hardcoded additions dict above, never from user input;
+                    # SQLite DDL cannot bind identifiers.
                     self.conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {kind}")
 
     def _ensure_revision_columns(self) -> None:
@@ -774,6 +780,9 @@ class ScopeStore:
         with self.conn:
             for name, kind in additions.items():
                 if name not in columns:
+                    # security: allow SQL_FSTRING -- name/kind come from the
+                    # hardcoded additions dict above, never from user input;
+                    # SQLite DDL cannot bind identifiers.
                     self.conn.execute(f"ALTER TABLE memories ADD COLUMN {name} {kind}")
 
     def _ensure_security_columns(self) -> None:
@@ -816,6 +825,9 @@ class ScopeStore:
         with self.conn:
             for name, kind in additions.items():
                 if name not in columns:
+                    # security: allow SQL_FSTRING -- name/kind come from the
+                    # hardcoded additions dict above, never from user input;
+                    # SQLite DDL cannot bind identifiers.
                     self.conn.execute(f"ALTER TABLE vector_embeddings ADD COLUMN {name} {kind}")
 
     # ----------------------------------------------------------------- lifecycle

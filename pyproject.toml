@@ -43,6 +43,7 @@ dev = [
     "vulture>=2.11",
     "deptry>=0.20.0",
     "pre-commit>=4.0.0",
+    "import-linter>=2.0",
 ]
 
 [project.urls]
@@ -138,6 +139,7 @@ DEP002 = [
     "vulture",
     "deptry",
     "pre-commit",
+    "import-linter",
     "sqlite-vec",
     "fastembed",
 ]
@@ -150,3 +152,122 @@ min-similarity-lines = 10
 ignore-comments = true
 ignore-docstrings = true
 ignore-imports = true
+
+# Architecture contracts enforced by `lint-imports` (import-linter).
+#
+# Intended layering (see AGENTS.md "Architecture" and src/agent_memory/INTERFACES.md):
+#   - models/config are the shared foundation and must stay leaf-like;
+#   - the store delegates (category_index, derived_rebuild, embedding_index,
+#     memory_links) implement `ScopeStore` features and sit just above it;
+#   - domain modules (consolidate, corrections, skills, snapshots, doctor, ...)
+#     build on the store;
+#   - engine composes the domain modules;
+#   - the user-facing surfaces (cli, mcp_server) sit on top.
+#
+# Import-linter contracts apply to whole modules: a module counts as "inside"
+# a lower layer when any of its imports touches that layer. The few known
+# import cycles are therefore split with `ignored_imports`, which keeps the
+# direction rule for every other import path:
+#   - store <-> its delegate modules: delegates implement `ScopeStore`
+#     features and are only reachable through it.
+#   - consolidate <-> core_ownership: `append_core_bullet` needs
+#     `consolidate.compute_record_heat` (the reverse direction is the review
+#     path).
+#   - corrections <-> core_ownership, snapshots/correction_surface/consolidate
+#     -> corrections: shared record-lifecycle primitives (`amend_record`,
+#     `supersede_record`, `scope_mutation`) that several domain modules use.
+#   - correction_surface/graph_surface <-> engine and graph_surface ->
+#     memory_evolution: the surfaces accept an already-built engine / store
+#     and expose engine-level operations; the engine imports them for its
+#     public API.
+[tool.importlinter]
+root_packages = ["agent_memory"]
+include_external_packages = true
+
+# 1. The dependency direction of the whole package: surfaces -> engine ->
+#    domain modules -> store -> foundation.
+[[tool.importlinter.contracts]]
+name = "Surface -> engine -> domain -> store -> foundation layering"
+type = "layers"
+containers = ["agent_memory"]
+layers = [
+    "cli | mcp_server",
+    "engine",
+    "correction_surface | graph_surface | consolidate | corrections | eval_harness | doctor | memory_evolution | snapshots | skills",
+    "store",
+    "models | config",
+]
+ignore_imports = [
+    "agent_memory.store -> agent_memory.category_index",
+    "agent_memory.store -> agent_memory.derived_rebuild",
+    "agent_memory.store -> agent_memory.embedding_index",
+    "agent_memory.store -> agent_memory.memory_links",
+    "agent_memory.store -> agent_memory.core_ownership",
+    "agent_memory.core_ownership -> agent_memory.consolidate",
+    "agent_memory.consolidate -> agent_memory.corrections",
+    "agent_memory.corrections -> agent_memory.core_ownership",
+    "agent_memory.snapshots -> agent_memory.corrections",
+    "agent_memory.correction_surface -> agent_memory.corrections",
+    "agent_memory.correction_surface -> agent_memory.engine",
+    "agent_memory.graph_surface -> agent_memory.engine",
+    "agent_memory.engine -> agent_memory.correction_surface",
+    "agent_memory.engine -> agent_memory.graph_surface",
+    "agent_memory.graph_surface -> agent_memory.memory_evolution",
+]
+
+# 2. models must not depend on the rest of the package (leaf foundation).
+#    Every other `agent_memory` module is forbidden explicitly (the package
+#    itself cannot be listed: parent/child overlap is skipped by the contract).
+[[tool.importlinter.contracts]]
+name = "models is a leaf module"
+type = "forbidden"
+source_modules = ["agent_memory.models"]
+forbidden_modules = [
+    "agent_memory.adapters",
+    "agent_memory.canonical_files",
+    "agent_memory.categories",
+    "agent_memory.category_index",
+    "agent_memory.cli",
+    "agent_memory.config",
+    "agent_memory.consolidate",
+    "agent_memory.core_ownership",
+    "agent_memory.correction_surface",
+    "agent_memory.corrections",
+    "agent_memory.derived_rebuild",
+    "agent_memory.disclosure",
+    "agent_memory.doctor",
+    "agent_memory.eligibility",
+    "agent_memory.embedding_index",
+    "agent_memory.embedding_preparation",
+    "agent_memory.embeddings",
+    "agent_memory.engine",
+    "agent_memory.eval_harness",
+    "agent_memory.filters",
+    "agent_memory.graph_surface",
+    "agent_memory.grep_surface",
+    "agent_memory.history",
+    "agent_memory.install",
+    "agent_memory.link_retrieval",
+    "agent_memory.logging",
+    "agent_memory.mcp_server",
+    "agent_memory.memory_evolution",
+    "agent_memory.memory_links",
+    "agent_memory.open_loops",
+    "agent_memory.redaction",
+    "agent_memory.retrieval",
+    "agent_memory.security",
+    "agent_memory.skill_sidecars",
+    "agent_memory.skills",
+    "agent_memory.snapshots",
+    "agent_memory.steering",
+    "agent_memory.store",
+    "agent_memory.ttl",
+]
+as_packages = false
+
+# 3. models must stay independent of the MCP SDK.
+[[tool.importlinter.contracts]]
+name = "models does not import mcp"
+type = "forbidden"
+source_modules = ["agent_memory.models"]
+forbidden_modules = ["mcp"]

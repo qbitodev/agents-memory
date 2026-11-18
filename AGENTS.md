@@ -40,8 +40,11 @@ uv pip install -e ".[dev]"
 .venv/bin/ruff check src tests benchmarks examples scripts
 .venv/bin/ruff format --check src tests benchmarks examples scripts
 .venv/bin/mypy --strict src/agent_memory
+.venv/bin/lint-imports                                   # architecture contracts
 .venv/bin/vulture src/agent_memory --min-confidence 80
 .venv/bin/deptry src
+.venv/bin/python scripts/check_feature_flags.py          # no dead feature flags
+.venv/bin/python scripts/security_review.py              # no HIGH security findings
 .venv/bin/python scripts/validate_docs.py
 .venv/bin/python scripts/sync_requirements.py --check
 .venv/bin/python scripts/generate_docs.py --check

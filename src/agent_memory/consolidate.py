@@ -432,6 +432,9 @@ def _coerce_atoms(parsed: Any) -> list[CandidateAtom]:
 
 def _extract_cli(command: str, prompt: str) -> dict[str, Any] | None:
     try:
+        # security: allow SHELL_TRUE -- command comes from operator-controlled
+        # config.yaml (cli_command, e.g. "claude -p --model haiku") and is
+        # intentionally a shell string so users can compose pipes/args.
         completed = subprocess.run(
             command,
             shell=True,

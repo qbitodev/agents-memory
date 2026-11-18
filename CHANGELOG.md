@@ -7,6 +7,35 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- **Agent skills packages**: Claude-standard `.factory/skills/` entries for
+  `memory-operations`, `quality-gate` and `release-checklist`, so coding agents
+  can follow the project's memory, gate and release workflows without
+  re-deriving them from AGENTS.md.
+- **Architecture boundary enforcement**: import-linter contracts
+  (`[tool.importlinter]`) pin the intended layering (`cli`/`mcp_server` ->
+  `engine` -> domain -> `store` -> `models`/`config`), forbid `models` from
+  importing any other in-package module and forbid `models` -> `mcp`. The
+  seven known delegate/cycle edges are explicitly ignored in the contract.
+  Run with `.venv/bin/lint-imports`; also a pre-commit hook and gate step.
+- **Dead feature flag detection**: `scripts/check_feature_flags.py` extracts
+  the flag registry from `FeatureFlags` via `dataclasses.fields`, counts
+  word-boundary references per flag across source/tests/docs/tooling and fails
+  (exit 1) when a flag is referenced nowhere outside its definition module.
+  TEST-ONLY/DOC-ONLY flags warn without failing.
+- **Automated security review generation**: `scripts/security_review.py` scans
+  `src/agent_memory` and `scripts/` (AST + regex) for credential-shaped
+  strings, `eval`/`exec`, `shell=True`, unsafe YAML/pickle, weak hashes,
+  disabled TLS verification, `mktemp`, `os.system` and f-string SQL. It emits
+  a Markdown/JSON report with severity, redacted evidence and remediation
+  hints; exit 1 only on HIGH findings. Inline
+  `# security: allow <RULE> -- reason` markers downgrade a finding to INFO and
+  keep the justification visible.
+- **Error-to-insight pipeline**: `scripts/error_insights.py` reads the JSONL
+  error log written by `capture_exception()` (via `AGENT_MEMORY_ERROR_LOG`),
+  groups errors by `error_type|operation|top-frame` fingerprint, ranks them,
+  maps each group to a `docs/RUNBOOKS.md` play, and renders suggested issue
+  title/body drafts. `--create-issues` files the top groups via `gh` (best
+  effort); `--dry-run` prints drafts without calling GitHub.
 - **Cross-project conformance and retrieval comparison**: a development-only
   `conformance/` package that runs one shared behavioural contract and one
   shared retrieval benchmark against this engine and against real peer
@@ -74,8 +103,6 @@ All notable changes to this project are documented here. Format follows
   staged proposal or an L3 promotion clone never retires its target: a
   promotion clone records a `promotes` edge and no `invalidates` edge, because
   it is provenance rather than a replacement.
-
-### Added
 - **Hierarchical category namespace**: a `/` in a category makes it a path, so
   `auth/oauth` is filed under `auth` as well. Ancestors are *derived*, never
   authored — canonical frontmatter keeps exactly what was typed — and live in a
@@ -112,6 +139,17 @@ All notable changes to this project are documented here. Format follows
   rows for unknown records. `memory doctor` reports the same comparison as
   `drift.category_missing` / `category_stale` / `category_leaf` /
   `category_orphan`, so `--fix` repairs it.
+
+### Changed
+- **Quality gate additions**: `scripts/check_all.sh`, `scripts/check_all.ps1`
+  and `.pre-commit-config.yaml` now also run import-linter architecture
+  contracts, the feature-flag census and the automated security review
+  (all local tooling; the gate still runs without any CI service).
+- **Security hardening markers**: inline `# security: allow <RULE> -- reason`
+  annotations now document why the operator-controlled `shell=True` extractor
+  call, the non-security MD5 feature hashes in the offline embedder, and the
+  hardcoded SQLite DDL f-strings are accepted by the new security review,
+  keeping suppressions explicit and auditable.
 
 ### Fixed
 - `memory doctor` reports one `links` finding per unresolved target instead of
