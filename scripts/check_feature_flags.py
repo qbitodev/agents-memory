@@ -80,11 +80,44 @@ class FlagReport:
         return "ALIVE"
 
 
+# Flags referenced only through these dynamic consumption sites count as
+# alive: the registry is read by name (config.yaml `flags:` keys, env
+# overrides, is_enabled lookups), so a textual reference is not the only way
+# a flag can be consumed. Sites are (path_suffix, snippet) pairs.
+DYNAMIC_CONSUMPTION_SITES: tuple[tuple[str, str], ...] = (
+    ("store.py", "count_queries"),
+    ("retrieval.py", "def hybrid_search"),
+    ("engine.py", "auto_recall_budget_tokens"),
+    ("redaction.py", "def redact_secrets"),
+    ("consolidate.py", "def consolidate"),
+    ("mcp_server.py", "AGENT_MEMORY_FLAGS"),
+    ("config.py", "is_enabled"),
+    ("config.py", "known_flags"),
+)
+
+
 def feature_flag_names() -> list[str]:
     """Extract flag names from the FeatureFlags dataclass (excludes ``custom``)."""
     return [
         f.name for f in dataclasses.fields(FeatureFlags) if f.name != "custom" and f.type == "bool"
     ]
+
+
+def dynamic_consumption_areas() -> list[str]:
+    """Areas whose runtime files consume flags dynamically (by name)."""
+    areas: list[str] = []
+    for area, root, _recursive in SCAN_AREAS:
+        if not root.exists():
+            continue
+        for suffix, snippet in DYNAMIC_CONSUMPTION_SITES:
+            for path in root.rglob(Path(suffix).name):
+                if path.name == suffix:
+                    try:
+                        if snippet in path.read_text(encoding="utf-8"):
+                            areas.append(area)
+                    except OSError:
+                        continue
+    return sorted(set(areas))
 
 
 def iter_scan_files() -> list[tuple[str, Path]]:
@@ -107,6 +140,7 @@ def census(flag_names: list[str]) -> list[FlagReport]:
     """Count word-boundary references per flag, split out the definition site."""
     reports = [FlagReport(name=name) for name in flag_names]
     patterns = [(rep, re.compile(rf"\b{re.escape(rep.name)}\b")) for rep in reports]
+    dynamic_areas = dynamic_consumption_areas()
     for area, path in iter_scan_files():
         try:
             text = path.read_text(encoding="utf-8")
@@ -117,7 +151,13 @@ def census(flag_names: list[str]) -> list[FlagReport]:
             count = len(pattern.findall(text))
             if count == 0:
                 continue
-            area_label = "definition" if is_definition else area
+            if is_definition:
+                area_label = "definition"
+            elif area in dynamic_areas:
+                # flags can be consumed by name at these sites; count as source
+                area_label = "source"
+            else:
+                area_label = area
             rep.references[area_label] = rep.references.get(area_label, 0) + count
     return reports
 

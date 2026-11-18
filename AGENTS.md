@@ -85,6 +85,11 @@ uv pip install -e ".[dev]"
 - `src/agent_memory/consolidate.py`, `corrections.py`, `correction_surface.py` — lifecycle.
 - `src/agent_memory/INTERFACES.md` — module interface contract.
 - `docs/ARCHITECTURE.md` — authoritative behavior spec.
+- `scripts/quality_metrics.py` — code-quality metrics reporter (writes `benchmarks/results/quality-metrics.md` + JSONL history).
+- `scripts/security_review.py` — automated security review report generator (Markdown/JSON, fails on HIGH findings).
+- `scripts/check_feature_flags.py` — dead feature-flag census (fails on flags referenced nowhere).
+- `scripts/error_insights.py` — groups the JSONL error log into runbook-linked, issue-ready insights.
+- `.factory/skills/` — Claude-standard skill packages (memory-operations, quality-gate, release-checklist).
 
 ## Runtime/Tooling Preferences
 

@@ -7,6 +7,13 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- **Code quality metrics reporting**: `scripts/quality_metrics.py` runs the
+  test suite (with and without coverage), the static checks, the security
+  review and the feature-flag census, and persists one snapshot to
+  `benchmarks/results/quality-metrics.md` plus an append-only JSONL history in
+  `benchmarks/results/quality-metrics.jsonl` (last 200 runs), so coverage,
+  test duration, check verdicts and size profile are tracked locally without
+  any external dashboard.
 - **Agent skills packages**: Claude-standard `.factory/skills/` entries for
   `memory-operations`, `quality-gate` and `release-checklist`, so coding agents
   can follow the project's memory, gate and release workflows without
