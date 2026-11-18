@@ -296,6 +296,22 @@ def test_gc_archives_decayed_and_protects_verified_l3(tmp_path: Path):
     assert store.get_record("verified").status != "archived"
 
 
+def test_gc_archives_expired_relative_ttl(tmp_path: Path):
+    store = _store(tmp_path)
+    _add(
+        store,
+        "ttl_expired",
+        "temporary note",
+        created_at=_old(31),
+        ttl_policy="30d",
+    )
+
+    metrics = run_gc(store, archive_days=3650)
+
+    assert metrics["archived"] == 1
+    assert store.get_record("ttl_expired").status == "archived"
+
+
 def assert_all_invariants(store: ScopeStore) -> None:
     is_proj = getattr(store, "scope", "project") == "project"
     engine = MemoryEngine(

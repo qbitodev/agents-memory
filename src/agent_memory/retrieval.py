@@ -180,6 +180,22 @@ def estimate_tokens(text: str) -> int:
     return max(1, math.ceil(len(text) / 4))
 
 
+def query_channel_weights(token_count: int, *, has_vectors: bool = True) -> tuple[float, float]:
+    """Return ``(lexical_weight, vector_weight)`` for RRF channel fusion.
+
+    Short identifier/keyword queries (``<= 2`` non-stopword tokens) emphasize
+    exact lexical matching; longer natural-language queries emphasize dense
+    vector similarity when a vector leg is active. When no vector leg is
+    present, lexical weight remains ``1.0`` so single-channel RRF scores are
+    unchanged.
+    """
+    if not has_vectors:
+        return (1.0, 0.0)
+    if token_count <= 2:
+        return (1.15, 0.85)
+    return (0.90, 1.10)
+
+
 def understand_query(query: str) -> dict[str, Any]:
     """Extract structured entities, search tokens, and intent from a query.
 
@@ -631,6 +647,8 @@ def hybrid_search(
     query_embedding = prepare_query_embedding(provider, query)
     if query_embedding is not None:
         query_vector = query_embedding.vector
+    has_vec = bool(query_vector and query_embedding is not None)
+    lex_weight, vec_weight = query_channel_weights(len(understood["tokens"]), has_vectors=has_vec)
 
     rrf_scores: dict[str, float] = defaultdict(float)
     records: dict[str, MemoryRecord] = {}
@@ -696,8 +714,8 @@ def hybrid_search(
             if not _eligible_temporal(record, include_archived):
                 continue
             store_candidates[record.id] = record
-            store_scores[record.id] += 1.0 / (cfg.rrf_k + rank + 1)
-            rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
+            store_scores[record.id] += lex_weight / (cfg.rrf_k + rank + 1)
+            rrf_scores[record.id] += boost * lex_weight / (cfg.rrf_k + rank + 1)
             records[record.id] = record
             channels[record.id].add("fts")
 
@@ -731,8 +749,8 @@ def hybrid_search(
                 if not _eligible_temporal(record, include_archived):
                     continue
                 store_candidates[record.id] = record
-                store_scores[record.id] += 1.0 / (cfg.rrf_k + rank + 1)
-                rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
+                store_scores[record.id] += vec_weight / (cfg.rrf_k + rank + 1)
+                rrf_scores[record.id] += boost * vec_weight / (cfg.rrf_k + rank + 1)
                 records[record.id] = record
                 channels[record.id].add("vector")
 
@@ -939,6 +957,22 @@ def _latest_working_state(store: ScopeStore | None) -> SessionWorkingState | Non
     return state if isinstance(state, SessionWorkingState) else None
 
 
+def _recent_working_states(
+    store: ScopeStore | None,
+    limit: int = 5,
+) -> list[SessionWorkingState]:
+    if store is None or limit <= 0:
+        return []
+    if hasattr(store, "list_working_states"):
+        listed = _safe_call(store.list_working_states, limit, default=None)
+        if isinstance(listed, list):
+            states = [item for item in listed if isinstance(item, SessionWorkingState)]
+            if states:
+                return states[:limit]
+    latest = _latest_working_state(store)
+    return [latest] if latest is not None else []
+
+
 def _match_score(record: MemoryRecord, touched_files: list[str]) -> int:
     text = f"{record.summary} {record.body}".lower()
     blob = " ".join(record.entities).lower()
@@ -1000,26 +1034,34 @@ def build_session_start_bundle(
 
     open_loops: list[str] = []
     for store in (project_store, global_store):
-        if len(open_loops) >= 3 or store is None:
-            break
-        state = _latest_working_state(store)
-        for raw_loop in state.open_loops if state else []:
-            s = str(raw_loop).strip()
-            candidates_loops: list[str] = [s]
-            if s.startswith("[") and s.endswith("]"):
-                import json as _json
-
-                try:
-                    parsed_loops = _json.loads(s)
-                    if isinstance(parsed_loops, list):
-                        candidates_loops = [str(x).strip() for x in parsed_loops if str(x).strip()]
-                except Exception:
-                    pass
-            for loop in candidates_loops:
-                if loop and loop not in open_loops:
-                    open_loops.append(loop)
         if len(open_loops) >= 3:
             break
+        if store is None:
+            continue
+        for state in _recent_working_states(store):
+            for raw_loop in state.open_loops:
+                s = str(raw_loop).strip()
+                candidates_loops: list[str] = [s]
+                if s.startswith("[") and s.endswith("]"):
+                    import json as _json
+
+                    try:
+                        parsed_loops = _json.loads(s)
+                        if isinstance(parsed_loops, list):
+                            candidates_loops = [
+                                str(x).strip() for x in parsed_loops if str(x).strip()
+                            ]
+                    except Exception:
+                        pass
+                for loop in candidates_loops:
+                    if loop and loop not in open_loops:
+                        open_loops.append(loop)
+                        if len(open_loops) >= 3:
+                            break
+                if len(open_loops) >= 3:
+                    break
+            if len(open_loops) >= 3:
+                break
     if len(open_loops) < 3 and project_store is not None:
         episodic = _safe_call(project_store.list_records, type="episodic", default=[]) or []
         episodic = [item for item in episodic if isinstance(item, MemoryRecord) and _eligible(item)]

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -121,8 +122,9 @@ def resolve_project_root(cwd: Path | str | None = None) -> Path | None:
     # in ~/.agent-memory, so a `.agent-memory` directory inside the home directory
     # is the global scope and must not be mistaken for a project scope.
     home = Path.home().resolve()
+    temp_root = Path(tempfile.gettempdir()).resolve()
     for candidate in [start, *start.parents]:
-        if candidate == home:
+        if candidate in (home, temp_root):
             if (candidate / ".git").exists():
                 return candidate
             continue

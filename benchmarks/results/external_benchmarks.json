@@ -1,0 +1,1227 @@
+{
+  "generated_at": "2026-11-18T01:48:51+00:00",
+  "locomo": {
+    "benchmark": "locomo-protocol",
+    "records": 6,
+    "summary": {
+      "answerable_queries": 8,
+      "unanswerable_queries": 2,
+      "hit_at": {
+        "1": 1.0,
+        "5": 1.0,
+        "10": 1.0
+      },
+      "recall_at": {
+        "1": 0.8333333333333334,
+        "5": 1.0,
+        "10": 1.0
+      },
+      "precision_at": {
+        "1": 1.0,
+        "5": 0.3,
+        "10": 0.15
+      },
+      "mrr_at_10": 1.0,
+      "ndcg_at_10": 1.0,
+      "unanswerable": {
+        "empty_result_rate": 0.5,
+        "mean_returned_results": 1.0,
+        "max_returned_results": 2
+      }
+    },
+    "by_category": {
+      "adversarial": {
+        "answerable_queries": 0,
+        "unanswerable_queries": 2,
+        "hit_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "recall_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "precision_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "mrr_at_10": 0.0,
+        "ndcg_at_10": 0.0,
+        "unanswerable": {
+          "empty_result_rate": 0.5,
+          "mean_returned_results": 1.0,
+          "max_returned_results": 2
+        }
+      },
+      "multi_hop": {
+        "answerable_queries": 2,
+        "unanswerable_queries": 0,
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 0.3333333333333333,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.6,
+          "10": 0.3
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "unanswerable": {
+          "empty_result_rate": null,
+          "mean_returned_results": null,
+          "max_returned_results": null
+        }
+      },
+      "open_domain": {
+        "answerable_queries": 2,
+        "unanswerable_queries": 0,
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "unanswerable": {
+          "empty_result_rate": null,
+          "mean_returned_results": null,
+          "max_returned_results": null
+        }
+      },
+      "single_hop": {
+        "answerable_queries": 2,
+        "unanswerable_queries": 0,
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "unanswerable": {
+          "empty_result_rate": null,
+          "mean_returned_results": null,
+          "max_returned_results": null
+        }
+      },
+      "temporal": {
+        "answerable_queries": 2,
+        "unanswerable_queries": 0,
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "unanswerable": {
+          "empty_result_rate": null,
+          "mean_returned_results": null,
+          "max_returned_results": null
+        }
+      }
+    },
+    "latency": {
+      "count": 10,
+      "p50_ms": 5.253900002571754,
+      "p95_ms": 6.552899998496287,
+      "min_ms": 4.5224999921629205,
+      "max_ms": 6.552899998496287,
+      "mean_ms": 5.417139995552134
+    },
+    "queries": [
+      {
+        "query_id": "loc-sh-1",
+        "category": "single_hop",
+        "query": "Redis Sentinel failover quorum nodes",
+        "relevant_ids": [
+          "mem_01a1ec57ad33_e9133a37"
+        ],
+        "ranked_ids": [
+          "mem_01a1ec57ad33_e9133a37"
+        ],
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "answerable": true
+      },
+      {
+        "query_id": "loc-sh-2",
+        "category": "single_hop",
+        "query": "Carol replaced Celery queues Dramatiq",
+        "relevant_ids": [
+          "mem_01a1ec57ad5e_c677f0f2"
+        ],
+        "ranked_ids": [
+          "mem_01a1ec57ad5e_c677f0f2"
+        ],
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "answerable": true
+      },
+      {
+        "query_id": "loc-mh-1",
+        "category": "multi_hop",
+        "query": "billing worker region and certificate rotation remediation",
+        "relevant_ids": [
+          "mem_01a1ec57ad25_959f3d49",
+          "mem_01a1ec57ad41_4b7b40a2",
+          "mem_01a1ec57ad6a_d25d16fb"
+        ],
+        "ranked_ids": [
+          "mem_01a1ec57ad6a_d25d16fb",
+          "mem_01a1ec57ad41_4b7b40a2",
+          "mem_01a1ec57ad25_959f3d49"
+        ],
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 0.3333333333333333,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.6,
+          "10": 0.3
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "answerable": true
+      },
+      {
+        "query_id": "loc-mh-2",
+        "category": "multi_hop",
+        "query": "Alice billing worker outage cert-manager",
+        "relevant_ids": [
+          "mem_01a1ec57ad25_959f3d49",
+          "mem_01a1ec57ad41_4b7b40a2",
+          "mem_01a1ec57ad6a_d25d16fb"
+        ],
+        "ranked_ids": [
+          "mem_01a1ec57ad6a_d25d16fb",
+          "mem_01a1ec57ad41_4b7b40a2",
+          "mem_01a1ec57ad25_959f3d49"
+        ],
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 0.3333333333333333,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.6,
+          "10": 0.3
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "answerable": true
+      },
+      {
+        "query_id": "loc-tmp-1",
+        "category": "temporal",
+        "query": "billing worker outage 2026-02-14 mTLS certificate",
+        "relevant_ids": [
+          "mem_01a1ec57ad41_4b7b40a2"
+        ],
+        "ranked_ids": [
+          "mem_01a1ec57ad41_4b7b40a2",
+          "mem_01a1ec57ad6a_d25d16fb",
+          "mem_01a1ec57ad25_959f3d49",
+          "mem_01a1ec57ad5e_c677f0f2"
+        ],
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "answerable": true
+      },
+      {
+        "query_id": "loc-tmp-2",
+        "category": "temporal",
+        "query": "January 2026 billing worker eu-central-1 migration",
+        "relevant_ids": [
+          "mem_01a1ec57ad25_959f3d49"
+        ],
+        "ranked_ids": [
+          "mem_01a1ec57ad25_959f3d49",
+          "mem_01a1ec57ad41_4b7b40a2",
+          "mem_01a1ec57ad5e_c677f0f2"
+        ],
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "answerable": true
+      },
+      {
+        "query_id": "loc-od-1",
+        "category": "open_domain",
+        "query": "Why choose PostgreSQL 16 logical replication over Debezium CDC?",
+        "relevant_ids": [
+          "mem_01a1ec57ad4d_f2739043"
+        ],
+        "ranked_ids": [
+          "mem_01a1ec57ad4d_f2739043"
+        ],
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "answerable": true
+      },
+      {
+        "query_id": "loc-od-2",
+        "category": "open_domain",
+        "query": "How was the billing worker certificate rotation automated?",
+        "relevant_ids": [
+          "mem_01a1ec57ad6a_d25d16fb"
+        ],
+        "ranked_ids": [
+          "mem_01a1ec57ad6a_d25d16fb",
+          "mem_01a1ec57ad41_4b7b40a2",
+          "mem_01a1ec57ad25_959f3d49",
+          "mem_01a1ec57ad33_e9133a37",
+          "mem_01a1ec57ad5e_c677f0f2"
+        ],
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "answerable": true
+      },
+      {
+        "query_id": "loc-adv-1",
+        "category": "adversarial",
+        "query": "Quantum lithography fab schedule in Taipei",
+        "relevant_ids": [],
+        "ranked_ids": [
+          "mem_01a1ec57ad5e_c677f0f2",
+          "mem_01a1ec57ad25_959f3d49"
+        ],
+        "hit_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "recall_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "precision_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "mrr_at_10": 0.0,
+        "ndcg_at_10": 0.0,
+        "answerable": false
+      },
+      {
+        "query_id": "loc-adv-2",
+        "category": "adversarial",
+        "query": "Submarine sonar telemetry calibration table",
+        "relevant_ids": [],
+        "ranked_ids": [],
+        "hit_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "recall_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "precision_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "mrr_at_10": 0.0,
+        "ndcg_at_10": 0.0,
+        "answerable": false
+      }
+    ]
+  },
+  "longmemeval": {
+    "benchmark": "longmemeval-protocol",
+    "summary": {
+      "answerable_queries": 6,
+      "unanswerable_queries": 2,
+      "hit_at": {
+        "1": 1.0,
+        "5": 1.0,
+        "10": 1.0
+      },
+      "recall_at": {
+        "1": 0.9166666666666666,
+        "5": 1.0,
+        "10": 1.0
+      },
+      "precision_at": {
+        "1": 1.0,
+        "5": 0.23333333333333336,
+        "10": 0.11666666666666668
+      },
+      "mrr_at_10": 1.0,
+      "ndcg_at_10": 1.0,
+      "unanswerable": {
+        "empty_result_rate": 1.0,
+        "mean_returned_results": 0.0,
+        "max_returned_results": 0
+      }
+    },
+    "by_category": {
+      "abstention": {
+        "answerable_queries": 0,
+        "unanswerable_queries": 2,
+        "hit_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "recall_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "precision_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "mrr_at_10": 0.0,
+        "ndcg_at_10": 0.0,
+        "unanswerable": {
+          "empty_result_rate": 1.0,
+          "mean_returned_results": 0.0,
+          "max_returned_results": 0
+        }
+      },
+      "information_extraction": {
+        "answerable_queries": 1,
+        "unanswerable_queries": 0,
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "unanswerable": {
+          "empty_result_rate": null,
+          "mean_returned_results": null,
+          "max_returned_results": null
+        }
+      },
+      "knowledge_updates": {
+        "answerable_queries": 2,
+        "unanswerable_queries": 0,
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "unanswerable": {
+          "empty_result_rate": null,
+          "mean_returned_results": null,
+          "max_returned_results": null
+        }
+      },
+      "multi_session_reasoning": {
+        "answerable_queries": 1,
+        "unanswerable_queries": 0,
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 0.5,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.4,
+          "10": 0.2
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "unanswerable": {
+          "empty_result_rate": null,
+          "mean_returned_results": null,
+          "max_returned_results": null
+        }
+      },
+      "temporal_reasoning": {
+        "answerable_queries": 2,
+        "unanswerable_queries": 0,
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "unanswerable": {
+          "empty_result_rate": null,
+          "mean_returned_results": null,
+          "max_returned_results": null
+        }
+      }
+    },
+    "latency": {
+      "count": 6,
+      "p50_ms": 4.888299998128787,
+      "p95_ms": 7.060100004309788,
+      "min_ms": 4.086400003870949,
+      "max_ms": 7.060100004309788,
+      "mean_ms": 5.1214166669524275
+    },
+    "competency_checks": {
+      "temporal_as_of_passed": true,
+      "amend_update_passed": true,
+      "supersede_invalidation_passed": true,
+      "abstention_empty_rate": 1.0
+    },
+    "queries": [
+      {
+        "query_id": "lme-ie-1",
+        "category": "information_extraction",
+        "query": "API gateway rate limiter sliding window tenant key",
+        "relevant_ids": [
+          "mem_01a1ec57adeb_64a8771f"
+        ],
+        "ranked_ids": [
+          "mem_01a1ec57adeb_64a8771f"
+        ],
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "answerable": true
+      },
+      {
+        "query_id": "lme-mr-1",
+        "category": "multi_session_reasoning",
+        "query": "payments card tokenization vault-proxy timeout circuit break",
+        "relevant_ids": [
+          "mem_01a1ec57adfb_60b6d632",
+          "mem_01a1ec57ae0b_6861a0fd"
+        ],
+        "ranked_ids": [
+          "mem_01a1ec57adfb_60b6d632",
+          "mem_01a1ec57ae0b_6861a0fd"
+        ],
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 0.5,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.4,
+          "10": 0.2
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "answerable": true
+      },
+      {
+        "query_id": "lme-ku-1",
+        "category": "knowledge_updates",
+        "query": "Staging database pool max_connections",
+        "relevant_ids": [
+          "mem_01a1ec57ae2c_1540997d"
+        ],
+        "ranked_ids": [
+          "mem_01a1ec57ae2c_1540997d"
+        ],
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "answerable": true
+      },
+      {
+        "query_id": "lme-ku-2",
+        "category": "knowledge_updates",
+        "query": "Search telemetry exporter",
+        "relevant_ids": [
+          "mem_01a1ec57ae65_d6da56a7"
+        ],
+        "ranked_ids": [
+          "mem_01a1ec57ae65_d6da56a7"
+        ],
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "answerable": true
+      },
+      {
+        "query_id": "lme-abs-1",
+        "category": "abstention",
+        "query": "Zeppelin hydrogen buoyancy ballast specification",
+        "relevant_ids": [],
+        "ranked_ids": [],
+        "hit_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "recall_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "precision_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "mrr_at_10": 0.0,
+        "ndcg_at_10": 0.0,
+        "answerable": false
+      },
+      {
+        "query_id": "lme-abs-2",
+        "category": "abstention",
+        "query": "Pleistocene permafrost mammoth isotope index",
+        "relevant_ids": [],
+        "ranked_ids": [],
+        "hit_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "recall_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "precision_at": {
+          "1": 0.0,
+          "5": 0.0,
+          "10": 0.0
+        },
+        "mrr_at_10": 0.0,
+        "ndcg_at_10": 0.0,
+        "answerable": false
+      },
+      {
+        "query_id": "lme-tr-old",
+        "category": "temporal_reasoning",
+        "query": "artifact bucket @ 2026-02-01",
+        "relevant_ids": [
+          "mem_lme_temporal"
+        ],
+        "ranked_ids": [
+          "mem_lme_temporal"
+        ],
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "answerable": true
+      },
+      {
+        "query_id": "lme-tr-new",
+        "category": "temporal_reasoning",
+        "query": "artifact bucket @ 2026-04-01",
+        "relevant_ids": [
+          "mem_lme_temporal"
+        ],
+        "ranked_ids": [
+          "mem_lme_temporal"
+        ],
+        "hit_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 1.0,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "precision_at": {
+          "1": 1.0,
+          "5": 0.2,
+          "10": 0.1
+        },
+        "mrr_at_10": 1.0,
+        "ndcg_at_10": 1.0,
+        "answerable": true
+      }
+    ]
+  },
+  "mode_and_scale": {
+    "benchmark": "mode-and-scale",
+    "mode_comparison": [
+      {
+        "mode": "native-no-vectors",
+        "insertion_seconds": 0.5837,
+        "index_seconds": 0.0204,
+        "summary": {
+          "answerable_queries": 20,
+          "unanswerable_queries": 4,
+          "hit_at": {
+            "1": 0.95,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 0.825,
+            "5": 0.925,
+            "10": 0.975
+          },
+          "precision_at": {
+            "1": 0.95,
+            "5": 0.23000000000000004,
+            "10": 0.13
+          },
+          "mrr_at_10": 0.975,
+          "ndcg_at_10": 0.94642730791264,
+          "unanswerable": {
+            "empty_result_rate": 0.0,
+            "mean_returned_results": 10.0,
+            "max_returned_results": 10
+          }
+        },
+        "by_category": {
+          "lexical": {
+            "answerable_queries": 8,
+            "unanswerable_queries": 0,
+            "hit_at": {
+              "1": 1.0,
+              "5": 1.0,
+              "10": 1.0
+            },
+            "recall_at": {
+              "1": 1.0,
+              "5": 1.0,
+              "10": 1.0
+            },
+            "precision_at": {
+              "1": 1.0,
+              "5": 0.2,
+              "10": 0.1
+            },
+            "mrr_at_10": 1.0,
+            "ndcg_at_10": 1.0,
+            "unanswerable": {
+              "empty_result_rate": null,
+              "mean_returned_results": null,
+              "max_returned_results": null
+            }
+          },
+          "multi_evidence": {
+            "answerable_queries": 4,
+            "unanswerable_queries": 0,
+            "hit_at": {
+              "1": 1.0,
+              "5": 1.0,
+              "10": 1.0
+            },
+            "recall_at": {
+              "1": 0.375,
+              "5": 0.625,
+              "10": 0.875
+            },
+            "precision_at": {
+              "1": 1.0,
+              "5": 0.35,
+              "10": 0.25
+            },
+            "mrr_at_10": 1.0,
+            "ndcg_at_10": 0.8244041011703357,
+            "unanswerable": {
+              "empty_result_rate": null,
+              "mean_returned_results": null,
+              "max_returned_results": null
+            }
+          },
+          "paraphrase": {
+            "answerable_queries": 8,
+            "unanswerable_queries": 0,
+            "hit_at": {
+              "1": 0.875,
+              "5": 1.0,
+              "10": 1.0
+            },
+            "recall_at": {
+              "1": 0.875,
+              "5": 1.0,
+              "10": 1.0
+            },
+            "precision_at": {
+              "1": 0.875,
+              "5": 0.2,
+              "10": 0.1
+            },
+            "mrr_at_10": 0.9375,
+            "ndcg_at_10": 0.9538662191964322,
+            "unanswerable": {
+              "empty_result_rate": null,
+              "mean_returned_results": null,
+              "max_returned_results": null
+            }
+          },
+          "unanswerable": {
+            "answerable_queries": 0,
+            "unanswerable_queries": 4,
+            "hit_at": {
+              "1": 0.0,
+              "5": 0.0,
+              "10": 0.0
+            },
+            "recall_at": {
+              "1": 0.0,
+              "5": 0.0,
+              "10": 0.0
+            },
+            "precision_at": {
+              "1": 0.0,
+              "5": 0.0,
+              "10": 0.0
+            },
+            "mrr_at_10": 0.0,
+            "ndcg_at_10": 0.0,
+            "unanswerable": {
+              "empty_result_rate": 0.0,
+              "mean_returned_results": 10.0,
+              "max_returned_results": 10
+            }
+          }
+        },
+        "latency": {
+          "cold": {
+            "count": 24,
+            "p50_ms": 9.884900005999953,
+            "p95_ms": 11.168799988809042,
+            "min_ms": 8.556400003726594,
+            "max_ms": 13.065000006463379,
+            "mean_ms": 10.03134583637196
+          },
+          "warm": {
+            "count": 72,
+            "p50_ms": 10.91729999461677,
+            "p95_ms": 17.0259000005899,
+            "min_ms": 7.592800000566058,
+            "max_ms": 20.40100000158418,
+            "mean_ms": 11.851093056773404
+          }
+        }
+      },
+      {
+        "mode": "native-hybrid-hash",
+        "insertion_seconds": 0.8895,
+        "index_seconds": 0.0338,
+        "summary": {
+          "answerable_queries": 20,
+          "unanswerable_queries": 4,
+          "hit_at": {
+            "1": 0.85,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 0.7583333333333333,
+            "5": 0.9083333333333334,
+            "10": 0.9583333333333334
+          },
+          "precision_at": {
+            "1": 0.85,
+            "5": 0.22000000000000003,
+            "10": 0.125
+          },
+          "mrr_at_10": 0.9041666666666666,
+          "ndcg_at_10": 0.8881651922351237,
+          "unanswerable": {
+            "empty_result_rate": 0.0,
+            "mean_returned_results": 10.0,
+            "max_returned_results": 10
+          }
+        },
+        "by_category": {
+          "lexical": {
+            "answerable_queries": 8,
+            "unanswerable_queries": 0,
+            "hit_at": {
+              "1": 1.0,
+              "5": 1.0,
+              "10": 1.0
+            },
+            "recall_at": {
+              "1": 1.0,
+              "5": 1.0,
+              "10": 1.0
+            },
+            "precision_at": {
+              "1": 1.0,
+              "5": 0.2,
+              "10": 0.1
+            },
+            "mrr_at_10": 1.0,
+            "ndcg_at_10": 1.0,
+            "unanswerable": {
+              "empty_result_rate": null,
+              "mean_returned_results": null,
+              "max_returned_results": null
+            }
+          },
+          "multi_evidence": {
+            "answerable_queries": 4,
+            "unanswerable_queries": 0,
+            "hit_at": {
+              "1": 0.75,
+              "5": 1.0,
+              "10": 1.0
+            },
+            "recall_at": {
+              "1": 0.29166666666666663,
+              "5": 0.5416666666666666,
+              "10": 0.7916666666666666
+            },
+            "precision_at": {
+              "1": 0.75,
+              "5": 0.30000000000000004,
+              "10": 0.225
+            },
+            "mrr_at_10": 0.875,
+            "ndcg_at_10": 0.70815682165727,
+            "unanswerable": {
+              "empty_result_rate": null,
+              "mean_returned_results": null,
+              "max_returned_results": null
+            }
+          },
+          "paraphrase": {
+            "answerable_queries": 8,
+            "unanswerable_queries": 0,
+            "hit_at": {
+              "1": 0.75,
+              "5": 1.0,
+              "10": 1.0
+            },
+            "recall_at": {
+              "1": 0.75,
+              "5": 1.0,
+              "10": 1.0
+            },
+            "precision_at": {
+              "1": 0.75,
+              "5": 0.2,
+              "10": 0.1
+            },
+            "mrr_at_10": 0.8229166666666666,
+            "ndcg_at_10": 0.8663345697591741,
+            "unanswerable": {
+              "empty_result_rate": null,
+              "mean_returned_results": null,
+              "max_returned_results": null
+            }
+          },
+          "unanswerable": {
+            "answerable_queries": 0,
+            "unanswerable_queries": 4,
+            "hit_at": {
+              "1": 0.0,
+              "5": 0.0,
+              "10": 0.0
+            },
+            "recall_at": {
+              "1": 0.0,
+              "5": 0.0,
+              "10": 0.0
+            },
+            "precision_at": {
+              "1": 0.0,
+              "5": 0.0,
+              "10": 0.0
+            },
+            "mrr_at_10": 0.0,
+            "ndcg_at_10": 0.0,
+            "unanswerable": {
+              "empty_result_rate": 0.0,
+              "mean_returned_results": 10.0,
+              "max_returned_results": 10
+            }
+          }
+        },
+        "latency": {
+          "cold": {
+            "count": 24,
+            "p50_ms": 21.08639999642037,
+            "p95_ms": 25.18340000824537,
+            "min_ms": 17.230500001460314,
+            "max_ms": 25.388399997609667,
+            "mean_ms": 20.94126666694744
+          },
+          "warm": {
+            "count": 72,
+            "p50_ms": 14.969900003052317,
+            "p95_ms": 19.279999993159436,
+            "min_ms": 11.92619999346789,
+            "max_ms": 21.58630000485573,
+            "mean_ms": 15.460966666675327
+          }
+        }
+      }
+    ],
+    "scale_curve": [
+      {
+        "records": 50,
+        "add_seconds": 0.6251,
+        "records_per_sec": 79.99,
+        "rebuild_ms": 251.38,
+        "search_latency": {
+          "count": 10,
+          "p50_ms": 13.430700011667795,
+          "p95_ms": 14.929400000255555,
+          "min_ms": 12.152499999501742,
+          "max_ms": 14.929400000255555,
+          "mean_ms": 13.551610001013614
+        },
+        "db_bytes": 192512
+      },
+      {
+        "records": 200,
+        "add_seconds": 3.9567,
+        "records_per_sec": 50.55,
+        "rebuild_ms": 1230.69,
+        "search_latency": {
+          "count": 10,
+          "p50_ms": 59.837000007973984,
+          "p95_ms": 73.4630999941146,
+          "min_ms": 51.280599989695475,
+          "max_ms": 73.4630999941146,
+          "mean_ms": 59.829129998979624
+        },
+        "db_bytes": 397312
+      }
+    ]
+  }
+}

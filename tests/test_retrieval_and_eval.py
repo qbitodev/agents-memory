@@ -580,3 +580,35 @@ def test_subsecond_staleness_in_engine_add_and_recall_and_budget_header(tmp_path
     assert "omitted by token budget" in formatted
 
     assert_memory_invariants(eng)
+    eng.project_store.close()
+    eng.global_store.close()
+
+
+def test_session_start_bundle_merges_open_loops_across_concurrent_sessions(tmp_path: Path) -> None:
+    """Recent working states from concurrent agents contribute open loops."""
+    import time
+
+    from agent_memory.models import SessionWorkingState
+
+    store = ScopeStore(tmp_path / "project", scope="project", is_project=True)
+    try:
+        store.save_working_state(
+            SessionWorkingState(
+                session_id="ses_agent_a",
+                plan="Migrate DB schema",
+                open_loops=["Fix auth retry bug", "Shared follow-up"],
+            )
+        )
+        time.sleep(0.02)
+        store.save_working_state(
+            SessionWorkingState(
+                session_id="ses_agent_b",
+                plan="Add benchmark suite",
+                open_loops=["Update API docs", "Shared follow-up"],
+            )
+        )
+        bundle = build_session_start_bundle(store, None, touched_files=[], max_tokens=1500)
+        loops = bundle["sections"]["open_loops"]
+        assert loops == ["Update API docs", "Shared follow-up", "Fix auth retry bug"]
+    finally:
+        store.close()

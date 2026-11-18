@@ -27,6 +27,7 @@ import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
+from operator import mul
 from typing import TYPE_CHECKING, Any
 
 from .eligibility import is_eligible
@@ -413,6 +414,19 @@ def replace_explicit_links(store: ScopeStore) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _ensure_vector_seq(store: ScopeStore, memory_id: str, *, force_bump: bool = False) -> int:
+    vec_seqs: dict[str, int] | None = getattr(store, "_vector_seqs", None)
+    if vec_seqs is None:
+        vec_seqs = {}
+        store._vector_seqs = vec_seqs
+    if force_bump or memory_id not in vec_seqs:
+        seq = int(getattr(store, "_vector_seq_counter", 0)) + 1
+        store._vector_seq_counter = seq
+        vec_seqs[memory_id] = seq
+        return seq
+    return vec_seqs[memory_id]
+
+
 def _vector_rows(
     store: ScopeStore,
 ) -> list[tuple[MemoryRecord, list[float], float, str, str | None, int]]:
@@ -428,20 +442,32 @@ def _vector_rows(
         "FROM memories AS m JOIN vector_embeddings AS v ON v.memory_id = m.id"
     ).fetchall()
     usable: list[tuple[MemoryRecord, list[float], float, str, str | None, int]] = []
+    cache: dict[str, tuple[str, list[float], float]] = getattr(store, "_vector_cache", {})
     for row in rows:
         record = store._row_to_record(row)
         if not is_eligible(record):
             continue
-        try:
-            loaded_vector = json.loads(row["_vector_json"])
-        except (TypeError, ValueError):
-            continue
-        vector = coerce_vector(loaded_vector)
-        if vector is None:
-            continue
-        norm = math.sqrt(sum(value * value for value in vector))
-        if norm <= 0.0 or not math.isfinite(norm):
-            continue
+        vjson = row["_vector_json"]
+        cached = cache.get(record.id)
+        if cached is not None and cached[0] == vjson:
+            vector, norm = cached[1], cached[2]
+            if norm <= 0.0 or not math.isfinite(norm):
+                continue
+            _ensure_vector_seq(store, record.id, force_bump=False)
+        else:
+            try:
+                loaded_vector = json.loads(vjson)
+            except (TypeError, ValueError):
+                continue
+            coerced = coerce_vector(loaded_vector)
+            if coerced is None:
+                continue
+            vector = coerced
+            norm = math.sqrt(sum(map(mul, vector, vector)))
+            if norm <= 0.0 or not math.isfinite(norm):
+                continue
+            cache[record.id] = (vjson, vector, norm)
+            _ensure_vector_seq(store, record.id, force_bump=True)
         usable.append(
             (
                 record,
@@ -496,25 +522,42 @@ def _automatic_edges(store: ScopeStore) -> list[DerivedEdge]:
             entity_members[entity].append(record.id)
 
     # Pairing by shared entity keeps the comparison set bounded and prevents
-    # unrelated records from ever being scored against each other.
-    pairs: set[tuple[str, str]] = set()
+    # unrelated records from ever being scored against each other. Because
+    # cosine similarity is symmetric, score each undirected pair once and
+    # cache unchanged vector-sequence pairs across writes.
+    undirected_pairs: set[tuple[str, str]] = set()
     for members in entity_members.values():
         if len(members) < 2:
             continue
-        for source_id in members:
-            for target_id in members:
-                if source_id != target_id:
-                    pairs.add((source_id, target_id))
+        unique_members = sorted(set(members))
+        for idx, u_id in enumerate(unique_members):
+            for v_id in unique_members[idx + 1 :]:
+                undirected_pairs.add((u_id, v_id))
+
+    vec_seqs: dict[str, int] = getattr(store, "_vector_seqs", {})
+    pair_cache: dict[tuple[str, str, int, str, int], float] | None = getattr(
+        store, "_pair_cosine_cache", None
+    )
+    if pair_cache is None:
+        pair_cache = {}
+        store._pair_cosine_cache = pair_cache
 
     ranked: dict[str, list[tuple[float, str]]] = defaultdict(list)
-    for source_id, target_id in pairs:
-        _source_record, source_vector, source_norm, _source_fp = by_id[source_id]
-        _target_record, target_vector, target_norm, _target_fp = by_id[target_id]
-        dot = sum(a * b for a, b in zip(source_vector, target_vector, strict=True))
-        score = dot / (source_norm * target_norm)
+    for u_id, v_id in undirected_pairs:
+        _u_record, u_vector, u_norm, u_fp = by_id[u_id]
+        _v_record, v_vector, v_norm, v_fp = by_id[v_id]
+        u_seq = vec_seqs.get(u_id) or hash(u_fp)
+        v_seq = vec_seqs.get(v_id) or hash(v_fp)
+        cache_key = (space.key, u_id, u_seq, v_id, v_seq)
+        score = pair_cache.get(cache_key)
+        if score is None:
+            dot = float(sum(map(mul, u_vector, v_vector)))
+            score = dot / (u_norm * v_norm)
+            pair_cache[cache_key] = score
         if not math.isfinite(score) or score < AUTOMATIC_THRESHOLD:
             continue
-        ranked[source_id].append((score, target_id))
+        ranked[u_id].append((score, v_id))
+        ranked[v_id].append((score, u_id))
 
     edges: list[DerivedEdge] = []
     for source_id, scored in ranked.items():

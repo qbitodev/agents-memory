@@ -30,6 +30,7 @@ from agent_memory.corrections import (
     precise_now_iso,
     reject_pending_amendment,
 )
+from agent_memory.eligibility import is_expired
 from agent_memory.models import (
     CandidateAtom,
     MemoryRecord,
@@ -1609,7 +1610,7 @@ def run_gc(store: Any, archive_days: int = 90) -> dict[str, int]:
     expired_ids = {
         r.id
         for r in records_list
-        if r.status != "staged" and not getattr(r, "superseded_by", None) and _is_expired(r, now)
+        if r.status != "staged" and not getattr(r, "superseded_by", None) and is_expired(r, now)
     }
     for record in records_list:
         if record.id in expired_ids:
@@ -1650,40 +1651,6 @@ def _is_stale(record: MemoryRecord, cutoff: datetime) -> bool:
         return False
     anchor = _iso_to_datetime(record.last_recalled_at) or _iso_to_datetime(record.created_at)
     return anchor is not None and anchor < cutoff and record.recall_count == 0
-
-
-def _is_expired(record: MemoryRecord, now: datetime | None = None) -> bool:
-    """True when a record's explicit expiry or ttl_policy has elapsed."""
-    if now is None:
-        now = datetime.now(UTC)
-    expires_at = getattr(record, "expires_at", None)
-    if expires_at:
-        dt = _iso_to_datetime(str(expires_at))
-        if dt is not None:
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=UTC)
-            if dt <= now:
-                return True
-    policy = getattr(record, "ttl_policy", "permanent")
-    if not policy or policy == "permanent":
-        return False
-    anchor = _iso_to_datetime(getattr(record, "created_at", None))
-    if anchor is None:
-        return False
-    if anchor.tzinfo is None:
-        anchor = anchor.replace(tzinfo=UTC)
-    if policy == "session":
-        days = 1
-    else:
-        days = None
-        text = str(policy)
-        if text.endswith("d") and text[:-1].isdigit():
-            days = int(text[:-1])
-        elif text in ("30d", "90d"):
-            days = int(text[:-1])
-    if days is None:
-        return False
-    return anchor + timedelta(days=days) <= now
 
 
 def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int, int]:

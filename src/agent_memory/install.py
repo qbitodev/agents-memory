@@ -124,7 +124,7 @@ def _devin_dir(home: Path) -> Path:
         return home / ".config" / "devin"
     if os.name == "nt":
         appdata = os.environ.get("APPDATA")
-        if appdata:
+        if appdata and Path(appdata).resolve().is_relative_to(home.resolve()):
             return Path(appdata) / "devin"
     return home / ".config" / "devin"
 
@@ -555,7 +555,11 @@ def install_agent(
     if write_hooks and spec.hooks_path is not None:
         report.hooks_path = str(spec.hooks_path)
         commands = {
-            agent_event: f"{quote_command(cli_command)} hook {cli_event}"
+            agent_event: (
+                f"{quote_command(cli_command)} hook {cli_event} --async-consolidation"
+                if cli_event == "stop"
+                else f"{quote_command(cli_command)} hook {cli_event}"
+            )
             for agent_event, cli_event in AGENT_HOOK_EVENTS.items()
         }
         if spec.hooks_format == "toml":

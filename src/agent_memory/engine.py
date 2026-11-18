@@ -63,6 +63,7 @@ from agent_memory.security import (
 )
 from agent_memory.skills import auto_evolve_skills_from_turns, create_skill, evolve_skill
 from agent_memory.store import ScopeStore, tokenize_entities_and_terms
+from agent_memory.ttl import validate_expires_at, validate_ttl_policy
 
 
 class MemoryEngine:
@@ -478,12 +479,16 @@ class MemoryEngine:
         }
 
     def recall(
-        self, entity: str, limit: int = 20, tier: DisclosureTier | None = None
+        self,
+        entity: str,
+        limit: int = 20,
+        tier: DisclosureTier | None = None,
+        scope: MemoryScope | Literal["all"] | None = None,
     ) -> dict[str, Any]:
         records: list[MemoryRecord] = []
         related: list[str] = []
         seen_ids: set[str] = set()
-        for store in self.active_stores():
+        for store in self.active_stores(scope=scope):
             store.sync()
             for rec in store.recall_by_entity(entity, limit=limit):
                 if rec.id not in seen_ids:
@@ -547,6 +552,8 @@ class MemoryEngine:
         write; scanner-positive content is staged with findings and returned
         with ``status="staged"`` instead of being indexed as active.
         """
+        ttl_policy = validate_ttl_policy(ttl_policy)
+        expires_at = validate_expires_at(expires_at)
         store = self.target_store(scope)
         lines = [ln for ln in content.strip().splitlines() if ln.strip()]
         summary = lines[0].lstrip("#").strip() if lines else content.strip()
@@ -608,7 +615,7 @@ class MemoryEngine:
             categories=list(dict.fromkeys(categories or [])),
             metadata=dict(metadata or {}),
             expires_at=expires_at,
-            ttl_policy=(ttl_policy or "permanent"),  # type: ignore[arg-type]
+            ttl_policy=ttl_policy,
             source=MemorySource(
                 agent=agent,
                 session_id=session_id,
@@ -894,8 +901,13 @@ class MemoryEngine:
             max_tokens=budget,
         )
 
-    def drill_down(self, memory_id: str, context_turns: int = 2) -> dict[str, Any] | None:
-        for store in self.active_stores():
+    def drill_down(
+        self,
+        memory_id: str,
+        context_turns: int = 2,
+        scope: MemoryScope | Literal["all"] | None = None,
+    ) -> dict[str, Any] | None:
+        for store in self.active_stores(scope=scope):
             dd = drill_down_transcript(store, memory_id, context_turns=context_turns)
             if dd is not None:
                 return dd

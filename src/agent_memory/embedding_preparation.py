@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import math
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import Any
 
 from .embeddings import EmbeddingProvider, EmbeddingSpace
@@ -32,15 +33,9 @@ class PreparedEmbedding:
     fingerprint: str
 
 
-def normalize_embedding_text(text: str) -> str:
-    """Return the canonical text used for both document and query embeddings.
-
-    Secrets are redacted before the text can reach a provider, line endings are
-    unified, trailing whitespace is dropped and repeated blank lines collapse to
-    one blank separator. Counters, history, pending proposals and derived links
-    are never part of the input because callers pass only summary/body content.
-    """
-    redacted = redact_secrets(str(text or ""))
+@lru_cache(maxsize=4096)
+def _normalize_cached(raw: str) -> str:
+    redacted = redact_secrets(raw)
     normalized = redacted.replace("\r\n", "\n").replace("\r", "\n")
     lines = [line.rstrip() for line in normalized.split("\n")]
     collapsed: list[str] = []
@@ -56,13 +51,30 @@ def normalize_embedding_text(text: str) -> str:
     return "\n".join(collapsed).strip()
 
 
+def normalize_embedding_text(text: str) -> str:
+    """Return the canonical text used for both document and query embeddings.
+
+    Secrets are redacted before the text can reach a provider, line endings are
+    unified, trailing whitespace is dropped and repeated blank lines collapse to
+    one blank separator. Counters, history, pending proposals and derived links
+    are never part of the input because callers pass only summary/body content.
+    """
+    return _normalize_cached(str(text or ""))
+
+
+@lru_cache(maxsize=4096)
+def document_text_from_parts(summary: str, body: str) -> str:
+    """Canonical redacted document input built directly from raw summary/body strings."""
+    clean_summary = _normalize_cached(summary)
+    clean_body = _normalize_cached(body)
+    if clean_body:
+        return f"{clean_summary}\n\n{clean_body}".strip()
+    return clean_summary
+
+
 def document_embedding_text(record: MemoryRecord) -> str:
     """Canonical redacted document input for a memory record."""
-    summary = normalize_embedding_text(record.summary or "")
-    body = normalize_embedding_text(record.body or "")
-    if body:
-        return f"{summary}\n\n{body}".strip()
-    return summary
+    return document_text_from_parts(str(record.summary or ""), str(record.body or ""))
 
 
 def content_fingerprint(text: str) -> str:
@@ -70,9 +82,15 @@ def content_fingerprint(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+@lru_cache(maxsize=4096)
+def document_fingerprint_from_parts(summary: str, body: str) -> str:
+    """Cached SHA-256 fingerprint of a record's canonical embedding input."""
+    return content_fingerprint(document_text_from_parts(summary, body))
+
+
 def document_fingerprint(record: MemoryRecord) -> str:
     """Fingerprint of a record's canonical embedding input."""
-    return content_fingerprint(document_embedding_text(record))
+    return document_fingerprint_from_parts(str(record.summary or ""), str(record.body or ""))
 
 
 def coerce_vector(vector: Any) -> list[float] | None:
