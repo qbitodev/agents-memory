@@ -479,12 +479,16 @@ class MemoryEngine:
         }
 
     def recall(
-        self, entity: str, limit: int = 20, tier: DisclosureTier | None = None
+        self,
+        entity: str,
+        limit: int = 20,
+        tier: DisclosureTier | None = None,
+        scope: MemoryScope | Literal["all"] | None = None,
     ) -> dict[str, Any]:
         records: list[MemoryRecord] = []
         related: list[str] = []
         seen_ids: set[str] = set()
-        for store in self.active_stores():
+        for store in self.active_stores(scope=scope):
             store.sync()
             for rec in store.recall_by_entity(entity, limit=limit):
                 if rec.id not in seen_ids:
@@ -897,8 +901,13 @@ class MemoryEngine:
             max_tokens=budget,
         )
 
-    def drill_down(self, memory_id: str, context_turns: int = 2) -> dict[str, Any] | None:
-        for store in self.active_stores():
+    def drill_down(
+        self,
+        memory_id: str,
+        context_turns: int = 2,
+        scope: MemoryScope | Literal["all"] | None = None,
+    ) -> dict[str, Any] | None:
+        for store in self.active_stores(scope=scope):
             dd = drill_down_transcript(store, memory_id, context_turns=context_turns)
             if dd is not None:
                 return dd

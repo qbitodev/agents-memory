@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import atexit
+import contextlib
 import json
 import os
+from pathlib import Path
 from typing import Any, Literal
 
 from mcp.server.mcpserver import MCPServer as _MCPServerClass
@@ -21,9 +24,60 @@ from agent_memory.ttl import TTLValidationError
 mcp = _MCPServerClass("agent-memory")
 
 
+_ENGINE_CACHE: tuple[tuple[str, str, str, str], MemoryEngine] | None = None
+
+
+def _env_key() -> tuple[str, str, str, str]:
+    raw_cwd = os.environ.get("AGENT_MEMORY_CWD") or os.getcwd()
+    try:
+        resolved_cwd = str(Path(raw_cwd).resolve())
+    except OSError:
+        resolved_cwd = str(raw_cwd)
+    return (
+        resolved_cwd,
+        os.environ.get("AGENT_MEMORY_PROJECT_DIR") or "",
+        os.environ.get("AGENT_MEMORY_GLOBAL_DIR") or "",
+        os.environ.get("AGENT_MEMORY_FLAGS") or "",
+    )
+
+
+def _stores_usable(eng: MemoryEngine) -> bool:
+    for store in eng.active_stores():
+        if not store.scope_dir.is_dir() or not store.db_path.is_file():
+            return False
+        try:
+            store.conn.execute("SELECT 1")
+        except Exception:
+            return False
+    return True
+
+
+def reset_engine_cache() -> None:
+    """Close and clear the cached MCP MemoryEngine instance."""
+    global _ENGINE_CACHE
+    if _ENGINE_CACHE is not None:
+        _old_key, old_eng = _ENGINE_CACHE
+        _ENGINE_CACHE = None
+        for store in old_eng.active_stores():
+            with contextlib.suppress(Exception):
+                store.close()
+
+
+atexit.register(reset_engine_cache)
+
+
 def _engine() -> MemoryEngine:
+    global _ENGINE_CACHE
+    key = _env_key()
+    if _ENGINE_CACHE is not None:
+        cached_key, cached_eng = _ENGINE_CACHE
+        if cached_key == key and _stores_usable(cached_eng):
+            return cached_eng
+        reset_engine_cache()
     cwd = os.environ.get("AGENT_MEMORY_CWD") or None
-    return MemoryEngine(cwd=cwd)
+    eng = MemoryEngine(cwd=cwd)
+    _ENGINE_CACHE = (key, eng)
+    return eng
 
 
 def format_search_output(eng: MemoryEngine, results: list[Any]) -> str:
@@ -56,16 +110,19 @@ def memory_search(
             }
         )
     eng = _engine()
-    results = eng.search(
-        query=query,
-        type_filter=type,
-        scope=scope,
-        limit=limit,
-        as_of=as_of,
-        include_archived=include_archived,
-        filters=filters,
-        category=category,
-    )
+    try:
+        results = eng.search(
+            query=query,
+            type_filter=type,
+            scope=scope,
+            limit=limit,
+            as_of=as_of,
+            include_archived=include_archived,
+            filters=filters,
+            category=category,
+        )
+    except ValueError as exc:
+        return json.dumps({"ok": False, "error": "invalid_search_input", "detail": str(exc)})
     if not results:
         return "No matching memories found."
     if tier_value is not None:
@@ -117,13 +174,13 @@ def memory_recall(
             }
         )
     if drill_down_id:
-        dd = eng.drill_down(drill_down_id, context_turns=context_turns)
+        dd = eng.drill_down(drill_down_id, context_turns=context_turns, scope=scope)
         if dd is None:
             return json.dumps({"id": drill_down_id, "error": "not_found"})
         return json.dumps(dd, indent=2, default=str)
     if not entity:
         return json.dumps({"ok": False, "error": "entity_required"})
-    res = eng.recall(entity=entity, limit=limit, tier=tier_value)
+    res = eng.recall(entity=entity, limit=limit, tier=tier_value, scope=scope)
     if not res["records"]:
         return f"No active memories found for entity '{entity}'."
     if tier_value is not None:
@@ -199,6 +256,8 @@ def memory_correct(
     summary: str | None = None,
     body: str | None = None,
     entities: list[str] | None = None,
+    categories: list[str] | None = None,
+    metadata: dict[str, Any] | None = None,
     reason: str = "",
     actor: str = "user",
     session_id: str = "mcp",
@@ -215,6 +274,8 @@ def memory_correct(
         summary=summary,
         body=body,
         entities=entities,
+        categories=categories,
+        metadata=metadata,
         reason=reason,
         actor=actor,
         session_id=session_id,
@@ -388,7 +449,13 @@ def memory_consolidate(
     if parsed_atoms is None and atoms_json:
         # MCP clients send JSON-encoded payloads as strings; the SDK pre-parses
         # those into objects before validation, so accept either form.
-        parsed_atoms = json.loads(atoms_json) if isinstance(atoms_json, str) else atoms_json
+        if isinstance(atoms_json, str):
+            try:
+                parsed_atoms = json.loads(atoms_json)
+            except ValueError as exc:
+                return json.dumps({"ok": False, "error": "invalid_atoms_json", "detail": str(exc)})
+        else:
+            parsed_atoms = atoms_json
     if isinstance(parsed_atoms, dict):
         if open_loops is None and "open_loops" in parsed_atoms:
             open_loops = parsed_atoms.get("open_loops")
@@ -411,10 +478,11 @@ def memory_review(
     action: Literal["list", "approve", "reject"] = "list",
     id: str | None = None,
     promote_to_core: bool = False,
+    scope: Literal["project", "global"] | None = None,
 ) -> str:
     """List, approve, or reject pending candidate memories in staging/ or pending same-ID amendment proposals."""
     eng = _engine()
-    result = eng.review(action=action, memory_id=id, promote_to_core=promote_to_core)
+    result = eng.review(action=action, memory_id=id, promote_to_core=promote_to_core, scope=scope)
     return json.dumps(result, indent=2, default=str)
 
 
