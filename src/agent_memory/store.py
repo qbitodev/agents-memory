@@ -568,6 +568,7 @@ class ScopeStore:
         self._vector_cache: dict[str, tuple[str, list[float], float]] = {}
         self._vector_seq_counter: int = 0
         self._vector_seqs: dict[str, int] = {}
+        self._fingerprint_cache: dict[str, tuple[str, str, str]] = {}
         self._pair_cosine_cache: dict[tuple[str, str, int, str, int], float] = {}
         self._stat_hash_cache: dict[str, tuple[int, int, str]] = {}
         self._init_schema()
