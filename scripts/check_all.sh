@@ -28,7 +28,7 @@ run_step() {
 run_step "ruff lint" "$BIN/ruff" check src tests benchmarks examples scripts conformance
 run_step "ruff format check" "$BIN/ruff" format --check src tests benchmarks examples scripts conformance
 run_step "mypy --strict" "$BIN/mypy" --strict src/agent_memory
-run_step "import-linter architecture contracts" "$BIN/lint-imports"
+run_step "import-linter architecture contracts (lint-imports)" "$BIN/lint-imports"
 run_step "vulture dead code" "$BIN/vulture" src/agent_memory --min-confidence 80
 run_step "deptry dependency check" "$BIN/deptry" src
 run_step "feature flag census (no dead flags)" "$BIN/python" scripts/check_feature_flags.py

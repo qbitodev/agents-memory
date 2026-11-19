@@ -45,7 +45,7 @@ try {
     Invoke-Step "ruff lint" { & "$Bin/ruff" check src tests benchmarks examples scripts }
     Invoke-Step "ruff format check" { & "$Bin/ruff" format --check src tests benchmarks examples scripts }
     Invoke-Step "mypy --strict" { & "$Bin/mypy" --strict src/agent_memory }
-    Invoke-Step "import-linter architecture contracts" { & "$Bin/lint-imports" }
+    Invoke-Step "import-linter architecture contracts (lint-imports)" { & "$Bin/lint-imports" }
     Invoke-Step "vulture dead code" { & "$Bin/vulture" src/agent_memory --min-confidence 80 }
     Invoke-Step "deptry dependency check" { & "$Bin/deptry" src }
     Invoke-Step "feature flag census (no dead flags)" { & "$Bin/python" scripts/check_feature_flags.py }
