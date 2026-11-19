@@ -37,6 +37,7 @@ from typing import Any
 import pytest
 
 from agent_memory.embeddings import EmbeddingProvider, EmbeddingSpace
+from agent_memory.memory_links import replace_explicit_links
 from agent_memory.models import MemoryRecord, MemorySource
 from agent_memory.store import ScopeStore
 
@@ -671,6 +672,21 @@ def test_link_recomputation_uses_a_constant_query_budget(tmp_path: Path) -> None
     assert stats["automatic"] == 13 * 3
     assert len(store.get_automatic_neighbors("mem_source")) == 3
     assert counter.count <= 20
+
+
+def test_explicit_link_inserts_use_available_parameter_budget(tmp_path: Path) -> None:
+    store = _store(tmp_path, {})
+    links = [{"target": f"mem_{i:03d}", "relation": "supports"} for i in range(220)]
+    _add(store, _record("mem_source", "Source fact", links=links))
+    store.conn.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 18 * 125)
+
+    with store.count_queries(max_queries=4, max_n_plus_one=2) as counter:
+        assert replace_explicit_links(store) == len(links)
+
+    assert sum(sql.startswith("INSERT INTO memory_links") for sql in counter.statements) == 2
+    assert {row[1] for row in _edge_rows(store, origins=("explicit",))} == {
+        link["target"] for link in links
+    }
 
 
 # ---------------------------------------------------------------------------

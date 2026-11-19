@@ -128,6 +128,42 @@ def test_hybrid_search_fuses_all_three_channels_with_rrf(tmp_path: Path):
     assert results[0].score >= results[-1].score
 
 
+def test_hybrid_search_batches_entity_candidate_queries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entities = [f"topic:batch{i}" for i in range(6)]
+    records = [
+        _record(f"Batch retrieval candidate {i}", entities=[entities[i % len(entities)]])
+        for i in range(24)
+    ]
+    store = _seed(tmp_path, records)
+    store.sync()
+    # FTS5 traces internal queries whose counts vary with SQLite's segment layout.
+    monkeypatch.setattr(store, "search_fts", lambda *args, **kwargs: [])
+
+    with store.count_queries(max_queries=16, max_n_plus_one=3):
+        results = hybrid_search(
+            " ".join(entities), [store], embedding_provider=HashEmbeddingProvider(), limit=24
+        )
+
+    assert {result.record.id for result in results} == {record.id for record in records}
+    assert all("entity" in result.matched_channels for result in results)
+
+
+def test_entity_recall_preserves_per_entity_limits_and_exact_membership(tmp_path: Path) -> None:
+    older = _record("Older fact", entities=["topic:a_b", "topic:other"], created_at=_iso(2))
+    newer = _record("Newer fact", entities=["topic:acb", "topic:other"], created_at=_iso(1))
+    store = _seed(tmp_path, [older, newer])
+
+    # The LIKE wildcard can match the newer record before the exact membership check.
+    assert store.recall_by_entities(["topic:a_b", "topic:other"], limit=1) == {
+        "topic:other": [store.get_record(newer.id)]
+    }
+    recalled = store.recall_by_entities(["topic:a_b", "topic:other"], limit=2)
+    assert [record.id for record in recalled["topic:a_b"]] == [older.id]
+    assert [record.id for record in recalled["topic:other"]] == [newer.id, older.id]
+
+
 def test_hybrid_search_project_scope_boost_and_recency_decay(tmp_path: Path):
     from agent_memory.store import ScopeStore
 

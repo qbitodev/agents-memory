@@ -74,7 +74,7 @@ _INSERT_COLUMNS = (
     "updated_at",
 )
 
-_INSERT_CHUNK = 100
+_MAX_INSERT_CHUNK = 500
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.:-]*$")
 _WIKILINK_RE = re.compile(r"\[\[([^\[\]\n]{1,300})\]\]")
@@ -380,9 +380,13 @@ def _insert_edges(store: ScopeStore, edges: list[DerivedEdge]) -> None:
     updated_at = utc_now_iso()
     placeholders = "(" + ", ".join("?" for _ in _INSERT_COLUMNS) + ")"
     columns = ", ".join(_INSERT_COLUMNS)
+    chunk_size = min(
+        _MAX_INSERT_CHUNK,
+        store.conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) // len(_INSERT_COLUMNS),
+    )
     with store.conn:
-        for start in range(0, len(edges), _INSERT_CHUNK):
-            chunk = edges[start : start + _INSERT_CHUNK]
+        for start in range(0, len(edges), chunk_size):
+            chunk = edges[start : start + chunk_size]
             values = ", ".join(placeholders for _ in chunk)
             params = [value for edge in chunk for value in edge.as_row(updated_at)]
             store.conn.execute(
