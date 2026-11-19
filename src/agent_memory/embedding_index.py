@@ -189,9 +189,13 @@ def refresh_embeddings(store: ScopeStore) -> int:
     """Refresh every stale, legacy or foreign vector in this scope.
 
     Vector metadata is read once so the pass does not issue one query per
-    record. After the main pass, a mid-batch provider fallback is reconciled:
-    any row still tagged with a different space is regenerated under the final
-    effective space so no mixed-space rows remain.
+    record. Content fingerprints are memoized per record ID and reused only
+    while the summary and body are unchanged, so unchanged passes skip
+    re-normalization at any store size instead of thrashing a bounded LRU; the
+    memo keeps only the records seen in the latest pass. After the main pass, a
+    mid-batch provider fallback is reconciled: any row still tagged with a
+    different space is regenerated under the final effective space so no
+    mixed-space rows remain.
     """
     current = current_embedding_space(store)
     if current is None:
@@ -199,11 +203,19 @@ def refresh_embeddings(store: ScopeStore) -> int:
     refreshed = 0
     metadata = vector_metadata_map(store)
     rows = store.conn.execute("SELECT * FROM memories").fetchall()
+    previous_fingerprints = store._fingerprint_cache
+    fingerprints: dict[str, tuple[str, str, str]] = {}
     for row in rows:
         row_id = str(row["id"])
         existing_meta = metadata.get(row_id)
         if existing_meta is not None:
-            fp = document_fingerprint_from_parts(str(row["summary"] or ""), str(row["body"] or ""))
+            summary = str(row["summary"] or "")
+            body = str(row["body"] or "")
+            cached = previous_fingerprints.get(row_id)
+            if cached is None or cached[0] != summary or cached[1] != body:
+                cached = (summary, body, document_fingerprint_from_parts(summary, body))
+            fingerprints[row_id] = cached
+            fp = cached[2]
             if (
                 existing_meta[0] == current.key
                 and existing_meta[1] == fp
@@ -213,6 +225,7 @@ def refresh_embeddings(store: ScopeStore) -> int:
         record = store._row_to_record(row)
         if refresh_record_embedding(store, record, current, existing_meta):
             refreshed += 1
+    store._fingerprint_cache = fingerprints
 
     final_space = current_embedding_space(store)
     if final_space is None:
