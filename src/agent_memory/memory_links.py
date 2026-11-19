@@ -407,8 +407,17 @@ def replace_explicit_links(store: ScopeStore) -> int:
     become dangling rows so inspection can report them without traversal.
     """
     rows = store.conn.execute("SELECT * FROM memories").fetchall()
-    records = [store._row_to_record(row) for row in rows]
-    known_ids = {record.id for record in records}
+    known_ids = {row["id"] for row in rows}
+    records = (
+        store._row_to_record(row)
+        for row in rows
+        if row["links"] not in (None, "", "[]")
+        or row["evolution"] not in (None, "", "[]")
+        or row["supersedes"]
+        or row["superseded_by"]
+        or "[[" in row["summary"]
+        or "[[" in row["body"]
+    )
     edges = _merge_edges(edge for record in records for edge in authored_edges(record, known_ids))
     with store.conn:
         store.conn.execute("DELETE FROM memory_links WHERE origin = ?", (ORIGIN_EXPLICIT,))
