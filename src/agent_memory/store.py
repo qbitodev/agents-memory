@@ -1539,27 +1539,40 @@ class ScopeStore:
 
     def recall_by_entity(self, entity: str, limit: int = 20) -> list[MemoryRecord]:
         """Return all non-archived, non-staged records tagging ``entity``."""
-        needle = entity.strip()
-        if not needle:
-            return []
-        rows = self.conn.execute(
-            """
-            SELECT * FROM memories
-            WHERE status NOT IN ('archived', 'staged')
-              AND superseded_by IS NULL
-              AND entities LIKE ?
-            ORDER BY created_at DESC
-            LIMIT ?
-            """,
-            (f'%"{needle}"%', int(limit)),
-        ).fetchall()
-        # Some records might mention the entity only as a substring of a
-        # different entity; filter to exact members of the JSON list.
-        out: list[MemoryRecord] = []
-        for row in rows:
-            ents = json.loads(row["entities"])
-            if any(needle == e for e in ents):
-                out.append(self._row_to_record(row))
+        return self.recall_by_entities([entity], limit=limit).get(entity.strip(), [])
+
+    def recall_by_entities(
+        self, entities: Sequence[str], limit: int = 20
+    ) -> dict[str, list[MemoryRecord]]:
+        """Fetch entity candidates in batches, with an independent limit per entity."""
+        needles = list(dict.fromkeys(entity.strip() for entity in entities if entity.strip()))
+        out: dict[str, list[MemoryRecord]] = {}
+        chunk = min(500, self.conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 1)
+        for start in range(0, len(needles), chunk):
+            batch = needles[start : start + chunk]
+            values = ", ".join("(?)" for _ in batch)
+            rows = self.conn.execute(
+                f"""
+                WITH requested(needle) AS (VALUES {values})
+                SELECT m.*, requested.needle AS _needle
+                FROM requested CROSS JOIN memories AS m
+                WHERE m.rowid IN (
+                    SELECT rowid FROM memories
+                    WHERE status NOT IN ('archived', 'staged')
+                      AND superseded_by IS NULL
+                      AND entities LIKE '%"' || requested.needle || '"%'
+                    ORDER BY created_at DESC, rowid
+                    LIMIT ?
+                )
+                ORDER BY requested.needle, m.created_at DESC, m.rowid
+                """,
+                (*batch, int(limit)),
+            )
+            # Preserve exact JSON membership checks after the per-entity SQL limit.
+            for row in rows:
+                needle = row["_needle"]
+                if needle in json.loads(row["entities"]):
+                    out.setdefault(needle, []).append(self._row_to_record(row))
         return out
 
     # ---------------------------------------------------------------- vectors
