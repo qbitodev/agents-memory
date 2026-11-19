@@ -15,8 +15,8 @@ from benchmarks.external_benchmarks import (
     run_mode_and_scale_eval,
 )
 
+from agent_memory._store_queries import _fts_stem_prefix, _sanitize_fts5
 from agent_memory.retrieval import query_channel_weights
-from agent_memory.store import _fts_stem_prefix, _sanitize_fts5
 
 
 def test_fts_stem_prefix_and_sanitize_deduplicates_and_expands() -> None:

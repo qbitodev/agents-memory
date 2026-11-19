@@ -18,6 +18,8 @@ Agent Memory exposes two programmatic surfaces over the same `MemoryEngine`: a C
 
 The `memory` console script (`agent_memory.cli:main`) has exactly 28 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
+`agent_memory.cli` owns the entry point, global options, and command dispatch. `_cli_parser.py` defines subcommands and their arguments for both dispatch and generated reference docs.
+
 | Subcommand | Purpose | Key flags |
 |---|---|---|
 | `search <query>` | Hybrid retrieval across project and global scopes | `--type`, `--scope`, `--limit`, `--as-of`, `--include-archived`, `--tier` |
@@ -235,6 +237,8 @@ capture; they are never part of the derived index or canonical capture set.
 
 Connections run `PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;`. Writes are `INSERT … ON CONFLICT(id) DO UPDATE` (idempotent upserts).
 
+`agent_memory.store.ScopeStore` owns connection lifetime, canonical record writes, and index updates. It delegates connection setup and migrations to `_store_schema.py`, reconciliation to `_store_sync.py`, row decoding, FTS lookup, and entity-graph lookup to `_store_queries.py`, and query-budget instrumentation to `_store_query_budget.py`.
+
 ### Incremental sync
 
 Before retrieval, `ScopeStore.sync()` walks `memories/{semantic,episodic,skills,staging,archive}` (recursively, excluding `core.md`), compares `(rel_path, mtime_ns, sha256)` against `file_index`, re-indexes added/modified files via `MemoryRecord.from_markdown`, and removes DB rows for deleted files. Returns `{"added", "updated", "removed"}`. `sync --rebuild` clears and rebuilds everything from disk. Canonical record placement (`target_rel_path`):
@@ -247,7 +251,9 @@ Before retrieval, `ScopeStore.sync()` walks `memories/{semantic,episodic,skills,
 
 ### Snapshots and restore
 
-`snapshots.py` implements the maintenance surface and never runs Git commands. One snapshot owns `memories/**` (all regular files: semantic/episodic/staged/archived records, `core.md`, `SKILL.md`, sibling scripts, revision/proposal frontmatter and malformed Markdown) plus `config.yaml` content or captured absence. Databases and WAL/SHM, `working/`, `transcripts/`, `.gitignore` content, Git metadata, adapter configuration and unrelated root files are excluded. Symlinked or special files inside the owned tree are refused rather than silently omitted.
+`agent_memory.snapshots` exposes the maintenance API and implements list/diff. `_snapshot_state.py` owns canonical inventory and manifest validation, `_snapshot_create.py` captures and publishes snapshots, and `_snapshot_restore.py` plans restores and owns application, rollback, and rebuild. None runs Git commands.
+
+One snapshot owns `memories/**` (all regular files: semantic/episodic/staged/archived records, `core.md`, `SKILL.md`, sibling scripts, revision/proposal frontmatter and malformed Markdown) plus `config.yaml` content or captured absence. Databases and WAL/SHM, `working/`, `transcripts/`, `.gitignore` content, Git metadata, adapter configuration and unrelated root files are excluded. Symlinked or special files inside the owned tree are refused rather than silently omitted.
 
 Each published `<scope>/snapshots/<id>/` contains a versioned `manifest.json` (ID, UTC timestamp, scope, kind, reason, sorted path/size/SHA-256 entries, captured absence) and a byte-mirrored `payload/`. Publication writes a temporary directory and renames it into place, so list never sees an unfinished snapshot. Capture re-inventories the tree after reading and rejects a file that changed mid-capture.
 
@@ -312,6 +318,8 @@ query → [1] sync check → [2] understand → [3] candidates → [4] RRF fusio
 **Session-start injection** is stratified, not pure top-K: `core.md` (≤ 20 lines), ≤ 3 open loops from the latest working state, ≤ 4 project facts matched to recently touched files, ≤ 2 global preferences, ≤ 2 task-matched skills. A novelty check suppresses non-core memories injected in the previous 2 sessions that were labeled `ignored`.
 
 ## Consolidation & lifecycle
+
+`agent_memory.consolidate` keeps the public API and coordinates imports, transcript drill-down, and the async worker. Implementation is split by stage: `_consolidation_capture.py` records and normalizes L0 turns; `_consolidation_extract.py` produces L1 atoms; `_consolidation_ingest.py` handles ingestion, L2 merges, staging and telemetry; `_consolidation_lifecycle.py` handles L3 review and promotion, disputes and garbage collection.
 
 ### 5.1 L0 → L1 extraction (3 tiers, no dedicated memory LLM required)
 

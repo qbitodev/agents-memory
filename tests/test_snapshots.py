@@ -29,7 +29,7 @@ from typing import Any
 
 import pytest
 
-from agent_memory import cli, snapshots
+from agent_memory import _snapshot_restore, _snapshot_state, cli, snapshots
 from agent_memory.config import MemoryConfig
 from agent_memory.models import MemoryRecord, MemorySource
 
@@ -266,7 +266,7 @@ def test_create_detects_conflicting_writes_and_does_not_publish(
     _seed_scope(scope_dir, config_text="embedding: {enabled: false}\n")
     target = _write(scope_dir, "memories/semantic/mem_a.md", _record_markdown("mem_a", "Alpha"))
 
-    original_read = snapshots._read_stable_bytes
+    original_read = _snapshot_state._read_stable_bytes
 
     def racing_read(path: Path) -> bytes:
         data = original_read(path)
@@ -274,7 +274,7 @@ def test_create_detects_conflicting_writes_and_does_not_publish(
             path.write_text(_record_markdown("mem_a", "Changed underneath"), encoding="utf-8")
         return data
 
-    monkeypatch.setattr(snapshots, "_read_stable_bytes", racing_read)
+    monkeypatch.setattr(_snapshot_state, "_read_stable_bytes", racing_read)
     result = _create(tmp_path, scope_dir, config)
     assert result["ok"] is False
     assert result["error"] in {"conflicting_write", "capture_conflict"}
@@ -782,7 +782,7 @@ def test_restore_detects_conflicting_application_write(
             _write(scope_dir, "memories/semantic/mem_b.md", "beta externally edited")
         return result
 
-    monkeypatch.setattr(snapshots, "create_snapshot", create_then_external_edit)
+    monkeypatch.setattr(_snapshot_restore, "create_snapshot", create_then_external_edit)
     result = snapshots.restore_snapshot(created["id"], scope="project", cwd=project, config=config)
     assert result["ok"] is False
     assert result["error"] == "conflicting_write", result
@@ -806,7 +806,7 @@ def test_failed_safety_backup_prevents_replacement(
     def failing_backup(*args: Any, **kwargs: Any) -> dict[str, Any]:
         return {"ok": False, "error": "backup_failed", "detail": "injected backup failure"}
 
-    monkeypatch.setattr(snapshots, "create_snapshot", failing_backup)
+    monkeypatch.setattr(_snapshot_restore, "create_snapshot", failing_backup)
     result = snapshots.restore_snapshot(created["id"], scope="project", cwd=project, config=config)
     assert result["ok"] is False
     assert result["error"] == "backup_failed", result
@@ -826,7 +826,7 @@ def test_application_failure_recovers_canonical_state(
     _write(scope_dir, "memories/semantic/mem_b.md", "beta changed")
     before = _tree_hashes(scope_dir / "memories")
 
-    original = snapshots._apply_operation
+    original = _snapshot_restore._apply_operation
     calls = {"count": 0, "failed": False}
 
     def flaky(store: Any, operation: Any) -> Any:
@@ -836,7 +836,7 @@ def test_application_failure_recovers_canonical_state(
             raise OSError("injected application failure")
         return original(store, operation)
 
-    monkeypatch.setattr(snapshots, "_apply_operation", flaky)
+    monkeypatch.setattr(_snapshot_restore, "_apply_operation", flaky)
     result = snapshots.restore_snapshot(created["id"], scope="project", cwd=project, config=config)
     assert result["ok"] is False
     assert result["error"] == "apply_failed", result
@@ -859,7 +859,7 @@ def test_rebuild_failure_preserves_backup_and_reports_incomplete_state(
     def failing_rebuild(*args: Any, **kwargs: Any) -> dict[str, Any]:
         raise RuntimeError("injected rebuild failure")
 
-    monkeypatch.setattr(snapshots, "_rebuild_selected_scope", failing_rebuild)
+    monkeypatch.setattr(_snapshot_restore, "_rebuild_selected_scope", failing_rebuild)
     result = snapshots.restore_snapshot(created["id"], scope="project", cwd=project, config=config)
     assert result["ok"] is False
     assert result["error"] == "rebuild_failed", result

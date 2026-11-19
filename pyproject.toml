@@ -145,7 +145,7 @@ DEP002 = [
 ]
 
 [tool.pylint.main]
-max-module-lines = 2000
+max-module-lines = 1200
 
 [tool.pylint.similarities]
 min-similarity-lines = 10
@@ -173,8 +173,8 @@ ignore-imports = true
 #   - consolidate <-> core_ownership: `append_core_bullet` needs
 #     `consolidate.compute_record_heat` (the reverse direction is the review
 #     path).
-#   - corrections <-> core_ownership, snapshots/correction_surface/consolidate
-#     -> corrections: shared record-lifecycle primitives (`amend_record`,
+#   - corrections <-> core_ownership, correction_surface and the private
+#     snapshot/approval helpers -> corrections: shared record-lifecycle primitives (`amend_record`,
 #     `supersede_record`, `scope_mutation`) that several domain modules use.
 #   - correction_surface/graph_surface <-> engine and graph_surface ->
 #     memory_evolution: the surfaces accept an already-built engine / store
@@ -192,9 +192,11 @@ type = "layers"
 containers = ["agent_memory"]
 layers = [
     "cli | mcp_server",
+    "_cli_parser",
     "engine",
     "correction_surface | graph_surface | consolidate | corrections | eval_harness | doctor | memory_evolution | snapshots | skills",
-    "store",
+    "_consolidation_capture : _consolidation_extract : _consolidation_ingest : _consolidation_lifecycle : _snapshot_create : _snapshot_restore : _snapshot_state",
+    "store : _store_queries : _store_query_budget : _store_schema : _store_sync",
     "models | config",
 ]
 ignore_imports = [
@@ -203,10 +205,14 @@ ignore_imports = [
     "agent_memory.store -> agent_memory.embedding_index",
     "agent_memory.store -> agent_memory.memory_links",
     "agent_memory.store -> agent_memory.core_ownership",
+    "agent_memory._store_schema -> agent_memory.category_index",
+    "agent_memory._store_schema -> agent_memory.memory_links",
+    "agent_memory._store_sync -> agent_memory.memory_links",
+    "agent_memory._store_sync -> agent_memory.core_ownership",
     "agent_memory.core_ownership -> agent_memory.consolidate",
-    "agent_memory.consolidate -> agent_memory.corrections",
+    "agent_memory._consolidation_lifecycle -> agent_memory.corrections",
     "agent_memory.corrections -> agent_memory.core_ownership",
-    "agent_memory.snapshots -> agent_memory.corrections",
+    "agent_memory._snapshot_restore -> agent_memory.corrections",
     "agent_memory.correction_surface -> agent_memory.corrections",
     "agent_memory.correction_surface -> agent_memory.engine",
     "agent_memory.graph_surface -> agent_memory.engine",
@@ -223,6 +229,18 @@ name = "models is a leaf module"
 type = "forbidden"
 source_modules = ["agent_memory.models"]
 forbidden_modules = [
+    "agent_memory._cli_parser",
+    "agent_memory._consolidation_capture",
+    "agent_memory._consolidation_extract",
+    "agent_memory._consolidation_ingest",
+    "agent_memory._consolidation_lifecycle",
+    "agent_memory._snapshot_create",
+    "agent_memory._snapshot_restore",
+    "agent_memory._snapshot_state",
+    "agent_memory._store_queries",
+    "agent_memory._store_query_budget",
+    "agent_memory._store_schema",
+    "agent_memory._store_sync",
     "agent_memory.adapters",
     "agent_memory.canonical_files",
     "agent_memory.categories",
