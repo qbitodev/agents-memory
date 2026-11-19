@@ -1367,7 +1367,6 @@ class ScopeStore:
             memory_links._mark_links_current(self)
             return
 
-        touched_set = set(ids)
         placeholders = ",".join("?" for _ in ids)
         with self.conn:
             self.conn.execute(
@@ -1376,12 +1375,14 @@ class ScopeStore:
                 tuple(ids + ids),
             )
 
-        records = [
+        entity_rows = self.conn.execute("SELECT id, entities FROM memories").fetchall()
+        known_ids = {str(row["id"]) for row in entity_rows}
+        touched_records = [
             self._row_to_record(row)
-            for row in self.conn.execute("SELECT * FROM memories").fetchall()
+            for row in self.conn.execute(
+                f"SELECT * FROM memories WHERE id IN ({placeholders})", tuple(ids)
+            ).fetchall()
         ]
-        known_ids = {record.id for record in records}
-        touched_records = [record for record in records if record.id in touched_set]
 
         # Repair dangling markers for authored rows that reference touched targets.
         with self.conn:
@@ -1405,11 +1406,23 @@ class ScopeStore:
         # Rebuild outgoing automatic edges for touched survivors only.
         space = self.current_embedding_space()
         if space is not None:
+            source_entities = set().union(
+                *(memory_links.normalized_entities(record) for record in touched_records)
+            )
+            candidate_ids = set(ids)
+            for row in entity_rows:
+                entities = {
+                    memory_links.normalize_entity(str(entity))
+                    for entity in self._parse_json_list(row["entities"])
+                }
+                if source_entities & entities:
+                    candidate_ids.add(str(row["id"]))
             try:
                 candidates = memory_links._fresh_vector_rows(
                     self,
                     space_key=space.key,
                     dimensions=int(space.dimensions),
+                    ids=candidate_ids,
                 )
             except Exception:
                 candidates = []
