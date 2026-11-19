@@ -252,16 +252,17 @@ def reconcile_core_ownership(store: Any) -> dict[str, Any]:
         content = store.read_core_md()
     except Exception as exc:
         return {"removed": 0, "errors": [f"read-core:{type(exc).__name__}"]}
-    if not content.strip():
+    marked_ids = list(
+        dict.fromkeys(marker for line in content.splitlines() if (marker := owner_id(line)))
+    )
+    if not marked_ids:
         return {"removed": 0, "errors": []}
 
     try:
-        records = store.list_records(include_archived=True)
-    except TypeError:
-        records = store.list_records()
+        records = store.get_records(marked_ids)
     except Exception as exc:
-        return {"removed": 0, "errors": [f"list-records:{type(exc).__name__}"]}
-    typed = [record for record in records or [] if isinstance(record, MemoryRecord)]
+        return {"removed": 0, "errors": [f"get-records:{type(exc).__name__}"]}
+    typed = [record for record in records.values() if isinstance(record, MemoryRecord)]
     eligible_ids = {record.id for record in typed if is_eligible(record)}
 
     kept: list[str] = []
