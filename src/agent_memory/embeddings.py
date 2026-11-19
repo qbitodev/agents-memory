@@ -8,6 +8,7 @@ search and the eval harness work fully offline with no network downloads.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import math
 import re
 from dataclasses import dataclass
@@ -237,13 +238,7 @@ class FastEmbeddingProvider(EmbeddingProvider):
         self.dim = int(kwargs.get("dim") or DEFAULT_DIMENSION)
         self._model: Any | None = None
         self._fallback: HashEmbeddingProvider | None = None
-        self._TextEmbedding: Any = None
-        try:  # pragma: no cover - exercised only when fastembed is installed
-            from fastembed import TextEmbedding
-
-            self._TextEmbedding = TextEmbedding
-        except Exception:
-            self._TextEmbedding = None
+        if importlib.util.find_spec("fastembed") is None:
             self._fallback = HashEmbeddingProvider()
 
     def _ensure_model(self) -> Any | None:
@@ -251,7 +246,9 @@ class FastEmbeddingProvider(EmbeddingProvider):
             return None
         if self._model is None:  # pragma: no cover - requires model download
             try:
-                self._model = self._TextEmbedding(self.model_name)
+                from fastembed import TextEmbedding
+
+                self._model = TextEmbedding(self.model_name)
             except Exception:
                 self._fallback = HashEmbeddingProvider()
                 return None
@@ -324,18 +321,7 @@ def get_embedding_provider(config: EmbeddingConfig | None = None) -> EmbeddingPr
     dim = int(getattr(cfg, "dimension", DEFAULT_DIMENSION) or DEFAULT_DIMENSION)
     model_name = str(getattr(cfg, "model_name", "BAAI/bge-small-en-v1.5"))
 
-    try:
-        import fastembed  # noqa: F401  # type: ignore[import-not-found]
-
-        has_fastembed = True
-    except Exception:
-        has_fastembed = False
-
-    if not has_fastembed:
+    if importlib.util.find_spec("fastembed") is None:
         return HashEmbeddingProvider(dim=dim)
 
-    provider = FastEmbeddingProvider(model_name=model_name, dim=dim)
-    if provider._fallback is not None:
-        # fastembed import failed at construction; stay fully offline.
-        return HashEmbeddingProvider(dim=dim)
-    return provider
+    return FastEmbeddingProvider(model_name=model_name, dim=dim)
