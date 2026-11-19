@@ -260,7 +260,7 @@ def build_catalog_rows(repos_root: Path | None) -> list[dict[str, Any]]:
         else:
             row["clone_path"] = ""
             row["clone_present"] = True
-            row["revision"] = entry.revision
+            row["revision"] = git_revision(REPO_ROOT) or entry.revision
         row["source_hashes"] = _source_hashes(entry)
         rows.append(row)
     return rows
