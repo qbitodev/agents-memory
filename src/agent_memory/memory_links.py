@@ -407,8 +407,17 @@ def replace_explicit_links(store: ScopeStore) -> int:
     become dangling rows so inspection can report them without traversal.
     """
     rows = store.conn.execute("SELECT * FROM memories").fetchall()
-    records = [store._row_to_record(row) for row in rows]
-    known_ids = {record.id for record in records}
+    known_ids = {row["id"] for row in rows}
+    records = (
+        store._row_to_record(row)
+        for row in rows
+        if row["links"] not in (None, "", "[]")
+        or row["evolution"] not in (None, "", "[]")
+        or row["supersedes"]
+        or row["superseded_by"]
+        or "[[" in row["summary"]
+        or "[[" in row["body"]
+    )
     edges = _merge_edges(edge for record in records for edge in authored_edges(record, known_ids))
     with store.conn:
         store.conn.execute("DELETE FROM memory_links WHERE origin = ?", (ORIGIN_EXPLICIT,))
@@ -436,6 +445,8 @@ def _ensure_vector_seq(store: ScopeStore, memory_id: str, *, force_bump: bool = 
 
 def _vector_rows(
     store: ScopeStore,
+    *,
+    ids: set[str] | None = None,
 ) -> list[tuple[MemoryRecord, list[float], float, str, str | None, int]]:
     """Load eligible records with usable vectors in one batched query.
 
@@ -443,10 +454,14 @@ def _vector_rows(
     content_fingerprint, dimension)`` so freshness can be judged without a
     second query per record.
     """
+    if ids is not None and not ids:
+        return []
+    where = " WHERE m.id IN (SELECT value FROM json_each(?))" if ids is not None else ""
     rows = store.conn.execute(
         "SELECT m.*, v.vector_json AS _vector_json, v.space_key AS _space_key, "
         "v.content_fingerprint AS _content_fingerprint, v.dim AS _vector_dim "
-        "FROM memories AS m JOIN vector_embeddings AS v ON v.memory_id = m.id"
+        "FROM memories AS m JOIN vector_embeddings AS v ON v.memory_id = m.id" + where,
+        (json.dumps(sorted(ids)),) if ids is not None else (),
     ).fetchall()
     usable: list[tuple[MemoryRecord, list[float], float, str, str | None, int]] = []
     cache: dict[str, tuple[str, list[float], float]] = getattr(store, "_vector_cache", {})
@@ -493,10 +508,11 @@ def _fresh_vector_rows(
     *,
     space_key: str,
     dimensions: int,
+    ids: set[str] | None = None,
 ) -> list[tuple[MemoryRecord, list[float], float, str]]:
     """Eligible rows whose persisted metadata exactly matches the current space."""
     fresh: list[tuple[MemoryRecord, list[float], float, str]] = []
-    for record, vector, norm, row_space, fingerprint, row_dim in _vector_rows(store):
+    for record, vector, norm, row_space, fingerprint, row_dim in _vector_rows(store, ids=ids):
         if row_space != space_key or row_dim != dimensions or len(vector) != dimensions:
             continue
         current_fingerprint = document_fingerprint(record)

@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,7 +25,9 @@ from pathlib import Path
 import pytest
 import yaml
 
+from agent_memory import embeddings
 from agent_memory.config import MemoryConfig
+from agent_memory.embedding_preparation import document_embedding_text
 from agent_memory.embeddings import HashEmbeddingProvider, cosine_similarity, get_embedding_provider
 from agent_memory.engine import MemoryEngine
 from agent_memory.eval_harness import run_eval
@@ -443,6 +446,92 @@ def test_configured_embedding_provider_returns_unit_vectors():
     vector = provider.embed_query("unit length check")
     assert vector is not None
     assert math.sqrt(sum(v * v for v in vector)) == pytest.approx(1.0, abs=1e-6)
+
+
+def _reference_hash_vector(
+    text: str, entities: list[str] | None = None, dim: int = 384
+) -> list[float]:
+    """The hash embedder computed feature by feature with no caching."""
+
+    def slot(feature: str) -> tuple[int, float]:
+        digest = hashlib.md5(feature.encode("utf-8")).hexdigest()
+        return int(digest[:8], 16) % dim, 1.0 if (int(digest[8], 16) & 1) == 0 else -1.0
+
+    vec = [0.0] * dim
+    tokens = re.findall(r"[a-z0-9_]+", text.lower())
+    features: list[tuple[str, float]] = []
+    for token in tokens:
+        features.append((f"w:{token}", 1.0))
+        if len(token) >= 4:
+            tri = f"<{token}>"
+            features.extend((f"c:{tri[i : i + 3]}", 0.5) for i in range(len(tri) - 2))
+    features.extend((f"b:{a}:{b}", 0.7) for a, b in zip(tokens, tokens[1:], strict=False))
+    features.extend((f"e:{e.strip().lower()}", 1.0) for e in entities or [] if e.strip())
+    for feature, weight in features:
+        index, sign = slot(feature)
+        vec[index] += sign * weight
+    norm = math.sqrt(sum(v * v for v in vec))
+    return [v / norm for v in vec] if norm > 0.0 else vec
+
+
+HASH_TEXTS = [
+    "SQLite WAL deadlock: retry the writer, then the writer again",
+    "a ab abc abcd under_score MiXeD 42 tokens",
+    "",
+    "!!! ...",
+    "repeat repeat repeat repeat",
+]
+
+
+def test_hash_embedding_is_bit_identical_to_uncached_features() -> None:
+    provider = HashEmbeddingProvider()
+    embeddings._token_features.cache_clear()
+    cold = provider.embed_texts(HASH_TEXTS)
+    warm = provider.embed_texts(HASH_TEXTS)
+    expected = [_reference_hash_vector(text) for text in HASH_TEXTS]
+    assert cold == expected
+    assert warm == expected
+    assert provider._vector("wal lock", ["SQLite", " ", "WAL"]) == _reference_hash_vector(
+        "wal lock", ["SQLite", " ", "WAL"]
+    )
+    assert HashEmbeddingProvider(dim=64).embed_query(HASH_TEXTS[0]) == _reference_hash_vector(
+        HASH_TEXTS[0], dim=64
+    )
+    assert embeddings._token_features.cache_info().hits > 0
+
+
+def test_hash_embedding_token_cache_is_bounded() -> None:
+    embeddings._token_features.cache_clear()
+    limit = embeddings._TOKEN_FEATURE_CACHE_SIZE
+    text = " ".join(f"tok{index:06d}" for index in range(limit + 50))
+    assert HashEmbeddingProvider().embed_query(text) == _reference_hash_vector(text)
+    info = embeddings._token_features.cache_info()
+    assert info.maxsize == limit
+    assert info.currsize == limit
+
+
+def test_stored_hash_vectors_match_uncached_features(tmp_path: Path) -> None:
+    store = ScopeStore(tmp_path / "scope", scope="project", is_project=True)
+    records = [
+        MemoryRecord(
+            id=f"mem_hash_{index}",
+            type="semantic",
+            summary=summary,
+            body="Shared body text about the retry worker.",
+            status="verified",
+        )
+        for index, summary in enumerate(HASH_TEXTS[:2] + HASH_TEXTS[4:])
+    ]
+    for record in records:
+        store.upsert_record(record)
+    for record in records:
+        row = store.conn.execute(
+            "SELECT vector_json FROM vector_embeddings WHERE memory_id = ?", (record.id,)
+        ).fetchone()
+        assert json.loads(row["vector_json"]) == _reference_hash_vector(
+            document_embedding_text(record)
+        )
+    assert_all_invariants(store)
 
 
 def assert_all_invariants(store: ScopeStore) -> None:
