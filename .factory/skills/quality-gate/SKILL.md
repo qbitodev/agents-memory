@@ -63,7 +63,7 @@ import must be optional-guarded if it belongs to an extra.
 
 **validate_docs.py.** Four checks: (1) every `memory <subcommand>` in the CLI
 parser appears in AGENTS.md or README.md; (2) repo paths referenced in
-AGENTS.md exist; (3) no `.py` file exceeds 2500 lines / 250 KB and no
+AGENTS.md exist; (3) no `.py` file exceeds 1200 lines / 250 KB and no
 unlinked `TODO`/`FIXME`; (4) no duplicate 12-line code block across
 `src/agent_memory/*.py`; plus `requirements.txt` pins must exist in
 `uv.lock`. After adding a subcommand, update AGENTS.md or README.md; after

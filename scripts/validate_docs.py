@@ -16,7 +16,7 @@ if str(REPO_ROOT / "src") not in sys.path:
 
 from agent_memory.cli import build_parser  # noqa: E402
 
-MAX_FILE_LINES = 2500  # consolidate.py/store.py grew with new fields; split tracked as follow-up
+MAX_FILE_LINES = 1200
 MAX_FILE_BYTES = 250_000
 UNLINKED_TODO_RE = re.compile(r"#\s*(TODO|FIXME)(?!\([A-Z0-9_#-]+\))", re.IGNORECASE)
 
@@ -54,7 +54,7 @@ def validate_agents_md() -> list[str]:
 
 def check_large_files_and_todos() -> list[str]:
     errors: list[str] = []
-    for root_name in ("src", "tests", "benchmarks", "examples", "scripts"):
+    for root_name in ("src", "tests", "benchmarks", "examples", "scripts", "conformance"):
         root = REPO_ROOT / root_name
         if not root.exists():
             continue
