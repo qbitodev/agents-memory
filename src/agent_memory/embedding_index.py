@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import math
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 from .embedding_preparation import (
@@ -307,39 +309,62 @@ def search_vectors(
     if norm_a <= 0.0:
         return []
     qlen = len(query)
-    rows = store.conn.execute(
-        "SELECT v.memory_id AS memory_id, v.vector_json AS vector_json, m.* "
-        "FROM vector_embeddings v JOIN memories m ON m.id = v.memory_id "
-        "WHERE m.status NOT IN ('archived', 'staged') AND m.superseded_by IS NULL "
-        "AND v.space_key = ? AND v.dim = ?",
-        (target.key, qlen),
-    ).fetchall()
-    raw_scored: list[tuple[sqlite3.Row, float]] = []
-    for row in rows:
-        if type_filter is not None and row["type"] != type_filter:
-            continue
-        mem_id = row["memory_id"]
-        vjson = row["vector_json"]
-        cached = store._vector_cache.get(mem_id)
-        vec: list[float] | None
-        if cached is not None and cached[0] == vjson:
-            vec, norm_b = cached[1], cached[2]
-        else:
-            try:
-                loaded_vec = json.loads(vjson)
-            except (TypeError, ValueError):
+    # Score from IDs and vectors only, then load full rows for the winners.
+    # Both reads share one snapshot so a concurrent writer cannot drop or
+    # change a winner between them.
+    with _read_snapshot(store.conn):
+        rows = store.conn.execute(
+            "SELECT v.memory_id AS memory_id, v.vector_json AS vector_json, m.type AS type "
+            "FROM vector_embeddings v JOIN memories m ON m.id = v.memory_id "
+            "WHERE m.status NOT IN ('archived', 'staged') AND m.superseded_by IS NULL "
+            "AND v.space_key = ? AND v.dim = ?",
+            (target.key, qlen),
+        ).fetchall()
+        scored: list[tuple[str, float]] = []
+        for row in rows:
+            if type_filter is not None and row["type"] != type_filter:
                 continue
-            coerced = coerce_vector(loaded_vec)
-            if coerced is None or len(coerced) != qlen:
+            mem_id = row["memory_id"]
+            vjson = row["vector_json"]
+            cached = store._vector_cache.get(mem_id)
+            vec: list[float] | None
+            if cached is not None and cached[0] == vjson:
+                vec, norm_b = cached[1], cached[2]
+            else:
+                try:
+                    loaded_vec = json.loads(vjson)
+                except (TypeError, ValueError):
+                    continue
+                coerced = coerce_vector(loaded_vec)
+                if coerced is None or len(coerced) != qlen:
+                    continue
+                vec = coerced
+                norm_b = float(sum(map(mul, vec, vec)) ** 0.5) if vec else 0.0
+                store._vector_cache[mem_id] = (vjson, vec, norm_b)
+            if vec is None or len(vec) != qlen or norm_b <= 0.0:
                 continue
-            vec = coerced
-            norm_b = float(sum(map(mul, vec, vec)) ** 0.5) if vec else 0.0
-            store._vector_cache[mem_id] = (vjson, vec, norm_b)
-        if vec is None or len(vec) != qlen or norm_b <= 0.0:
-            continue
-        score = float(sum(map(mul, query, vec)) / (norm_a * norm_b))
-        if not math.isfinite(score):
-            continue
-        raw_scored.append((row, score))
-    raw_scored.sort(key=lambda pair: pair[1], reverse=True)
-    return [(store._row_to_record(row), score) for row, score in raw_scored[: int(limit)]]
+            score = float(sum(map(mul, query, vec)) / (norm_a * norm_b))
+            if not math.isfinite(score):
+                continue
+            scored.append((mem_id, score))
+        scored.sort(key=lambda pair: pair[1], reverse=True)
+        winners = scored[: int(limit)]
+        records = store.get_records([mem_id for mem_id, _ in winners])
+    return [(records[mem_id], score) for mem_id, score in winners if mem_id in records]
+
+
+@contextmanager
+def _read_snapshot(conn: sqlite3.Connection) -> Iterator[None]:
+    """Run consecutive reads against one SQLite snapshot.
+
+    Inside an open transaction the reads already share its snapshot; otherwise
+    a deferred read transaction is opened for the block and ended afterwards.
+    """
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN")
+    try:
+        yield
+    finally:
+        conn.execute("COMMIT")

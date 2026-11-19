@@ -737,3 +737,92 @@ def test_session_start_bundle_merges_open_loops_across_concurrent_sessions(tmp_p
         assert loops == ["Update API docs", "Shared follow-up", "Fix auth retry bug"]
     finally:
         store.close()
+
+
+def _vector_query(store: ScopeStore, text: str) -> list[float]:
+    vector = store.embedding_provider.embed_query(text)
+    assert vector is not None
+    return vector
+
+
+def test_vector_search_keeps_scan_order_for_tied_scores(tmp_path: Path) -> None:
+    twin_body = "Checkpoint the WAL before vacuum."
+    tied_ids = ["rec_twin_c", "rec_twin_a", "rec_twin_b"]
+    records = [
+        _record("sqlite wal checkpoint policy", rid=rid, body=twin_body, entities=["tool:sqlite"])
+        for rid in tied_ids
+    ]
+    records.append(_record("release notes generator", rid="rec_other", body="Bump the version."))
+    store = _seed(tmp_path, records)
+    try:
+        query = _vector_query(store, "sqlite wal checkpoint policy")
+        with store.count_queries() as counter:
+            hits = store.search_vectors(query)
+        assert counter.count == 2
+        assert [record.id for record, _ in hits[:3]] == tied_ids
+        assert len({score for _, score in hits[:3]}) == 1
+        assert hits[3][1] < hits[0][1]
+        assert [record for record, _ in hits] == [store.get_record(r.id) for r, _ in hits]
+        assert [record.id for record, _ in store.search_vectors(query, limit=2)] == tied_ids[:2]
+        assert store.search_vectors(query, limit=0) == []
+    finally:
+        store.close()
+    assert_all_invariants(store)
+
+
+def test_vector_search_reads_winners_from_the_scoring_snapshot(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    store = _seed(
+        tmp_path,
+        [
+            _record("deploy hook retries the queue", rid="rec_retry", entities=["tool:queue"]),
+            _record("deploy hook drains the queue", rid="rec_drain", entities=["tool:queue"]),
+            _record("parser renders markdown tables", rid="rec_parser"),
+        ],
+    )
+    writer = ScopeStore(store.scope_dir, scope="project", is_project=True)
+    try:
+        query = _vector_query(store, "deploy hook queue")
+        before = store.search_vectors(query)
+        assert {record.id for record, _ in before} == {"rec_retry", "rec_drain", "rec_parser"}
+        retry = store.get_record("rec_retry")
+        drain = store.get_record("rec_drain")
+        assert retry is not None and drain is not None
+
+        fetch_winners = store.get_records
+
+        def write_then_fetch(memory_ids: list[str]) -> dict[str, MemoryRecord]:
+            writer.upsert_record(replace(retry, summary="deploy hook retries the queue twice"))
+            writer.upsert_record(replace(drain, status="archived"))
+            return fetch_winners(memory_ids)
+
+        store.get_records = write_then_fetch  # type: ignore[method-assign]
+        during = store.search_vectors(query)
+        store.get_records = fetch_winners  # type: ignore[method-assign]
+
+        assert during == before
+        assert not store.conn.in_transaction
+        after = {record.id: record for record, _ in store.search_vectors(query)}
+        assert "rec_drain" not in after
+        assert after["rec_retry"].summary == "deploy hook retries the queue twice"
+    finally:
+        writer.close()
+        store.close()
+    assert_all_invariants(store)
+
+
+def test_vector_search_inside_an_open_transaction_leaves_it_open(tmp_path: Path) -> None:
+    store = _seed(tmp_path, [_record("lint config for the build", rid="rec_lint")])
+    try:
+        query = _vector_query(store, "lint config")
+        store.conn.execute("BEGIN")
+        try:
+            hits = store.search_vectors(query)
+            assert store.conn.in_transaction
+        finally:
+            store.conn.execute("COMMIT")
+        assert [record.id for record, _ in hits] == ["rec_lint"]
+    finally:
+        store.close()
+    assert_all_invariants(store)
