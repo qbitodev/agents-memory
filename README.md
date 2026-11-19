@@ -1,10 +1,89 @@
 # Agent Memory
 
-Local-first, cross-session, cross-agent memory system for coding agents (`claude`, `codex`, `droid`, `omp`, `amp`, `opencode`, `kimi`, `devin`, MiniMax Code), built on canonical Markdown files and a rebuildable per-scope SQLite index (FTS5 + entity co-occurrence graph + local embeddings).
+**Local-first, cross-session, cross-agent memory for coding agents.** One `memory` CLI and one MCP stdio server give `claude`, `codex`, `droid`, `omp`, `amp`, `opencode`, `kimi`, `devin` and MiniMax Code a shared long-term memory, built on canonical Markdown files and a rebuildable per-scope SQLite index (FTS5 + entity co-occurrence graph + local embeddings).
+
+[![Python 3.11–3.13](https://img.shields.io/badge/python-3.11%E2%80%933.13-blue)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![MCP](https://img.shields.io/badge/MCP-stdio%20server-purple)](#mcp-server)
+[![Conformance](https://img.shields.io/badge/conformance-15%20passed%20%C2%B7%200%20failed-brightgreen)](#how-it-compares)
 
 - **Markdown is the source of truth; SQLite is a derived, rebuildable index.** Every memory is a human-readable `.md` file you can `cat`, `grep`, and review with `git diff`.
-- **No daemon, no Docker, no dedicated memory LLM.** One local process per agent session; consolidation rides on the agent you already run.
+- **No daemon, no Docker, no dedicated memory LLM, no API key.** One local process per agent session; consolidation rides on the agent you already run.
 - **Human-gated promotion.** Nothing overwrites `core.md` or a `verified` memory without `memory review`.
+
+## Why Agent Memory
+
+| | |
+|---|---|
+| **Files you can read** | Memories are Markdown with YAML frontmatter under `.agent-memory/memories/`. Delete `memory.db` and `memory sync --rebuild` restores everything from the files. |
+| **Hybrid retrieval that runs offline** | FTS5 BM25 + entity graph + local vectors + one memory-link hop, fused with RRF and a deterministic rerank. Works with no provider key; `fastembed` is optional. |
+| **Corrections that respect review** | Same-ID amendments with revision history, supersession with predecessor retirement, and pending proposals for anything `verified` or core-backed. |
+| **Safety on every ingress route** | Secret redaction before anything touches disk, a dependency-free poisoning scanner, staged quarantine and payload-bound approval. |
+| **Two isolated scopes** | `<repo>/.agent-memory/` (committable) and `~/.agent-memory/`, each its own SQLite file. Reads cover both, writes pick one. |
+| **One install for every agent** | `memory install` wires the MCP server and `SessionStart` / `Stop` hooks into nine agents' own config dialects, idempotently and with backups. |
+| **Progressive disclosure** | `l0` / `l1` / `l2` tiers and line slicing keep session-start bundles inside a token budget. |
+| **Operable** | Immutable snapshots, a read-only six-category `memory doctor`, TTL and `memory gc`, literal `memory grep` over the canonical files. |
+
+## Features at a glance
+
+| Area | What you get |
+|---|---|
+| Storage | Canonical Markdown + SQLite WAL index (`memories`, FTS5, entity graph, vectors, links, categories); atomic writes; `(path, mtime, sha256)` sync picks up hand edits, `rm` and `git pull` |
+| Memory model | L0 transcripts → L1 atoms → L2 scenarios and skills → L3 `core.md`; semantic, episodic and procedural (skill) records |
+| Retrieval | Hybrid FTS + entity + vector + link hop, RRF (`k = 60`), project-scope boost, composable JSON filters, category subtrees, `--as-of` reads, `l0`–`l2` tiers |
+| Lifecycle | Agent-driven consolidation, lazy merge (cosine ≥ 0.88 / Jaccard ≥ 0.75), amendments, supersession, disputes, TTL/expiry, decay archival, async Stop-hook queue |
+| Skills | `SKILL.md` procedural memories with optional `check.sh`, self-healing `memory evolve-skill` patches |
+| Safety | Secret redaction, provenance trust (`user`, `verified_agent`, `transcript`, `untrusted`), ingress scanner, staging, payload-bound review |
+| Interfaces | 30 CLI subcommands, 12 MCP tools, lifecycle hooks, `TranscriptWatcher` fallback |
+| Maintenance | Snapshots with preview and safety backup, `memory doctor [--fix]`, git-backed `memory remote-sync`, `memory graph` link inspection |
+| Quality | 500+ flat pytest tests, a 7-law invariant oracle, strict mypy, import-linter contracts, security review and a coverage gate in one local quality gate |
+
+## How it compares
+
+We reviewed eleven open-source memory projects from source and ran a shared behavioural contract and a shared retrieval benchmark against every engine that runs locally without credentials or model downloads. The full source-cited review is [docs/MEMORY_PROJECT_COMPARISON.md](docs/MEMORY_PROJECT_COMPARISON.md); the raw report is [benchmarks/results/memory_comparison.md](benchmarks/results/memory_comparison.md).
+
+### Feature matrix
+
+`yes` = implemented in the clone; `partial` = present with narrower semantics; `—` = absent; `n/v` = not verified in source. Product features, read from source at the revisions in the comparison doc.
+
+| Project | Markdown truth | No provider key | Hybrid (RRF) | Reviewed corrections | Trust / quarantine | Redaction on write | Progressive disclosure | MCP |
+|---|---|---|---|---|---|---|---|---|
+| **agents-memory (this repo)** | **yes** | **yes** | **yes** | **yes** | **yes** | **yes** | **yes (l0/l1/l2)** | **yes** |
+| [agent-memory (Tigerless)](https://github.com/tigerless-labs/agent-memory) | yes | yes | yes | — (applies immediately) | — | partial (archives/traces) | yes | yes |
+| [xerj](https://github.com/xerj-org/xerj) | — | yes | yes (rrf/linear) | — | — | n/v | — | yes |
+| [memsearch](https://github.com/zilliztech/memsearch) | yes | — | yes | — | — | n/v | yes (L1/L2/L3) | yes (plugins) |
+| [EverOS](https://github.com/EverMind-AI/EverOS) | yes | partial | yes | — | — | n/v | — | n/v |
+| [semantica](https://github.com/semantica-agi/semantica) | — | partial | yes | — | yes | n/v | — | n/v |
+| [cognee](https://github.com/topoteretes/cognee) | — | partial | yes (adaptive k) | — | — | n/v | — | yes |
+| [honcho](https://github.com/plastic-labs/honcho) | — | — | yes | — | yes | n/v | n/v | n/v |
+| [Memori](https://github.com/MemoriLabs/Memori) | — | — | yes | — | n/v | n/v | n/v | n/v |
+| [memU](https://github.com/NevaMind-AI/memU) | — | — | — | — | — | n/v | n/v | n/v |
+| [supermemory](https://github.com/supermemoryai/supermemory) | — | — | n/v | n/v | n/v | n/v | n/v | yes |
+| [MiroFish](https://github.com/666ghj/MiroFish) | — | — | n/v | — | — | n/v | — | — |
+
+### Measured head-to-head
+
+Four engines ran locally on the same 16-case behavioural contract and the same 40-record / 24-query retrieval corpus (lexical mode, no dense leg for any engine). Latest run: 2026-11-19, this repo at `fd64c23`.
+
+| Engine | Contract cases passed | Hit@1 | Recall@5 | MRR@10 | nDCG@10 |
+|---|---|---|---|---|---|
+| **agents-memory (this repo)** | **15 / 16** | **0.950** | 0.925 | **0.975** | **0.946** |
+| Xerj | 9 / 16 | 0.800 | 0.933 | 0.863 | 0.883 |
+| agent-memory (Tigerless) | 12 / 16 | 0.750 | **0.942** | 0.839 | 0.870 |
+| Semantica (in-memory mode) | 8 / 16 | 0.450 | 0.458 | 0.481 | 0.465 |
+
+No engine failed a case: the gaps are capabilities an engine does not have. Three cases only this repository passes: `metadata_filter_narrows_results`, `reviewed_update_requires_approval` and `secret_shaped_content_is_redacted`. The corpus is small and synthetic, so treat it as a local scorecard, not a production accuracy claim.
+
+### Where peers are ahead
+
+- **Erasure receipts and audit trails** — semantica ships erasure receipts, and honcho, cognee, Memori, EverOS and Tigerless keep provenance or access trails; `memory forget` keeps no receipt yet.
+- **Duplicate collapse on write** — xerj can skip near-duplicate writes; this repository stores two identical adds as two records.
+- **Abstention** — no engine, including this one, returns an empty result for an unanswerable query.
+- **LLM-driven extraction, multimodal memory and hosted multi-tenant serving** — headline features of cognee, honcho, Memori, EverOS and supermemory that the shared suite does not measure.
+
+These are tracked as the adoption shortlist in [docs/MEMORY_PROJECT_COMPARISON.md §9](docs/MEMORY_PROJECT_COMPARISON.md#9-prioritised-adoption-shortlist).
+
+Reproduce the comparison with `.venv/bin/python -m conformance --adapter agent-memory`, or the full peer run in [§7.5](docs/MEMORY_PROJECT_COMPARISON.md#75-reproduction).
 
 ## What's new
 
@@ -146,7 +225,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full data model, scorin
 
 Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
-The CLI has exactly 28 subcommands:
+The CLI has exactly 30 subcommands:
 
 | # | Subcommand | Purpose |
 |---|---|---|
@@ -178,6 +257,8 @@ The CLI has exactly 28 subcommands:
 | 26 | `memory graph [id]` | Inspect scoped link edges, automatic neighbors and dangling links |
 | 27 | `memory snapshot <create\|list\|diff\|restore>` | Immutable canonical snapshots with preview, safety backup and derived rebuild |
 | 28 | `memory doctor [--fix]` | Read-only six-category diagnosis and conservative derived-only repair |
+| 29 | `memory categories [prefix]` | List the category tree with direct and subtree counts |
+| 30 | `memory grep <pattern>` | Literal or regex search over the canonical Markdown, no index |
 
 ### `memory search <query>`
 
@@ -847,6 +928,8 @@ memory eval
 ```
 
 Targets: Recall@5 (semantic) ≥ 0.85, Recall@5 (episodic) ≥ 0.70, Precision@5 ≥ 0.70, warm `memory_search` p95 < 150 ms.
+
+For the cross-project behavioural contract and retrieval benchmark, see [How it compares](#how-it-compares).
 
 ## Privacy & Security
 

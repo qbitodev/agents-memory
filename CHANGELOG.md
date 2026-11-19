@@ -148,6 +148,16 @@ All notable changes to this project are documented here. Format follows
   `category_orphan`, so `--fix` repairs it.
 
 ### Changed
+- **README overview and comparison**: the README opens with a "Why Agent
+  Memory" summary, a features-at-a-glance table and a "How it compares"
+  section (feature matrix against the eleven reviewed projects, measured
+  conformance and retrieval results, and where peers are ahead). The CLI
+  reference table now lists all 30 subcommands, including `memory categories`
+  and `memory grep`.
+- **Comparison re-run**: `benchmarks/results/memory_comparison.{json,md}` and
+  `docs/MEMORY_PROJECT_COMPARISON.md` are refreshed against current peer
+  heads (2026-11-19). The conformance catalog now reports this repository's
+  checked-out revision instead of a hardcoded one.
 - **Quality gate additions**: `scripts/check_all.sh`, `scripts/check_all.ps1`
   and `.pre-commit-config.yaml` now also run import-linter architecture
   contracts, the feature-flag census and the automated security review

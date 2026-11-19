@@ -257,10 +257,14 @@ def build_catalog_rows(repos_root: Path | None) -> list[dict[str, Any]]:
             row["clone_path"] = str(clone)
             row["clone_present"] = clone.is_dir()
             row["revision"] = git_revision(clone) if clone.is_dir() else ""
+        elif entry.repo:
+            row["clone_path"] = ""
+            row["clone_present"] = False
+            row["revision"] = entry.revision
         else:
             row["clone_path"] = ""
             row["clone_present"] = True
-            row["revision"] = entry.revision
+            row["revision"] = git_revision(REPO_ROOT) or entry.revision
         row["source_hashes"] = _source_hashes(entry)
         rows.append(row)
     return rows
