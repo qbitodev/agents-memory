@@ -12,6 +12,7 @@ import importlib.util
 import math
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 from .config import EmbeddingConfig
@@ -86,18 +87,30 @@ def _tokenize(text: str) -> list[str]:
     return _TOKEN_RE.findall(text.lower())
 
 
-def _hash_index(feature: str, dim: int) -> int:
+#: Bound on the per-token feature cache. An entry holds one token's unigram and
+#: character-trigram slots (about 1.1 KB for a typical 8-letter token), so a
+#: full cache retains roughly 9 MB.
+_TOKEN_FEATURE_CACHE_SIZE = 8192
+
+
+def _feature_slot(feature: str, dim: int, weight: float) -> tuple[int, float]:
+    """Return the bucket index and signed weight a hashed feature adds."""
     # security: allow WEAK_HASH -- md5 here is a locality-sensitive hash for
     # feature bucketing in the offline fallback embedder, not a security
     # digest; changing it would invalidate every stored vector.
     digest = hashlib.md5(feature.encode("utf-8")).hexdigest()
-    return int(digest[:8], 16) % dim
+    sign = 1.0 if (int(digest[8], 16) & 1) == 0 else -1.0
+    return int(digest[:8], 16) % dim, sign * weight
 
 
-def _sign(feature: str) -> float:
-    # security: allow WEAK_HASH -- see _hash_index; same non-security use.
-    digest = hashlib.md5(feature.encode("utf-8")).hexdigest()
-    return 1.0 if (int(digest[8], 16) & 1) == 0 else -1.0
+@lru_cache(maxsize=_TOKEN_FEATURE_CACHE_SIZE)
+def _token_features(token: str, dim: int) -> tuple[tuple[int, float], ...]:
+    """Unigram (1.0) and character-trigram (0.5) slots of one token, in order."""
+    slots = [_feature_slot(f"w:{token}", dim, 1.0)]
+    if len(token) >= 4:
+        tri = f"<{token}>"
+        slots.extend(_feature_slot(f"c:{tri[i : i + 3]}", dim, 0.5) for i in range(len(tri) - 2))
+    return tuple(slots)
 
 
 def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
@@ -191,20 +204,17 @@ class HashEmbeddingProvider(EmbeddingProvider):
         vec = [0.0] * self.dim
         tokens = _tokenize(text)
         for token in tokens:
-            vec[_hash_index(f"w:{token}", self.dim)] += _sign(f"w:{token}") * 1.0
-            if len(token) >= 4:
-                tri = f"<{token}>"
-                for i in range(len(tri) - 2):
-                    gram = f"c:{tri[i : i + 3]}"
-                    vec[_hash_index(gram, self.dim)] += _sign(gram) * 0.5
+            for index, weight in _token_features(token, self.dim):
+                vec[index] += weight
         for i in range(len(tokens) - 1):
-            bigram = f"b:{tokens[i]}:{tokens[i + 1]}"
-            vec[_hash_index(bigram, self.dim)] += _sign(bigram) * 0.7
+            index, weight = _feature_slot(f"b:{tokens[i]}:{tokens[i + 1]}", self.dim, 0.7)
+            vec[index] += weight
         for entity in entities or []:
             key = f"e:{str(entity).strip().lower()}"
             if not key[2:]:
                 continue
-            vec[_hash_index(key, self.dim)] += _sign(key) * 1.0
+            index, weight = _feature_slot(key, self.dim, 1.0)
+            vec[index] += weight
 
         norm = math.sqrt(sum(v * v for v in vec))
         if norm > 0.0:
