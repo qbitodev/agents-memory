@@ -275,6 +275,13 @@ def test_corrupt_and_suspicious_markdown_reporting(
     original = _write_record_markdown(scope_dir, suspicious)
     assert store.sync(rebuild=rebuild) == {"added": 2, "updated": 0, "removed": 0}
     assert corrupt.read_text(encoding="utf-8") == "---\nid: [broken\n---\n# Broken\n"
+    assert (
+        store.conn.execute(
+            "SELECT 1 FROM file_index WHERE rel_path = ?",
+            (corrupt.relative_to(scope_dir).as_posix(),),
+        ).fetchone()
+        is None
+    )
     assert not original.exists()
     indexed = store.get_record(suspicious.id)
     assert indexed is not None and indexed.status == "staged"
@@ -282,6 +289,7 @@ def test_corrupt_and_suspicious_markdown_reporting(
     assert indexed.rel_path is not None and indexed.rel_path.startswith("memories/staging/")
     assert (scope_dir / indexed.rel_path).is_file()
     assert _row_count(store, "memories") == 1
+    assert _row_count(store, "file_index") == 1
     assert store.sync() == {"added": 0, "updated": 0, "removed": 0}
 
 
