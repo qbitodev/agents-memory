@@ -1259,14 +1259,6 @@ class ScopeStore:
                 else:
                     self._stat_hash_cache.pop(rel, None)
             if prior is None:
-                if self._is_duplicate_of_indexed_record(abs_path, rel):
-                    # The same record is already indexed under another path
-                    # that still exists on disk (a skill writes both a
-                    # canonical file and a SKILL.md, or a legacy layout left a
-                    # second copy behind). Indexing it again would flip the
-                    # record's canonical path on every pass, so the index
-                    # would never converge.
-                    continue
                 if self._index_markdown_file(abs_path, rel):
                     added += 1
                     touched_rel_paths.add(rel)
@@ -2000,7 +1992,7 @@ class ScopeStore:
                 rel = path.relative_to(self.scope_dir).as_posix()
                 yield path, rel
 
-    def _is_duplicate_of_indexed_record(self, abs_path: Path, rel: str) -> bool:
+    def _is_duplicate_of_indexed_record(self, record: MemoryRecord, rel: str) -> bool:
         """True when this file holds a record already indexed under another path.
 
         A single record can legitimately exist at two paths: the skill writer
@@ -2014,11 +2006,6 @@ class ScopeStore:
         canonical. So the other indexed path only counts as a duplicate while
         its file still exists on disk.
         """
-        try:
-            text = abs_path.read_text(encoding="utf-8")
-            record = MemoryRecord.from_markdown(text, rel_path=rel)
-        except Exception:
-            return False
         if not record.id:
             return False
         rows = self.conn.execute(
@@ -2082,6 +2069,8 @@ class ScopeStore:
             record = MemoryRecord.from_markdown(text, rel_path=rel)
         except Exception:
             # A corrupted or stray .md file in memories/ must not crash sync().
+            return False
+        if not replace and self._is_duplicate_of_indexed_record(record, rel):
             return False
         self._redact_record_fields(record)
         # External Markdown (a git pull, a hand-edited file, or a legacy
