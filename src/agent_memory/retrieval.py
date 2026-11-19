@@ -6,6 +6,7 @@ import hashlib
 import math
 import re
 from collections import defaultdict
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -1002,6 +1003,60 @@ def _record_ref(record: MemoryRecord) -> dict[str, Any]:
     }
 
 
+def _rank_and_hydrate(
+    store: ScopeStore,
+    rank: Callable[[list[MemoryRecord]], list[MemoryRecord]],
+) -> tuple[list[MemoryRecord], list[MemoryRecord]]:
+    """Rank one scope from narrow rows, then fully load only the picks.
+
+    Both reads share one SQLite snapshot, so a concurrent write cannot drop
+    or change a picked record between ranking and hydration. Returns every
+    ranking candidate (reused by the episodic open-loop fallback) and the
+    hydrated picks in ``rank`` order.
+    """
+    with store.read_snapshot():
+        candidates = [
+            item for item in store.list_ranking_records() if isinstance(item, MemoryRecord)
+        ]
+        picked = rank(candidates)
+        hydrated = store.get_records([record.id for record in picked])
+    return candidates, [hydrated[record.id] for record in picked if record.id in hydrated]
+
+
+def _rank_project_facts(
+    candidates: list[MemoryRecord],
+    touched_files: list[str],
+    ignored_ids: set[str],
+) -> list[MemoryRecord]:
+    """Pick up to 4 project facts: best file match, then newest, then ID."""
+    scored = [
+        (_match_score(record, touched_files), record)
+        for record in candidates
+        if _eligible(record) and record.id not in ignored_ids
+    ]
+    scored.sort(key=lambda item: (-item[0], -_created_timestamp(item[1]), item[1].id))
+    return [record for _score, record in scored[:4]]
+
+
+def _rank_global_preferences(
+    candidates: list[MemoryRecord],
+    ignored_ids: set[str],
+) -> list[MemoryRecord]:
+    """Pick up to 2 global records, preferences first, then most recalled and newest."""
+    preferences: list[MemoryRecord] = []
+    others: list[MemoryRecord] = []
+    for record in candidates:
+        if not _eligible(record) or record.id in ignored_ids:
+            continue
+        text = f"{record.summary} {record.body}".lower()
+        (preferences if "prefer" in text else others).append(record)
+
+    def _sort_key(record: MemoryRecord) -> tuple[int, float, str]:
+        return (-record.recall_count, -_created_timestamp(record), record.id)
+
+    return (sorted(preferences, key=_sort_key) + sorted(others, key=_sort_key))[:2]
+
+
 def build_session_start_bundle(
     project_store: ScopeStore | None,
     global_store: ScopeStore | None,
@@ -1033,6 +1088,17 @@ def build_session_start_bundle(
             core_parts.append(content)
     core_md = "\n\n".join(core_parts)
 
+    project_candidates: list[MemoryRecord] = []
+    project_facts: list[MemoryRecord] = []
+    if project_store is not None:
+        project_candidates, project_facts = _safe_call(
+            _rank_and_hydrate,
+            project_store,
+            lambda candidates: _rank_project_facts(candidates, files, ignored_ids),
+            default=([], []),
+        )
+        project_facts = _dedupe_records(project_facts)
+
     open_loops: list[str] = []
     for store in (project_store, global_store):
         if len(open_loops) >= 3:
@@ -1063,9 +1129,9 @@ def build_session_start_bundle(
                     break
             if len(open_loops) >= 3:
                 break
-    if len(open_loops) < 3 and project_store is not None:
-        episodic = _safe_call(project_store.list_records, type="episodic", default=[]) or []
-        episodic = [item for item in episodic if isinstance(item, MemoryRecord) and _eligible(item)]
+    if len(open_loops) < 3:
+        episodic = [item for item in project_candidates if item.type == "episodic"]
+        episodic = [item for item in episodic if _eligible(item)]
         episodic.sort(key=lambda r: r.created_at, reverse=True)
         for record in episodic:
             if len(open_loops) >= 3:
@@ -1074,55 +1140,14 @@ def build_session_start_bundle(
             if loop and loop not in open_loops:
                 open_loops.append(loop)
 
-    project_facts: list[MemoryRecord] = []
-    if project_store is not None:
-        candidates = _safe_call(project_store.list_records, default=[]) or []
-        candidates = [item for item in candidates if isinstance(item, MemoryRecord)]
-        scored: list[tuple[int, str, MemoryRecord]] = []
-        for record in candidates:
-            if not _eligible(record) or record.id in ignored_ids:
-                continue
-            scored.append((_match_score(record, files), record.created_at, record))
-
-        def _created_key(item: tuple[int, str, MemoryRecord]) -> float:
-            parsed = _parse_iso(item[1])
-            return parsed.timestamp() if parsed is not None else 0.0
-
-        scored.sort(key=lambda item: (-item[0], -_created_key(item), item[2].id))
-        for score, _created, record in scored:
-            if score > 0 and len(project_facts) < 4:
-                project_facts.append(record)
-        for score, _created, record in scored:
-            if score <= 0 and len(project_facts) < 4:
-                project_facts.append(record)
-        project_facts = _dedupe_records(project_facts)
-
     global_preferences: list[MemoryRecord] = []
     if global_store is not None:
-        candidates = _safe_call(global_store.list_records, default=[]) or []
-        candidates = [item for item in candidates if isinstance(item, MemoryRecord)]
-        preference_records: list[tuple[int, str, MemoryRecord]] = []
-        others: list[tuple[int, str, MemoryRecord]] = []
-        for record in candidates:
-            if not _eligible(record) or record.id in ignored_ids:
-                continue
-            text = f"{record.summary} {record.body}".lower()
-            entry = (-record.recall_count, record.created_at, record)
-            if "prefer" in text:
-                preference_records.append(entry)
-            else:
-                others.append(entry)
-
-        def _sort_key(item: tuple[int, str, MemoryRecord]) -> tuple[int, float, str]:
-            parsed = _parse_iso(item[1])
-            ts = parsed.timestamp() if parsed is not None else 0.0
-            return (item[0], -ts, item[2].id)
-
-        pool = sorted(preference_records, key=_sort_key) + sorted(others, key=_sort_key)
-        for _recall, _created, record in pool:
-            if len(global_preferences) >= 2:
-                break
-            global_preferences.append(record)
+        _global_candidates, global_preferences = _safe_call(
+            _rank_and_hydrate,
+            global_store,
+            lambda candidates: _rank_global_preferences(candidates, ignored_ids),
+            default=([], []),
+        )
         global_preferences = _dedupe_records(global_preferences)
 
     repo_root: Path | None = None
