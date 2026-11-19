@@ -604,6 +604,35 @@ def test_incremental_sync_and_rebuild_converge_without_canonical_churn(
     assert store.sync() == {"added": 0, "updated": 0, "removed": 0}
 
 
+@pytest.mark.parametrize("entities", [["  TOPIC:link-source  "], ["unrelated"], []])
+def test_incremental_link_vectors_match_full_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entities: list[str]
+) -> None:
+    from agent_memory import memory_links
+
+    monkeypatch.setattr(memory_links, "utc_now_iso", lambda: "2024-01-01T00:00:00Z")
+    vectors = {"Source fact": _unit(0.8), "Candidate": [1.0, 0.0]}
+    store = _store(tmp_path, vectors)
+    _add(store, _record("mem_source", "Source fact"))
+    for index in range(4):
+        _add(store, _record(f"mem_{index}", "Candidate"))
+    _add(store, _record("mem_unrelated", "Candidate", entities=["elsewhere"]))
+    store.refresh_memory_links()
+    source = store.get_record("mem_source")
+    assert source is not None
+    source.entities = entities
+    source.body = "Edited content with [[mem_0]] and [[mem_missing]]."
+    (store.scope_dir / source.rel_path).write_text(source.to_markdown(), encoding="utf-8")
+    assert store.sync()["updated"] == 1
+    incremental = [
+        tuple(row) for row in store.conn.execute("SELECT * FROM memory_links ORDER BY 1,2,3,4")
+    ]
+    store.refresh_memory_links()
+    assert incremental == [
+        tuple(row) for row in store.conn.execute("SELECT * FROM memory_links ORDER BY 1,2,3,4")
+    ]
+
+
 def test_external_markdown_link_edit_is_indexed_once(tmp_path: Path) -> None:
     vectors = {
         "Source fact": [1.0, 0.0],
