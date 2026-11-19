@@ -239,7 +239,7 @@ class FastEmbeddingProvider(EmbeddingProvider):
         self._model: Any | None = None
         self._fallback: HashEmbeddingProvider | None = None
         if importlib.util.find_spec("fastembed") is None:
-            self._fallback = HashEmbeddingProvider()
+            self._fallback = HashEmbeddingProvider(dim=self.dim)
 
     def _ensure_model(self) -> Any | None:
         if self._fallback is not None:
@@ -250,7 +250,7 @@ class FastEmbeddingProvider(EmbeddingProvider):
 
                 self._model = TextEmbedding(self.model_name)
             except Exception:
-                self._fallback = HashEmbeddingProvider()
+                self._fallback = HashEmbeddingProvider(dim=self.dim)
                 return None
         return self._model
 
@@ -265,7 +265,7 @@ class FastEmbeddingProvider(EmbeddingProvider):
         try:  # pragma: no cover - requires network/model cache
             return [_normalize([float(v) for v in vec]) for vec in model.embed(texts)]
         except Exception:  # pragma: no cover - network/model failure
-            self._fallback = self._fallback or HashEmbeddingProvider()
+            self._fallback = self._fallback or HashEmbeddingProvider(dim=self.dim)
             return self._fallback.embed_texts(texts)
 
     def embed_query(self, query: str) -> list[float] | None:

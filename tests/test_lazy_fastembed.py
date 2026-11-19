@@ -70,8 +70,8 @@ def test_fastembed_failure_uses_hash_space_and_vectors(monkeypatch, failure):
 
     monkeypatch.setattr(embeddings.importlib.util, "find_spec", lambda name: object())
     monkeypatch.setattr(builtins, "__import__", import_module)
-    provider = embeddings.get_embedding_provider()
-    fallback = embeddings.HashEmbeddingProvider()
+    provider = embeddings.get_embedding_provider(EmbeddingConfig(dimension=12))
+    fallback = embeddings.HashEmbeddingProvider(dim=12)
     assert provider.embed_texts(["hello"]) == fallback.embed_texts(["hello"])
     assert provider.embed_query("again") == fallback.embed_query("again")
     assert provider.embedding_space() == fallback.embedding_space()
