@@ -1986,6 +1986,7 @@ class ScopeStore:
 
     def _walk_markdown(self) -> Iterator[tuple[Path, str]]:
         memories_root = self.scope_dir / "memories"
+        prefix_length = len(self.scope_dir.as_posix().rstrip("/")) + 1
         for sub in self.MEMORY_FOLDERS:
             folder = memories_root / sub
             if not folder.is_dir():
@@ -1993,11 +1994,7 @@ class ScopeStore:
             for path in sorted(folder.rglob("*.md")):
                 if path.name == "core.md":
                     continue
-                # Normalize to POSIX separators: `target_rel_path` and every
-                # `rel_path` stored in the index use forward slashes, so a
-                # native Windows path would never match and sync() would treat
-                # every existing record as deleted.
-                rel = path.relative_to(self.scope_dir).as_posix()
+                rel = path.as_posix()[prefix_length:]
                 yield path, rel
 
     def _is_duplicate_of_indexed_record(self, abs_path: Path, rel: str) -> bool:
