@@ -168,6 +168,7 @@ def test_ingest_embeds_each_duplicate_check_text_once_per_batch(tmp_path: Path):
     provider.embedded.clear()
     ingest_extracted_atoms(store, "s2", atoms[1:2], embedding_provider=provider)
     assert "Deploy with blue green rollouts" in provider.embedded
+    assert_all_invariants(store)
 
 
 class _DegradingProvider:
@@ -204,6 +205,7 @@ def test_ingest_never_compares_vectors_across_embedding_spaces(tmp_path: Path):
 
     assert result["merged"] == [] and len(result["created"]) == 2
     assert store.get_record("seed").recall_count == 0
+    assert_all_invariants(store)
 
 
 def test_ingest_open_loops_record_agent(tmp_path: Path):
