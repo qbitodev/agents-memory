@@ -71,6 +71,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
     - Runs FTS5 BM25 query (sanitizing FTS5 special characters safely) with `status NOT IN ('archived', 'staged') AND superseded_by IS NULL`.
   - `get_related_entities(self, entities: list[str], limit: int = 10) -> list[str]`: 1-hop expansion from `entity_graph`; only content from eligible (non-staged, non-archived, non-superseded) records contributes.
   - `recall_by_entity(self, entity: str, limit: int = 20) -> list[MemoryRecord]`
+  - `recall_by_entities(self, entities: Sequence[str], limit: int = 20) -> dict[str, list[MemoryRecord]]`: batched entity recall with a separate limit for each entity.
   - `upsert_embedding(self, memory_id: str, vector: list[float], *, space: EmbeddingSpace | None = None, content_fingerprint: str | None = None) -> None`
   - `refresh_embeddings(self) -> int`, `refresh_embedding(self, record: MemoryRecord) -> bool`
   - `current_embedding_space(self) -> EmbeddingSpace | None`, `embedding_status(self) -> dict[str, Any]`
@@ -156,7 +157,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `hybrid_search(query: str, stores: list[ScopeStore], config: RetrievalConfig | None = None, embedding_provider: EmbeddingProvider | None = None, type_filter: str | None = None, limit: int = 10) -> list[SearchResult]`:
   - Calls `store.sync()` on each store.
   - Runs `understand_query(query)` and expands 1-hop entities via `store.get_related_entities(...)`.
-  - Fetches candidates via `store.search_fts(...)`, `store.recall_by_entity(...)`, and `store.search_vectors(...)` (if `embedding_provider` returns a vector).
+  - Fetches candidates via `store.search_fts(...)`, `store.recall_by_entities(...)`, and `store.search_vectors(...)` (if `embedding_provider` returns a vector).
   - Adds one bounded memory-link hop from at most five direct seeds per scope (`link_retrieval.select_link_expansion`), with a `link` matched channel. Historical (`as_of`) reads return before this channel so current automatic edges cannot leak into the past.
   - Applies Reciprocal Rank Fusion (`k = config.rrf_k`), boosting `project` scope over `global` scope (e.g. `1.15x`).
   - Applies deterministic reranking: `rrf_score * type_prior * status_weight * recency_decay * (1.0 + 0.25 * math.log1p(record.recall_count)) * (0.85 ** record.ignored_count)`.
