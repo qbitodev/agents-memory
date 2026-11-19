@@ -860,8 +860,52 @@ def _stage_l3_candidate(
         return None
 
 
+class _BatchEmbeddings:
+    """Embeddings of duplicate-check texts, memoized for one ingestion batch.
+
+    Each distinct text is embedded once per batch. Memoized vectors are dropped
+    whenever the provider reports a different embedding space (for example after
+    degrading to its fallback), so vectors from different spaces are never compared.
+    """
+
+    def __init__(self, provider: Any) -> None:
+        self._provider = provider
+        self._space: Any = None
+        self._vectors: dict[str, list[float]] = {}
+
+    def vectors_for(self, texts: list[str]) -> dict[str, list[float]]:
+        if self._provider is None:
+            return {}
+        self._track_space()
+        missing = [text for text in dict.fromkeys(texts) if text not in self._vectors]
+        if missing:
+            self._embed(missing)
+            if self._track_space():
+                self._embed(list(dict.fromkeys(texts)))
+        return self._vectors
+
+    def _track_space(self) -> bool:
+        """Adopt the provider's current space, forgetting vectors if it changed."""
+        space_of = getattr(self._provider, "embedding_space", None)
+        space = space_of() if callable(space_of) else None
+        if space == self._space:
+            return False
+        self._space = space
+        self._vectors.clear()
+        return True
+
+    def _embed(self, texts: list[str]) -> None:
+        try:
+            embedded = self._provider.embed_texts(texts)
+        except Exception:
+            return
+        for text, vector in zip(texts, embedded or [], strict=False):
+            if isinstance(vector, (list, tuple)) and vector:
+                self._vectors[text] = [float(x) for x in vector]
+
+
 def _find_duplicate(
-    store: Any, atom: CandidateAtom, threshold: MergeThresholds, embedding_provider: Any = None
+    store: Any, atom: CandidateAtom, threshold: MergeThresholds, embeddings_memo: _BatchEmbeddings
 ) -> MemoryRecord | None:
     """Return the active same-type record this atom merges into, if any.
 
@@ -878,18 +922,7 @@ def _find_duplicate(
     cosine_threshold, jaccard_threshold = threshold
     embeddings = _embeddings_module()
     atom_text = f"{atom.summary}\n{atom.body}".strip()
-    provider = embedding_provider
-    vectors: dict[str, list[float]] = {}
-    if provider is not None:
-        try:
-            embedded = provider.embed_texts([atom_text] + [r.content for r in candidates or []])
-        except Exception:
-            embedded = None
-        if embedded:
-            texts = [atom_text] + [r.content for r in candidates or []]
-            for text, vector in zip(texts, embedded, strict=False):
-                if isinstance(vector, (list, tuple)) and vector:
-                    vectors[text] = [float(x) for x in vector]
+    vectors = embeddings_memo.vectors_for([atom_text] + [r.content for r in candidates or []])
     best: tuple[float, MemoryRecord] | None = None
     for record in candidates or []:
         if record.status in ("archived", "staged") or record.superseded_by:
@@ -1012,6 +1045,7 @@ def ingest_extracted_atoms(
         if isinstance(atom, dict):
             normalized_atoms.extend(_coerce_atoms([atom]))
 
+    embeddings_memo = _BatchEmbeddings(embedding_provider)
     for atom in normalized_atoms:
         if not atom.summary.strip():
             skipped.append("empty-summary")
@@ -1046,7 +1080,7 @@ def ingest_extracted_atoms(
                     staged.append(saved.id)
             continue
 
-        duplicate = _find_duplicate(store, atom, threshold, embedding_provider)
+        duplicate = _find_duplicate(store, atom, threshold, embeddings_memo)
         if duplicate is not None and not _contradicts(atom, duplicate):
             merged_record, merge_findings_list = _merge_atom_into_record(
                 store,

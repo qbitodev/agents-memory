@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from agent_memory.consolidate import (
     run_gc,
 )
 from agent_memory.core_ownership import core_content_lines as _core_content_lines
+from agent_memory.embeddings import EmbeddingSpace, HashEmbeddingProvider
 from agent_memory.engine import MemoryEngine
 from agent_memory.models import (
     CandidateAtom,
@@ -132,6 +134,76 @@ def test_ingest_l2_merge_then_status_gate(tmp_path: Path):
         ],
     )
     assert store.get_record(inferred["created"][0]).status == "provisional"
+
+
+class _RecordingProvider(HashEmbeddingProvider):
+    def __init__(self) -> None:
+        super().__init__()
+        self.embedded: list[str] = []
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        self.embedded.extend(texts)
+        return super().embed_texts(texts)
+
+
+def test_ingest_embeds_each_duplicate_check_text_once_per_batch(tmp_path: Path):
+    store = _store(tmp_path)
+    for index, summary in enumerate(
+        ["Deploy with blue green rollouts", "Cache is warmed nightly", "Use pnpm workspaces"]
+    ):
+        _add(store, f"seed{index}", summary)
+    atoms = [
+        CandidateAtom(type="semantic", summary="Use pnpm workspaces"),
+        CandidateAtom(type="semantic", summary="Prefer tabs over spaces"),
+        CandidateAtom(type="semantic", summary="Run migrations before deploys"),
+    ]
+    provider = _RecordingProvider()
+
+    result = ingest_extracted_atoms(store, "s1", atoms, embedding_provider=provider)
+
+    assert result["merged"] == ["seed2"] and len(result["created"]) == 2
+    assert max(Counter(provider.embedded).values()) == 1
+    assert "Deploy with blue green rollouts" in provider.embedded
+
+    provider.embedded.clear()
+    ingest_extracted_atoms(store, "s2", atoms[1:2], embedding_provider=provider)
+    assert "Deploy with blue green rollouts" in provider.embedded
+
+
+class _DegradingProvider:
+    """Embeds in space ``a`` until its second call, then in space ``b`` for good."""
+
+    VECTORS = {
+        "a": {"Deploy with blue green rollouts": [1.0, 0.0]},
+        "b": {"Cache is warmed nightly": [1.0, 0.0]},
+    }
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.space = "a"
+
+    def embed_texts(self, texts: list[str]) -> list[list[float]]:
+        self.calls += 1
+        if self.calls == 2:
+            self.space = "b"
+        return [self.VECTORS[self.space].get(text, [0.0, 1.0]) for text in texts]
+
+    def embedding_space(self) -> EmbeddingSpace:
+        return EmbeddingSpace(backend=self.space, model="fake", dimensions=2, algorithm="fake")
+
+
+def test_ingest_never_compares_vectors_across_embedding_spaces(tmp_path: Path):
+    store = _store(tmp_path)
+    _add(store, "seed", "Deploy with blue green rollouts")
+    atoms = [
+        CandidateAtom(type="semantic", summary="Prefer tabs over spaces"),
+        CandidateAtom(type="semantic", summary="Cache is warmed nightly"),
+    ]
+
+    result = ingest_extracted_atoms(store, "s1", atoms, embedding_provider=_DegradingProvider())
+
+    assert result["merged"] == [] and len(result["created"]) == 2
+    assert store.get_record("seed").recall_count == 0
 
 
 def test_ingest_open_loops_record_agent(tmp_path: Path):
