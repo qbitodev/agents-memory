@@ -38,6 +38,8 @@ Install the same gates as git hooks:
 
 The hooks include ruff, mypy strict, import-linter contracts, vulture, deptry, the feature-flag census, the security review (HIGH findings fail), AGENTS.md/doc validation and generated-doc checks.
 
+`lint-imports`, `scripts/check_feature_flags.py` and `scripts/security_review.py` run on every commit, even without matching staged files. They also run in both quality-gate scripts. Broken import contracts, dead flags or HIGH security findings stop the gate; fix the reported findings before committing.
+
 Before committing, also regenerate reference docs or `requirements.txt` if the CLI/MCP surface or `uv.lock` changed:
 
 ```bash
