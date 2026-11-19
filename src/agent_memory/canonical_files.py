@@ -54,6 +54,7 @@ class CanonicalFile:
     meta: dict[str, Any]
     record: MemoryRecord | None
     problem: str | None
+    text: str = ""
 
     @property
     def valid(self) -> bool:
@@ -120,13 +121,20 @@ def parse_canonical_text(
     elif not isinstance(created_at, str) or not created_at.strip():
         return CanonicalFile(rel_path, location, loaded, None, "missing_created_at")
 
+    stripped = body.lstrip()
+    raw_yaml = stripped.split("\n---", 1)[0][4:]
+    same_frontmatter = stripped.startswith(("---\n", "---\r\n")) and raw_yaml.replace(
+        "\r\n", "\n"
+    ).strip("\n") == "\n".join(lines[1:closing]).strip("\n")
     try:
-        record = MemoryRecord.from_markdown(body, rel_path=rel_path)
+        record = MemoryRecord.from_markdown(
+            body, rel_path=rel_path, frontmatter=loaded if same_frontmatter else None
+        )
     except Exception:
         return CanonicalFile(rel_path, location, loaded, None, "unparsable_record")
     if record.id != raw_id.strip():
         return CanonicalFile(rel_path, location, loaded, None, "identity_mismatch")
-    return CanonicalFile(rel_path, location, loaded, record, None)
+    return CanonicalFile(rel_path, location, loaded, record, None, text)
 
 
 __all__ = [

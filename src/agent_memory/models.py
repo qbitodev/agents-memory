@@ -256,7 +256,13 @@ class MemoryRecord:
         return f"---\n{fm}\n---\n{header}{body_part}"
 
     @classmethod
-    def from_markdown(cls, text: str, rel_path: str | None = None) -> MemoryRecord:
+    def from_markdown(
+        cls,
+        text: str,
+        rel_path: str | None = None,
+        *,
+        frontmatter: dict[str, Any] | None = None,
+    ) -> MemoryRecord:
         """Parse a canonical Markdown file with YAML frontmatter into a MemoryRecord."""
         stripped = text.lstrip()
         meta: dict[str, Any] = {}
@@ -271,7 +277,7 @@ class MemoryRecord:
                     rest = rest[1:]
                 elif rest.startswith("\r\n"):
                     rest = rest[2:]
-                loaded = yaml.safe_load(raw_yaml)
+                loaded = frontmatter if frontmatter is not None else yaml.safe_load(raw_yaml)
                 if isinstance(loaded, dict):
                     meta = loaded
                 markdown_body = rest

@@ -111,12 +111,7 @@ def grep_memories(
         if status is not None and record.status != status:
             continue
         scanned += 1
-        try:
-            text = abs_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            skipped.append({"path": rel_path, "reason": "unreadable"})
-            continue
-        lines = text.splitlines()
+        lines = parsed.text.splitlines()
         for index, line in enumerate(lines, start=1):
             if not compiled.search(line):
                 continue
