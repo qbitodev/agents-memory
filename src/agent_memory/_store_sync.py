@@ -92,14 +92,6 @@ def sync(self: ScopeStore, rebuild: bool = False) -> dict[str, Any]:
             else:
                 self._stat_hash_cache.pop(rel, None)
         if prior is None:
-            if self._is_duplicate_of_indexed_record(abs_path, rel):
-                # The same record is already indexed under another path
-                # that still exists on disk (a skill writes both a
-                # canonical file and a SKILL.md, or a legacy layout left a
-                # second copy behind). Indexing it again would flip the
-                # record's canonical path on every pass, so the index
-                # would never converge.
-                continue
             if self._index_markdown_file(abs_path, rel):
                 added += 1
                 touched_rel_paths.add(rel)

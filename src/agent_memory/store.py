@@ -1018,7 +1018,7 @@ class ScopeStore:
                 rel = path.as_posix()[prefix_length:]
                 yield path, rel
 
-    def _is_duplicate_of_indexed_record(self, abs_path: Path, rel: str) -> bool:
+    def _is_duplicate_of_indexed_record(self, record: MemoryRecord, rel: str) -> bool:
         """True when this file holds a record already indexed under another path.
 
         A single record can legitimately exist at two paths: the skill writer
@@ -1032,11 +1032,6 @@ class ScopeStore:
         canonical. So the other indexed path only counts as a duplicate while
         its file still exists on disk.
         """
-        try:
-            text = abs_path.read_text(encoding="utf-8")
-            record = MemoryRecord.from_markdown(text, rel_path=rel)
-        except Exception:
-            return False
         if not record.id:
             return False
         rows = self.conn.execute(
@@ -1091,6 +1086,8 @@ class ScopeStore:
         A corrupted or stray file returns False without touching the index;
         ``sync()`` then leaves it alone instead of counting it as a change on
         every pass (which would leave the index permanently non-converged).
+        Unless replacing, a record already indexed under another existing
+        path also returns False.
         """
         try:
             text = abs_path.read_text(encoding="utf-8")
@@ -1100,6 +1097,12 @@ class ScopeStore:
             record = MemoryRecord.from_markdown(text, rel_path=rel)
         except Exception:
             # A corrupted or stray .md file in memories/ must not crash sync().
+            return False
+        if not replace and self._is_duplicate_of_indexed_record(record, rel):
+            # The same record is already indexed under another path that still
+            # exists on disk (a skill mirror or a legacy copy). Indexing it
+            # again would flip the canonical path on every sync() pass, so the
+            # index would never converge.
             return False
         self._redact_record_fields(record)
         # External Markdown (a git pull, a hand-edited file, or a legacy
