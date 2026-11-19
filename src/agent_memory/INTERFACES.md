@@ -77,6 +77,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
   - `current_embedding_space(self) -> EmbeddingSpace | None`, `embedding_status(self) -> dict[str, Any]`
   - `search_vectors(self, query_vector: list[float], type_filter: str | None = None, limit: int = 30, space: EmbeddingSpace | None = None) -> list[tuple[MemoryRecord, float]]`:
     - Compares only rows whose persisted space key and dimension match the query space; unknown legacy, foreign-backend, malformed and non-finite vectors are excluded before cosine scoring.
+    - Scores from memory IDs and vectors only, then loads full rows for the `limit` winners with one batched `get_records`; both reads share one SQLite snapshot (a deferred read transaction unless one is already open), so a concurrent write cannot drop or change a winner. Tied scores keep scan order.
   - `read_core_md(self) -> str` and `write_core_md(self, content: str) -> None` (enforcing <=20 non-comment lines helper or preserving header).
   - `save_working_state(self, state: SessionWorkingState) -> Path` and `load_working_state(self, session_id: str = "latest") -> SessionWorkingState | None`
   - `log_recall_event(self, session_id: str, memory_id: str, label: str, reason: str | None = None) -> None`
