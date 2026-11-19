@@ -35,8 +35,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.invariants import assert_memory_invariants
 
+from agent_memory import memory_links
 from agent_memory.embeddings import EmbeddingProvider, EmbeddingSpace
+from agent_memory.engine import MemoryEngine
 from agent_memory.memory_links import replace_explicit_links
 from agent_memory.models import MemoryRecord, MemorySource
 from agent_memory.store import ScopeStore
@@ -643,6 +646,70 @@ def test_link_recomputation_uses_a_constant_query_budget(tmp_path: Path) -> None
     assert stats["automatic"] == 13 * 3
     assert len(store.get_automatic_neighbors("mem_source")) == 3
     assert counter.count <= 20
+
+
+def test_explicit_link_rebuild_matches_full_hydration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = MemoryEngine(
+        cwd=tmp_path, project_dir=tmp_path / "project", global_dir=tmp_path / "global"
+    )
+    store = engine.target_store()
+    records = [
+        _record("mem_plain", "Link-free target"),
+        _record("mem_empty", "Empty record"),
+        _record(
+            "mem_links", "Frontmatter", links=[{"target": "mem_plain"}, {"target": "mem_missing"}]
+        ),
+        _record("mem_evolution", "Evolution", evolution=[{"target": "mem_plain"}]),
+        _record("mem_body", "Body", body="See [[mem_plain|target]]."),
+        _record("mem_summary", "Summary [[mem_plain]]"),
+        _record("mem_new", "Replacement", supersedes="mem_plain"),
+        _record("mem_old", "Predecessor", superseded_by="mem_new"),
+        _record("mem_code", "Code only", body="`[[mem_plain]]`\n```\n[[mem_plain]]\n```"),
+        _record("mem_invalid", "Invalid", links=[{"target": "bad/path"}]),
+    ]
+    for record in records:
+        _add(store, record)
+    rows = store.conn.execute("SELECT * FROM memories").fetchall()
+    known_ids = {row["id"] for row in rows}
+    expected = memory_links._merge_edges(
+        edge
+        for row in rows
+        for edge in memory_links.authored_edges(store._row_to_record(row), known_ids)
+    )
+    stamp = "2024-02-01T00:00:00Z"
+    monkeypatch.setattr(memory_links, "utc_now_iso", lambda: stamp)
+    hydrated: list[str] = []
+    original = store._row_to_record
+
+    def hydrate(row: sqlite3.Row) -> MemoryRecord:
+        hydrated.append(row["id"])
+        return original(row)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_row_to_record", hydrate)
+        with store.count_queries(max_queries=3, max_n_plus_one=1) as counter:
+            assert replace_explicit_links(store) == len(expected)
+    assert sum(sql.startswith("SELECT") for sql in counter.statements) == 1
+    assert "mem_plain" not in hydrated
+    assert "mem_empty" not in hydrated
+    actual = store.conn.execute(
+        "SELECT * FROM memory_links WHERE origin = 'explicit' ORDER BY rowid"
+    ).fetchall()
+    assert [tuple(row) for row in actual] == [edge.as_row(stamp) for edge in expected]
+    assert_memory_invariants(engine)
+
+
+@pytest.mark.parametrize("raw", ["", "[]", "[ ]", "null", "{}", "invalid"])
+def test_explicit_link_prefilter_empty_and_invalid_lists(tmp_path: Path, raw: Any) -> None:
+    store = _store(tmp_path, {})
+    assert replace_explicit_links(store) == 0
+    _add(store, _record("mem_empty", "Empty"))
+    with store.conn:
+        store.conn.execute("UPDATE memories SET links = ?, evolution = ?", (raw, raw))
+    assert replace_explicit_links(store) == 0
+    assert _edge_rows(store) == []
 
 
 def test_explicit_link_inserts_use_available_parameter_budget(tmp_path: Path) -> None:
