@@ -31,6 +31,7 @@ repos:
         entry: .venv/bin/lint-imports
         language: system
         pass_filenames: false
+        always_run: true
       - id: vulture-dead-code
         name: vulture dead code check
         entry: .venv/bin/vulture src/agent_memory --min-confidence 80
@@ -46,11 +47,13 @@ repos:
         entry: .venv/bin/python scripts/check_feature_flags.py
         language: system
         pass_filenames: false
+        always_run: true
       - id: security-review
         name: security review (no HIGH findings)
         entry: .venv/bin/python scripts/security_review.py
         language: system
         pass_filenames: false
+        always_run: true
       - id: validate-docs-and-agents-md
         name: validate AGENTS.md, file size, tech debt & DRY
         entry: .venv/bin/python scripts/validate_docs.py

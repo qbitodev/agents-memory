@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 from collections import Counter
 from dataclasses import asdict
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 import yaml
@@ -62,6 +62,64 @@ def store(scope_dir: Path):
 
 def _row_count(store: ScopeStore, table: str) -> int:
     return store.conn.execute(f"SELECT COUNT(*) AS c FROM {table}").fetchone()["c"]
+
+
+def test_walk_markdown_relative_paths(store: ScopeStore) -> None:
+    root = store.scope_dir / "memories"
+    for rel in ("semantic/z.md", "semantic/nested/a.md", "episodic/b.md", "semantic/core.md"):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    expected = [
+        (path, path.relative_to(store.scope_dir).as_posix())
+        for sub in store.MEMORY_FOLDERS
+        for path in sorted((root / sub).rglob("*.md"))
+        if path.name != "core.md"
+    ]
+    assert list(store._walk_markdown()) == expected
+
+
+def test_walk_markdown_empty(store: ScopeStore) -> None:
+    assert list(store._walk_markdown()) == []
+
+
+def test_walk_markdown_symlinks(store: ScopeStore, tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "record.md").touch()
+    semantic = store.scope_dir / "memories" / "semantic"
+    try:
+        (semantic / "linked.md").symlink_to(outside / "record.md")
+        (semantic / "linked-dir").symlink_to(outside, target_is_directory=True)
+        skills = store.scope_dir / "memories" / "skills"
+        skills.rmdir()
+        skills.symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"Symlinks unavailable: {exc}")
+    expected = [
+        (path, path.relative_to(store.scope_dir).as_posix())
+        for sub in store.MEMORY_FOLDERS
+        for path in sorted((store.scope_dir / "memories" / sub).rglob("*.md"))
+        if path.name != "core.md"
+    ]
+    assert list(store._walk_markdown()) == expected
+    assert "memories/semantic/linked.md" in [rel for _, rel in expected]
+    assert "memories/skills/record.md" in [rel for _, rel in expected]
+
+
+@pytest.mark.parametrize("scope", ["C:\\memory", "C:\\", "\\\\server\\share\\memory"])
+def test_walk_markdown_windows_paths(scope: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = object.__new__(ScopeStore)
+    store.scope_dir = PureWindowsPath(scope)
+    root = store.scope_dir / "memories"
+    paths = [root / "semantic" / "nested" / "a.md", root / "semantic" / "z.md"]
+    monkeypatch.setattr(
+        PureWindowsPath, "is_dir", lambda self: self.name == "semantic", raising=False
+    )
+    monkeypatch.setattr(PureWindowsPath, "rglob", lambda self, pattern: iter(paths), raising=False)
+    assert list(store._walk_markdown()) == [
+        (path, path.relative_to(store.scope_dir).as_posix()) for path in paths
+    ]
 
 
 def _make_record(

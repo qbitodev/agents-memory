@@ -719,9 +719,10 @@ def hybrid_search(
             records[record.id] = record
             channels[record.id].add("fts")
 
-        for entity in sorted(expanded):
-            recalled = _safe_call(store.recall_by_entity, entity, limit=20, default=[])
-            for rank, record in enumerate(recalled or []):
+        ordered_entities = sorted(expanded)
+        recalled = _safe_call(store.recall_by_entities, ordered_entities, limit=20, default={})
+        for entity in ordered_entities:
+            for rank, record in enumerate(recalled.get(entity.strip(), [])):
                 if not isinstance(record, MemoryRecord) or not _eligible_temporal(
                     record, include_archived
                 ):

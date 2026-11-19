@@ -34,7 +34,7 @@
 uv pip install -e ".[dev]"
 
 # Quality gate (all)
-.venv/bin/python scripts/check_all.sh   # or .ps1 on Windows
+./scripts/check_all.sh   # or pwsh ./scripts/check_all.ps1 on Windows
 
 # Individual checks
 .venv/bin/ruff check src tests benchmarks examples scripts
@@ -56,6 +56,11 @@ uv pip install -e ".[dev]"
 .venv/bin/python scripts/generate_docs.py
 .venv/bin/python scripts/sync_requirements.py
 ```
+
+The import-linter contracts, feature-flag census and security review run in both
+quality-gate scripts and on every commit via pre-commit, even without matching
+staged files. They reject broken architecture contracts, dead flags and HIGH
+security findings respectively.
 
 ## Code Conventions & Common Patterns
 
