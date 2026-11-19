@@ -456,6 +456,59 @@ class ScopeStore:
             records = [r for r in records if matches(r, filters)]
         return records
 
+    def list_ranking_records(self) -> list[MemoryRecord]:
+        """Return non-archived records, newest first, with only their ranking columns.
+
+        Session-start ranking reads identity, text, entities, recall count and
+        lifecycle fields (status, supersession, TTL, expiry) for every record
+        but needs provenance and history only for the few it injects. These
+        records leave the JSON-heavy columns (source, metadata, revisions,
+        links, provenance, security) at their defaults: hydrate the selected
+        IDs with :meth:`get_records` before formatting or returning them.
+        """
+        rows = self.conn.execute(
+            "SELECT id, type, level, status, scope, summary, body, entities, created_at, "
+            "recall_count, supersedes, superseded_by, ttl_policy, expires_at "
+            "FROM memories WHERE status != 'archived' ORDER BY created_at DESC"
+        ).fetchall()
+        return [
+            MemoryRecord(
+                id=row["id"],
+                type=row["type"],
+                summary=row["summary"],
+                body=row["body"] or "",
+                level=row["level"],
+                status=row["status"],
+                scope=row["scope"],
+                entities=[str(e) for e in self._parse_json_list(row["entities"])],
+                created_at=row["created_at"] or utc_now_iso(),
+                recall_count=int(row["recall_count"] or 0),
+                supersedes=row["supersedes"],
+                superseded_by=row["superseded_by"],
+                ttl_policy=row["ttl_policy"],
+                expires_at=row["expires_at"],
+            )
+            for row in rows
+        ]
+
+    @contextlib.contextmanager
+    def read_snapshot(self) -> Iterator[None]:
+        """Serve every read inside the block from one consistent WAL snapshot.
+
+        Opens a deferred read transaction unless one is already active, in
+        which case the caller's transaction already pins the snapshot. Do not
+        write inside the block.
+        """
+        if self.conn.in_transaction:
+            yield
+            return
+        self.conn.execute("BEGIN")
+        try:
+            yield
+        finally:
+            if self.conn.in_transaction:
+                self.conn.execute("COMMIT")
+
     def delete_record(self, memory_id: str) -> bool:
         """Remove a record, its Markdown file, and all related DB rows.
 

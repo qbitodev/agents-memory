@@ -60,6 +60,8 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
     - After the write it refreshes scope-derived explicit/automatic links (see `memory_links.py`) without modifying any unrelated Markdown.
   - `get_record(self, memory_id: str) -> MemoryRecord | None`
   - `list_records(self, status: str | None = None, type: str | None = None, include_archived: bool = False) -> list[MemoryRecord]`
+  - `list_ranking_records(self) -> list[MemoryRecord]`: non-archived records newest first, carrying only identity, text, entities, recall count and lifecycle columns; hydrate selections with `get_records`.
+  - `read_snapshot(self) -> ContextManager[None]`: serves the reads inside the block from one consistent SQLite snapshot (reuses an active transaction).
   - `delete_record(self, memory_id: str) -> bool`: deletes markdown file and all DB rows; retracts durably owned `core.md` bullets.
   - `archive_record(self, memory_id: str, superseded_by: str | None = None) -> MemoryRecord | None`: moves markdown file to `memories/archive/{id}.md`, sets `status="archived"` (and `superseded_by` if given), updates DB.
   - `sync(self, rebuild: bool = False) -> dict[str, Any]`:
