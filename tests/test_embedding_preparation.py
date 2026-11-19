@@ -13,9 +13,13 @@ import json
 import math
 from pathlib import Path
 
+import pytest
+
+from agent_memory import embedding_index
 from agent_memory.embedding_preparation import (
     document_embedding_text,
     document_fingerprint,
+    document_fingerprint_from_parts,
     prepare_document_embedding,
     prepare_query_embedding,
 )
@@ -202,6 +206,53 @@ def test_content_change_refreshes_vector_but_telemetry_reuses_it(tmp_path: Path)
         assert row["content_fingerprint"] == document_fingerprint(record)
         expected = PROVIDER.embed_texts([document_embedding_text(record)])[0]
         assert json.loads(row["vector_json"]) == expected
+    finally:
+        store.close()
+
+
+def test_unchanged_refresh_reuses_fingerprints_without_recomputing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store = _store(tmp_path)
+    try:
+        for index in range(3):
+            store.upsert_record(_record(rid=f"mem_{index}", summary=f"fact {index}"))
+        assert store.refresh_embeddings() == 0
+
+        calls: list[tuple[str, str]] = []
+
+        def counting(summary: str, body: str) -> str:
+            calls.append((summary, body))
+            return document_fingerprint_from_parts(summary, body)
+
+        monkeypatch.setattr(embedding_index, "document_fingerprint_from_parts", counting)
+        assert store.refresh_embeddings() == 0
+        assert calls == []
+    finally:
+        store.close()
+
+
+def test_refresh_fingerprint_memo_follows_content_edits_and_removals(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    try:
+        records = [_record(rid=f"mem_{index}", summary=f"fact {index}") for index in range(3)]
+        for record in records:
+            store.upsert_record(record)
+        assert store.refresh_embeddings() == 0
+
+        edited, removed = records[0], records[2]
+        edited.body = "Busy timeout raised to fifteen seconds."
+        with store.conn:
+            store.conn.execute(
+                "UPDATE memories SET body = ? WHERE id = ?", (edited.body, edited.id)
+            )
+            store.conn.execute("DELETE FROM memories WHERE id = ?", (removed.id,))
+
+        assert store.refresh_embeddings() == 1
+        row = _vector_row(store, edited.id)
+        assert row["content_fingerprint"] == document_fingerprint(edited)
+        assert set(store._fingerprint_cache) == {records[0].id, records[1].id}
+        assert store.refresh_embeddings() == 0
     finally:
         store.close()
 
