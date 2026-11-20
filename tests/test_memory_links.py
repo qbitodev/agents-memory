@@ -677,6 +677,143 @@ def test_link_recomputation_uses_a_constant_query_budget(tmp_path: Path) -> None
     assert counter.count <= 20
 
 
+@pytest.mark.parametrize("corpus", ["empty", "sparse", "shared"])
+def test_automatic_entity_prefilter_matches_full_load(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, corpus: str
+) -> None:
+    engine = MemoryEngine(
+        cwd=tmp_path, project_dir=tmp_path / "project", global_dir=tmp_path / "global"
+    )
+    store = engine.target_store()
+    if corpus != "empty":
+        for memory_id, entities in [
+            ("mem_a", [" Topic:  Shared ", "topic: shared"]),
+            ("mem_b", ["TOPIC:\tSHARED"]),
+            ("mem_self", ["alone", " Alone ", "alone"]),
+            ("mem_unique", ["unique"]),
+            ("mem_empty", []),
+            ("mem_archived", ["topic: shared"]),
+        ]:
+            if corpus == "shared" and memory_id in {"mem_self", "mem_unique", "mem_empty"}:
+                continue
+            store.upsert_record(
+                _record(
+                    memory_id,
+                    "Connection pool reuse improves database throughput",
+                    entities=entities,
+                    status="archived" if memory_id == "mem_archived" else "provisional",
+                )
+            )
+    monkeypatch.setattr(memory_links, "utc_now_iso", lambda: "2024-02-01T00:00:00Z")
+    original = memory_links._fresh_vector_rows
+    requested_ids: list[set[str] | None] = []
+
+    def capture(store: ScopeStore, **kwargs: Any) -> Any:
+        requested_ids.append(kwargs.get("ids"))
+        return original(store, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory_links, "_fresh_vector_rows", capture)
+        memory_links.recompute_automatic_links(store, refresh_embeddings=False)
+    expected_ids = {"mem_a", "mem_b", "mem_archived"} if corpus == "sparse" else set()
+    assert requested_ids == [None if corpus == "shared" else expected_ids]
+    filtered = [
+        tuple(row)
+        for row in store.conn.execute("SELECT * FROM memory_links ORDER BY source_id, target_id")
+    ]
+
+    def full_load(store: ScopeStore, **kwargs: Any) -> Any:
+        kwargs.pop("ids", None)
+        kwargs.pop("entities_by_id", None)
+        return original(store, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory_links, "_fresh_vector_rows", full_load)
+        memory_links.recompute_automatic_links(store, refresh_embeddings=False)
+    assert filtered == [
+        tuple(row)
+        for row in store.conn.execute("SELECT * FROM memory_links ORDER BY source_id, target_id")
+    ]
+    assert len(filtered) == (0 if corpus == "empty" else 2)
+    assert_memory_invariants(engine)
+
+
+@pytest.mark.parametrize("raw", ["invalid", "{}", "null", '["", "   "]'])
+def test_automatic_entity_prefilter_invalid_or_blank_entities(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, raw: str
+) -> None:
+    engine = MemoryEngine(
+        cwd=tmp_path, project_dir=tmp_path / "project", global_dir=tmp_path / "global"
+    )
+    store = engine.target_store()
+    record = store.upsert_record(_record("mem_empty", "Empty entities", entities=[]))
+    with store.conn:
+        store.conn.execute("UPDATE memories SET entities = ?", (raw,))
+    original = memory_links._fresh_vector_rows
+
+    def capture(store: ScopeStore, **kwargs: Any) -> Any:
+        assert kwargs["ids"] == set()
+        return original(store, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(memory_links, "_fresh_vector_rows", capture)
+        assert memory_links.recompute_automatic_links(store, refresh_embeddings=False) == 0
+    store.upsert_record(record)
+    assert_memory_invariants(engine)
+
+
+@pytest.mark.parametrize("mutation", ["insert", "entities"])
+@pytest.mark.parametrize("caller_transaction", [False, True])
+def test_automatic_links_read_one_snapshot_during_concurrent_write(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mutation: str,
+    caller_transaction: bool,
+) -> None:
+    engine = MemoryEngine(
+        cwd=tmp_path, project_dir=tmp_path / "project", global_dir=tmp_path / "global"
+    )
+    store = engine.target_store()
+    for memory_id in ("mem_a", "mem_b"):
+        store.upsert_record(_record(memory_id, "Connection pool reuse improves throughput"))
+    expected = memory_links._automatic_edges(store)
+    assert len(expected) == 2
+    original = memory_links._fresh_vector_rows
+    writer = ScopeStore(store.scope_dir, scope="project", is_project=True)
+    committed = False
+
+    def write_between_reads(reader: ScopeStore, **kwargs: Any) -> Any:
+        nonlocal committed
+        if reader is not store:
+            return original(reader, **kwargs)
+        if mutation == "insert":
+            writer.upsert_record(_record("mem_c", "Connection pool reuse improves throughput"))
+        else:
+            record = writer.get_record("mem_b")
+            assert record is not None
+            record.entities = ["unrelated"]
+            writer.upsert_record(record)
+        assert not writer.conn.in_transaction
+        committed = True
+        return original(reader, **kwargs)
+
+    if caller_transaction:
+        store.conn.execute("BEGIN")
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(memory_links, "_fresh_vector_rows", write_between_reads)
+            assert memory_links._automatic_edges(store) == expected
+        assert committed
+        assert store.conn.in_transaction == caller_transaction
+    finally:
+        if store.conn.in_transaction:
+            store.conn.execute("ROLLBACK")
+        writer.close()
+    current = memory_links._automatic_edges(store)
+    assert len(current) == (6 if mutation == "insert" else 0)
+    assert_memory_invariants(engine)
+
+
 def test_explicit_link_rebuild_matches_full_hydration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

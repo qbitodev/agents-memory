@@ -30,6 +30,7 @@ from dataclasses import dataclass
 from operator import mul
 from typing import TYPE_CHECKING, Any
 
+from ._store_queries import _parse_json_list
 from .eligibility import is_eligible
 from .embedding_preparation import coerce_vector, document_fingerprint
 from .models import MemoryRecord, utc_now_iso
@@ -447,6 +448,7 @@ def _vector_rows(
     store: ScopeStore,
     *,
     ids: set[str] | None = None,
+    entities_by_id: dict[str, list[Any]] | None = None,
 ) -> list[tuple[MemoryRecord, list[float], float, str, str | None, int]]:
     """Load eligible records with usable vectors in one batched query.
 
@@ -466,7 +468,11 @@ def _vector_rows(
     usable: list[tuple[MemoryRecord, list[float], float, str, str | None, int]] = []
     cache: dict[str, tuple[str, list[float], float]] = getattr(store, "_vector_cache", {})
     for row in rows:
-        record = store._row_to_record(row)
+        record = (
+            store._row_to_record(row)
+            if entities_by_id is None
+            else store._row_to_record(row, entities=entities_by_id[row["id"]])
+        )
         if not is_eligible(record):
             continue
         vjson = row["_vector_json"]
@@ -509,10 +515,13 @@ def _fresh_vector_rows(
     space_key: str,
     dimensions: int,
     ids: set[str] | None = None,
+    entities_by_id: dict[str, list[Any]] | None = None,
 ) -> list[tuple[MemoryRecord, list[float], float, str]]:
     """Eligible rows whose persisted metadata exactly matches the current space."""
     fresh: list[tuple[MemoryRecord, list[float], float, str]] = []
-    for record, vector, norm, row_space, fingerprint, row_dim in _vector_rows(store, ids=ids):
+    for record, vector, norm, row_space, fingerprint, row_dim in _vector_rows(
+        store, ids=ids, entities_by_id=entities_by_id
+    ):
         if row_space != space_key or row_dim != dimensions or len(vector) != dimensions:
             continue
         current_fingerprint = document_fingerprint(record)
@@ -527,11 +536,35 @@ def _automatic_edges(store: ScopeStore) -> list[DerivedEdge]:
     space = store.current_embedding_space()
     if space is None:
         return []
-    candidates = _fresh_vector_rows(
-        store,
-        space_key=space.key,
-        dimensions=int(space.dimensions),
-    )
+    with store.read_snapshot():
+        entity_ids: dict[str, set[str]] = defaultdict(set)
+        entities_by_id: dict[str, list[Any]] = {}
+        parsed_entities: dict[str, tuple[list[Any], set[str]]] = {}
+        for row in store.conn.execute("SELECT id, entities FROM memories"):
+            raw_entities = row["entities"]
+            cached = parsed_entities.get(raw_entities)
+            if cached is None:
+                entities = _parse_json_list(raw_entities)
+                labels = {normalize_entity(str(entity)) for entity in entities} - {""}
+                parsed_entities[raw_entities] = (entities, labels)
+            else:
+                entities, labels = cached
+            entities_by_id[row["id"]] = entities
+            for label in labels:
+                entity_ids[label].add(row["id"])
+        shared_ids = {
+            memory_id
+            for members in entity_ids.values()
+            if len(members) > 1
+            for memory_id in members
+        }
+        candidates = _fresh_vector_rows(
+            store,
+            space_key=space.key,
+            dimensions=int(space.dimensions),
+            ids=None if shared_ids and len(shared_ids) == len(entities_by_id) else shared_ids,
+            entities_by_id=entities_by_id,
+        )
     if len(candidates) < 2:
         return []
 
@@ -539,20 +572,15 @@ def _automatic_edges(store: ScopeStore) -> list[DerivedEdge]:
         record.id: (record, vector, norm, fingerprint)
         for record, vector, norm, fingerprint in candidates
     }
-    entity_members: dict[str, list[str]] = defaultdict(list)
-    for record, _vector, _norm, _fingerprint in candidates:
-        for entity in normalized_entities(record):
-            entity_members[entity].append(record.id)
-
     # Pairing by shared entity keeps the comparison set bounded and prevents
     # unrelated records from ever being scored against each other. Because
     # cosine similarity is symmetric, score each undirected pair once and
     # cache unchanged vector-sequence pairs across writes.
     undirected_pairs: set[tuple[str, str]] = set()
-    for members in entity_members.values():
+    for members in entity_ids.values():
         if len(members) < 2:
             continue
-        unique_members = sorted(set(members))
+        unique_members = sorted(members & by_id.keys())
         for idx, u_id in enumerate(unique_members):
             for v_id in unique_members[idx + 1 :]:
                 undirected_pairs.add((u_id, v_id))

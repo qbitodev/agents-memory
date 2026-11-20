@@ -421,11 +421,15 @@ def get_related_entities(
     return out
 
 
-def row_to_record(row: sqlite3.Row | dict[str, Any] | None) -> MemoryRecord:
+def row_to_record(
+    row: sqlite3.Row | dict[str, Any] | None, *, entities: list[Any] | None = None
+) -> MemoryRecord:
     if row is None:
         raise ValueError("row is None")
     # ``row`` may be a sqlite3.Row, which is both tuple- and map-like.
     data = {key: row[key] for key in row.keys()}
+    if entities is not None:
+        data["entities"] = entities
     return _record_from_data(data)
 
 
