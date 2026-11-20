@@ -26,6 +26,7 @@ import binascii
 import hashlib
 import json
 import re
+from collections import OrderedDict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, Literal, cast
@@ -245,6 +246,64 @@ def merge_findings(
     return merged
 
 
+def _record_scan_inputs(record: MemoryRecord) -> dict[str, object]:
+    values: dict[str, object] = {
+        "summary": record.summary,
+        "body": record.body,
+        "entities": list(record.entities or []),
+        "categories": list(record.categories or []),
+        "metadata": record.metadata,
+        "extra_provenance": list(record.extra_provenance or []),
+    }
+    if record.trigger is not None:
+        values["trigger"] = json.dumps(record.trigger, default=str)
+    return values
+
+
+_CLEAN_RECORD_SCANS: OrderedDict[str, None] = OrderedDict()
+_CLEAN_RECORD_SCAN_LIMIT = 8192
+
+
+def _json_scan_payload(value: object) -> bool:
+    pending = [(value, 0)]
+    while pending:
+        current, depth = pending.pop()
+        if depth > 128:
+            return False
+        if type(current) in (str, int, float, bool, type(None)):
+            continue
+        if type(current) is list:
+            pending.extend((item, depth + 1) for item in current)
+        elif type(current) is dict:
+            if any(type(key) is not str for key in current):
+                return False
+            pending.extend((item, depth + 1) for item in current.values())
+        else:
+            return False
+    return True
+
+
+def scan_record_memoized(record: MemoryRecord) -> list[SecurityFinding]:
+    """Reuse only clean record scans; scripts must be scanned separately."""
+    inputs = _record_scan_inputs(record)
+    if not _json_scan_payload(inputs):
+        return scan_record(record)
+    try:
+        payload = json.dumps(inputs, ensure_ascii=True)
+    except (RecursionError, ValueError):
+        return scan_record(record)
+    key = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+    if key in _CLEAN_RECORD_SCANS:
+        _CLEAN_RECORD_SCANS.move_to_end(key)
+        return []
+    findings = scan_record(record)
+    if not findings:
+        _CLEAN_RECORD_SCANS[key] = None
+        if len(_CLEAN_RECORD_SCANS) > _CLEAN_RECORD_SCAN_LIMIT:
+            _CLEAN_RECORD_SCANS.popitem(last=False)
+    return findings
+
+
 def scan_record(
     record: MemoryRecord,
     *,
@@ -259,14 +318,8 @@ def scan_record(
     ``(code, field)`` and never contain the matched text.
     """
     findings: list[SecurityFinding] = []
-    _scan_value(record.summary, "summary", findings)
-    _scan_value(record.body, "body", findings)
-    _scan_value(list(record.entities or []), "entities", findings)
-    _scan_value(list(record.categories or []), "categories", findings)
-    _scan_value(record.metadata, "metadata", findings)
-    _scan_value(list(record.extra_provenance or []), "extra_provenance", findings)
-    if record.trigger is not None:
-        _scan_value(json.dumps(record.trigger, default=str), "trigger", findings)
+    for field, value in _record_scan_inputs(record).items():
+        _scan_value(value, field, findings)
     for label, text in (scripts or {}).items():
         _scan_value(text, label, findings)
     for label, text in (extra_texts or {}).items():

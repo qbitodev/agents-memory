@@ -41,7 +41,7 @@ from agent_memory.security import (
     merge_findings,
     normalize_script_descriptors,
     payload_approval_matches,
-    scan_record,
+    scan_record_memoized,
     scan_texts,
     set_script_snapshot,
 )
@@ -396,7 +396,7 @@ def _skill_records(store: Any) -> list[MemoryRecord]:
 
 
 def _fresh_findings(record: MemoryRecord, state: SkillScriptState) -> list[SecurityFinding]:
-    findings = scan_record(record)
+    findings = scan_record_memoized(record)
     if state.raw is not None:
         findings = merge_findings(findings, scan_texts({SCRIPT_FIELD: state.raw}))
     return merge_findings(findings, state.findings)
