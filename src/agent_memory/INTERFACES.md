@@ -155,6 +155,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `validate_memory_id(value) -> str` accepts an exact ID-shaped string only and raises `invalid_memory_id` for path-like input. `MemoryEngine.slice_memory(memory_id, start_line=None, end_line=None, scope=None)` resolves that exact ID across the selected scopes (explicit missing project scope errors rather than falling back), returning `not_found`/`ambiguous_scope` where applicable. It never opens a file path.
 
 ### Contract for `src/agent_memory/retrieval.py`
+- Private `_session_start.py` owns session-start candidate ranking and snapshot-bound hydration; `retrieval.py` retains the public bundle API. Store batch/list reads, including `ScopeStore.list_ranking_records`, delegate to `_store_queries.py`.
 - `understand_query(query: str) -> dict[str, Any]`:
   - Extracts entities (`path:...`, `repo:...`, `error:...`, `topic:...`), search tokens, and classifies intent (`"procedural"`, `"episodic"`, `"semantic"`, or `"general"`).
 - `hybrid_search(query: str, stores: list[ScopeStore], config: RetrievalConfig | None = None, embedding_provider: EmbeddingProvider | None = None, type_filter: str | None = None, limit: int = 10) -> list[SearchResult]`:

@@ -85,6 +85,7 @@ security findings respectively.
 - `src/agent_memory/cli.py` — `memory` CLI (`main`).
 - `src/agent_memory/mcp_server.py` — MCP stdio server.
 - `src/agent_memory/retrieval.py`, `embedding_index.py`, `embeddings.py` — search.
+- `src/agent_memory/_session_start.py` — session-start candidate ranking and snapshot-bound hydration.
 - `src/agent_memory/categories.py`, `category_index.py` — category namespace (pure path rules + derived table).
 - `src/agent_memory/grep_surface.py` — literal search over canonical Markdown.
 - `src/agent_memory/consolidate.py`, `corrections.py`, `correction_surface.py` — lifecycle.

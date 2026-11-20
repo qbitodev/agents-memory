@@ -229,6 +229,7 @@ name = "models is a leaf module"
 type = "forbidden"
 source_modules = ["agent_memory.models"]
 forbidden_modules = [
+    "agent_memory._session_start",
     "agent_memory._cli_parser",
     "agent_memory._consolidation_capture",
     "agent_memory._consolidation_extract",

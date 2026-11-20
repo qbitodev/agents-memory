@@ -400,96 +400,9 @@ class ScopeStore:
         row = self.conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
         return self._row_to_record(row) if row else None
 
-    def get_records(self, memory_ids: Sequence[str]) -> dict[str, MemoryRecord]:
-        """Fetch several records in one batched query, keyed by ID.
-
-        Missing IDs are simply absent from the mapping. Graph expansion and
-        inspection use this to recheck every endpoint without a per-neighbor
-        SQLite round trip.
-        """
-        ordered = list(dict.fromkeys(str(memory_id) for memory_id in memory_ids if memory_id))
-        if not ordered:
-            return {}
-        out: dict[str, MemoryRecord] = {}
-        chunk = 500
-        for start in range(0, len(ordered), chunk):
-            batch = ordered[start : start + chunk]
-            placeholders = ",".join("?" for _ in batch)
-            rows = self.conn.execute(
-                f"SELECT * FROM memories WHERE id IN ({placeholders})",
-                tuple(batch),
-            ).fetchall()
-            for row in rows:
-                record = self._row_to_record(row)
-                out[record.id] = record
-        return out
-
-    def list_records(
-        self,
-        status: str | None = None,
-        type: str | None = None,
-        include_archived: bool = False,
-        filters: Any = None,
-        filter: Any = None,
-    ) -> list[MemoryRecord]:
-        if filter is not None and filters is None:
-            filters = filter
-        clauses: list[str] = []
-        params: list[Any] = []
-        if not include_archived:
-            clauses.append("status != 'archived'")
-        if status is not None:
-            clauses.append("status = ?")
-            params.append(status)
-        if type is not None:
-            clauses.append("type = ?")
-            params.append(type)
-        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
-        rows = self.conn.execute(
-            f"SELECT * FROM memories{where} ORDER BY created_at DESC",
-            tuple(params),
-        ).fetchall()
-        records = [self._row_to_record(row) for row in rows]
-        if filters is not None:
-            from .filters import matches
-
-            records = [r for r in records if matches(r, filters)]
-        return records
-
-    def list_ranking_records(self) -> list[MemoryRecord]:
-        """Return non-archived records, newest first, with only their ranking columns.
-
-        Session-start ranking reads identity, text, entities, recall count and
-        lifecycle fields (status, supersession, TTL, expiry) for every record
-        but needs provenance and history only for the few it injects. These
-        records leave the JSON-heavy columns (source, metadata, revisions,
-        links, provenance, security) at their defaults: hydrate the selected
-        IDs with :meth:`get_records` before formatting or returning them.
-        """
-        rows = self.conn.execute(
-            "SELECT id, type, level, status, scope, summary, body, entities, created_at, "
-            "recall_count, supersedes, superseded_by, ttl_policy, expires_at "
-            "FROM memories WHERE status != 'archived' ORDER BY created_at DESC"
-        ).fetchall()
-        return [
-            MemoryRecord(
-                id=row["id"],
-                type=row["type"],
-                summary=row["summary"],
-                body=row["body"] or "",
-                level=row["level"],
-                status=row["status"],
-                scope=row["scope"],
-                entities=[str(e) for e in self._parse_json_list(row["entities"])],
-                created_at=row["created_at"] or utc_now_iso(),
-                recall_count=int(row["recall_count"] or 0),
-                supersedes=row["supersedes"],
-                superseded_by=row["superseded_by"],
-                ttl_policy=row["ttl_policy"],
-                expires_at=row["expires_at"],
-            )
-            for row in rows
-        ]
+    get_records = _store_queries.get_records
+    list_records = _store_queries.list_records
+    list_ranking_records = _store_queries.list_ranking_records
 
     @contextlib.contextmanager
     def read_snapshot(self) -> Iterator[None]:
