@@ -187,6 +187,29 @@ def refresh_embedding(store: ScopeStore, record: MemoryRecord) -> bool:
     )
 
 
+def _fingerprint_entry(
+    memo: dict[str, tuple[str, str, str]], memory_id: str, summary: str, body: str
+) -> tuple[str, str, str]:
+    """Return ``(summary, body, fingerprint)``, reusing ``memo`` only for identical content."""
+    cached = memo.get(memory_id)
+    if cached is None or cached[0] != summary or cached[1] != body:
+        cached = (summary, body, document_fingerprint_from_parts(summary, body))
+    return cached
+
+
+def record_fingerprint(store: ScopeStore, record: MemoryRecord) -> str:
+    """Fingerprint ``record`` through the scope memo that ``refresh_embeddings`` keeps.
+
+    A miss is stored so later readers reuse it; the next refresh pass rebuilds
+    the memo from the live rows, which drops entries for deleted records.
+    """
+    entry = _fingerprint_entry(
+        store._fingerprint_cache, record.id, str(record.summary or ""), str(record.body or "")
+    )
+    store._fingerprint_cache[record.id] = entry
+    return entry[2]
+
+
 def refresh_embeddings(store: ScopeStore) -> int:
     """Refresh every stale, legacy or foreign vector in this scope.
 
@@ -211,11 +234,9 @@ def refresh_embeddings(store: ScopeStore) -> int:
         row_id = str(row["id"])
         existing_meta = metadata.get(row_id)
         if existing_meta is not None:
-            summary = str(row["summary"] or "")
-            body = str(row["body"] or "")
-            cached = previous_fingerprints.get(row_id)
-            if cached is None or cached[0] != summary or cached[1] != body:
-                cached = (summary, body, document_fingerprint_from_parts(summary, body))
+            cached = _fingerprint_entry(
+                previous_fingerprints, row_id, str(row["summary"] or ""), str(row["body"] or "")
+            )
             fingerprints[row_id] = cached
             fp = cached[2]
             if (

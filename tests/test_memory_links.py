@@ -37,7 +37,8 @@ from typing import Any
 import pytest
 from tests.invariants import assert_memory_invariants
 
-from agent_memory import memory_links
+from agent_memory import embedding_index, embedding_preparation, memory_links
+from agent_memory.config import MemoryConfig
 from agent_memory.embeddings import EmbeddingProvider, EmbeddingSpace
 from agent_memory.engine import MemoryEngine
 from agent_memory.memory_links import replace_explicit_links
@@ -507,6 +508,95 @@ def test_edit_archive_delete_and_add_recompute_other_sources(tmp_path: Path) -> 
     assert not store.conn.execute(
         "SELECT 1 FROM memory_links WHERE target_id = 'mem_d' OR source_id = 'mem_d'"
     ).fetchall()
+
+
+def _assert_scope_invariants(store: ScopeStore) -> None:
+    global_dir = store.scope_dir.parent / "global"
+    global_dir.mkdir(exist_ok=True)
+    engine = MemoryEngine(
+        config=MemoryConfig(
+            global_dir=global_dir, project_dir=store.scope_dir, project_name="project"
+        )
+    )
+    try:
+        assert_memory_invariants(engine, check_vector_parity=False)
+    finally:
+        if engine.project_store is not None:
+            engine.project_store.close()
+        engine.global_store.close()
+
+
+def _count_fingerprints(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    calls: list[tuple[str, str]] = []
+    real = embedding_preparation.document_fingerprint_from_parts
+
+    def counting(summary: str, body: str) -> str:
+        calls.append((summary, body))
+        return real(summary, body)
+
+    monkeypatch.setattr(embedding_preparation, "document_fingerprint_from_parts", counting)
+    monkeypatch.setattr(embedding_index, "document_fingerprint_from_parts", counting)
+    return calls
+
+
+def test_link_freshness_reuses_refresh_fingerprint_memo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vectors = {
+        "Source fact": [1.0, 0.0],
+        "Candidate a": _unit(0.90),
+        "Candidate b": _unit(0.80),
+        "Candidate c": _unit(0.70),
+    }
+    store = _store(tmp_path, vectors)
+    _add(store, _record("mem_source", "Source fact"))
+    for mem_id, summary in (
+        ("mem_a", "Candidate a"),
+        ("mem_b", "Candidate b"),
+        ("mem_c", "Candidate c"),
+    ):
+        _add(store, _record(mem_id, summary))
+    assert store.refresh_embeddings() == 0
+    edges = _edge_rows(store, origins=("automatic",))
+
+    calls = _count_fingerprints(monkeypatch)
+    store.refresh_memory_links()
+
+    assert calls == []
+    assert _edge_rows(store, origins=("automatic",)) == edges
+    assert _neighbor_ids(store, "mem_source") == ["mem_a", "mem_b", "mem_c"]
+    store.close()
+    _assert_scope_invariants(store)
+
+
+def test_link_freshness_recomputes_fingerprint_after_same_id_edit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    vectors = {
+        "Source fact": [1.0, 0.0],
+        "Candidate a": _unit(0.90),
+        "Candidate b": _unit(0.80),
+    }
+    store = _store(tmp_path, vectors)
+    _add(store, _record("mem_source", "Source fact"))
+    _add(store, _record("mem_a", "Candidate a"))
+    _add(store, _record("mem_b", "Candidate b"))
+    assert _neighbor_ids(store, "mem_source") == ["mem_a", "mem_b"]
+
+    with store.conn:
+        store.conn.execute("UPDATE memories SET summary = 'Candidate a revised' WHERE id = 'mem_a'")
+    calls = _count_fingerprints(monkeypatch)
+    store.refresh_memory_links(refresh_embeddings=False)
+
+    # The persisted vector still fingerprints the old summary, so mem_a is stale.
+    assert ("Candidate a revised", "") in calls
+    assert store._fingerprint_cache["mem_a"][0] == "Candidate a revised"
+    assert _neighbor_ids(store, "mem_source") == ["mem_b"]
+
+    store.sync(rebuild=True)
+    assert _neighbor_ids(store, "mem_source") == ["mem_a", "mem_b"]
+    store.close()
+    _assert_scope_invariants(store)
 
 
 def test_provider_change_refreshes_vectors_before_ranking(tmp_path: Path) -> None:

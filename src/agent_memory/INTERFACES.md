@@ -113,6 +113,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 
 ### Contract for `src/agent_memory/embedding_index.py`
 - `ScopeStore` delegates `upsert_embedding`, `refresh_embedding(s)`, `current_embedding_space`, `embedding_status` and `search_vectors` here. The module reads vector metadata once per refresh pass, never compares rows with a different space key, and regenerates mixed-space rows after a mid-pass provider fallback.
+- `record_fingerprint(store, record) -> str`: the record's content fingerprint through the scope memo that `refresh_embeddings` rebuilds each pass; an entry is reused only while summary and body are identical. Automatic-link freshness checks use it so they do not re-normalize every record.
 
 ### Contract for `src/agent_memory/memory_links.py`
 - Canonical authored fields on `MemoryRecord`: `links` and `evolution` (lists of `{target, relation?, reason?, at?}` objects; `target`/`id`/`from` accepted on read). Both are serialized only by `to_frontmatter_dict(include_history=True)`, so public recall output and legacy files keep their shape.

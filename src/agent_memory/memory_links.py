@@ -32,7 +32,8 @@ from typing import TYPE_CHECKING, Any
 
 from ._store_queries import _parse_json_list
 from .eligibility import is_eligible
-from .embedding_preparation import coerce_vector, document_fingerprint
+from .embedding_index import record_fingerprint
+from .embedding_preparation import coerce_vector
 from .models import MemoryRecord, utc_now_iso
 
 if TYPE_CHECKING:  # pragma: no cover - avoids a runtime import cycle
@@ -524,7 +525,7 @@ def _fresh_vector_rows(
     ):
         if row_space != space_key or row_dim != dimensions or len(vector) != dimensions:
             continue
-        current_fingerprint = document_fingerprint(record)
+        current_fingerprint = record_fingerprint(store, record)
         if fingerprint != current_fingerprint:
             continue
         fresh.append((record, vector, norm, current_fingerprint))
