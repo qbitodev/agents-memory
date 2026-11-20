@@ -24,6 +24,7 @@ from agent_memory.doctor import DoctorError, run_doctor
 from agent_memory.engine import MemoryEngine
 from agent_memory.eval_harness import run_eval
 from agent_memory.install import check_all, install_all, uninstall_all
+from agent_memory.retrieval import format_results_within_budget
 from agent_memory.snapshots import (
     create_snapshot,
     diff_snapshot,
@@ -191,16 +192,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
             print(json.dumps(search_payload, indent=2))
         else:
             print(
-                eng.search_formatted(
-                    query=args.query,
-                    type_filter=args.type,
-                    scope=args.scope,
-                    limit=args.limit,
-                    as_of=args.as_of,
-                    include_archived=args.include_archived,
+                format_results_within_budget(
+                    results=results,
+                    max_tokens=eng.config.retrieval.auto_recall_budget_tokens,
+                    project_name=eng.config.project_name,
                     tier=tier,
-                    filters=filters,
-                    category=args.category,
                 )
             )
         return 0
