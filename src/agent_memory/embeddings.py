@@ -136,6 +136,20 @@ def cosine_similarity(vec_a: list[float], vec_b: list[float]) -> float:
     return dot / (math.sqrt(norm_a) * math.sqrt(norm_b))
 
 
+def jaccard_token_set(text: str, entities: list[str]) -> frozenset[str]:
+    """Tokenize text and include normalized, nonempty entities."""
+    return frozenset(_tokenize(text)) | frozenset(
+        str(entity).strip().lower() for entity in (entities or []) if str(entity).strip()
+    )
+
+
+def jaccard_from_sets(a: frozenset[str], b: frozenset[str]) -> float:
+    """Jaccard similarity of token sets, or zero for two empty sets."""
+    intersection = len(a & b)
+    union = len(a) + len(b) - intersection
+    return intersection / union if union else 0.0
+
+
 def jaccard_similarity(
     text_a: str,
     entities_a: list[str],
@@ -143,16 +157,9 @@ def jaccard_similarity(
     entities_b: list[str],
 ) -> float:
     """Jaccard similarity over token sets plus normalized entity sets."""
-    set_a: set[str] = set(_tokenize(text_a))
-    set_b: set[str] = set(_tokenize(text_b))
-    ent_a = {str(e).strip().lower() for e in (entities_a or []) if str(e).strip()}
-    ent_b = {str(e).strip().lower() for e in (entities_b or []) if str(e).strip()}
-    set_a |= ent_a
-    set_b |= ent_b
-    union = set_a | set_b
-    if not union:
-        return 0.0
-    return len(set_a & set_b) / len(union)
+    return jaccard_from_sets(
+        jaccard_token_set(text_a, entities_a), jaccard_token_set(text_b, entities_b)
+    )
 
 
 class EmbeddingProvider:

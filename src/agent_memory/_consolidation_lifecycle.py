@@ -29,6 +29,7 @@ from agent_memory.models import (
     utc_now_iso,
 )
 from agent_memory.security import (
+    SecurityFinding,
     apply_quarantine,
     bind_payload_approval,
     normalize_script_descriptors,
@@ -401,6 +402,25 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int
     embeddings = _embeddings_module()
     merged = 0
     quarantined = 0
+    scans: dict[int, list[SecurityFinding]] = {}
+    tokens: dict[int, frozenset[str]] = {}
+
+    def findings_for(item: MemoryRecord) -> list[SecurityFinding]:
+        key = id(item)
+        if key not in scans:
+            scans[key] = scan_record(item)
+        return scans[key]
+
+    def tokens_for(item: MemoryRecord) -> frozenset[str]:
+        key = id(item)
+        if key not in tokens:
+            tokens[key] = embeddings.jaccard_token_set(item.content, list(item.entities))
+        return tokens[key]
+
+    def invalidate(item: MemoryRecord) -> None:
+        scans.pop(id(item), None)
+        tokens.pop(id(item), None)
+
     by_type: dict[str, list[MemoryRecord]] = {}
     for record in records:
         if record.status not in ("archived", "staged") and not record.superseded_by:
@@ -412,20 +432,20 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int
             for other in group[index + 1 :]:
                 if other.superseded_by or other.status == "archived":
                     continue
-                findings = scan_record(record) or scan_record(other)
+                findings = findings_for(record) or findings_for(other)
                 if findings:
-                    victim = other if scan_record(other) else record
+                    victim = other if findings_for(other) else record
                     apply_quarantine(victim, findings)
                     try:
                         store.upsert_record(victim)
                         quarantined += 1
                     except Exception:
                         pass
+                    finally:
+                        invalidate(victim)
                     continue
                 try:
-                    jaccard = embeddings.jaccard_similarity(
-                        record.content, list(record.entities), other.content, list(other.entities)
-                    )
+                    jaccard = embeddings.jaccard_from_sets(tokens_for(record), tokens_for(other))
                 except Exception:
                     continue
                 if jaccard >= 0.75:
@@ -449,6 +469,9 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int
                         merged += 1
                     except Exception:
                         pass
+                    finally:
+                        invalidate(keeper)
+                        invalidate(victim)
     return merged, quarantined
 
 
