@@ -299,3 +299,64 @@ wiki platforms (title/path resolution, link-editing UI), unstructured
 mid-conversation auto-writes, background daemons, and GitHub automation. Scoped
 memory-ID links and their derived graph are supported; they are not a wiki
 engine.
+
+## 5. Forward roadmap (post-0.3.0)
+
+Source of candidates: the adoption shortlist in
+[MEMORY_PROJECT_COMPARISON.md](MEMORY_PROJECT_COMPARISON.md) §9, the shared
+benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
+unreleased work listed in §1b. Items are ordered by dependency, not by date.
+"Measure" items change no behaviour until a benchmark justifies them.
+
+### Phase 0 — Cut 0.4.0 (stabilise what is on `master`)
+- Release the §1b work (filters, categories/TTL, self-edit, async queue,
+  temporal links, category namespace, `memory grep`) via the release checklist
+  (`.factory/skills/release-checklist`): version, changelog, lockfile parity,
+  regenerated CLI/MCP reference.
+- Refresh `benchmarks/results/quality-metrics.md` (last run: 558 tests; suite
+  is now 680).
+- Exit: `scripts/check_all.sh` green; docs generated with `--check` clean.
+
+### Phase 1 — Trust and test quality
+- **A5 Stateful invariant testing**: Hypothesis state machine applying
+  arbitrary add/edit/delete/sync sequences, asserting the seven laws in
+  `tests/invariants.py` each step. Test-only change.
+- **A1 Erasure receipt on `memory forget`**: auditable receipt in the scope's
+  canonical tree; must not contain deleted content.
+- **Abstention policy**: the benchmarks show 0.0 hit on adversarial/abstention
+  categories and no engine returns "nothing relevant". Add a score-threshold
+  or margin-based abstain option for `search`/`recall` (opt-in, default
+  unchanged), measured on the LoCoMo/LongMemEval-protocol fixtures.
+
+### Phase 2 — Retrieval quality (measure first)
+- **A3 Query-length-aware lexical/dense weighting** inside RRF.
+- **M5 Adaptive RRF k** and **M4 rerank leg** as benchmark experiments.
+- Grow the fixture corpus beyond 40 records/24 queries so deltas are
+  statistically meaningful; track per-category metrics in the eval gate.
+- Exit: any retrieval change must improve or hold per-category metrics and
+  stay under the p95 latency target (75 ms).
+
+### Phase 3 — Disclosure and drill-down
+- **A2 `outline` disclosure tier** between `l0` and `l2`.
+- **A4 Transcript anchors**: confirm what `memory drill-down` already covers,
+  then close the remaining gap (anchors in consolidated Markdown that restore
+  exact tool calls). Treat the anchor format as a compatibility surface.
+
+### Phase 4 — Write-path policy (decide with data)
+- **M1 Duplicate collapse on add**: measure near-duplicate rate in real
+  sessions; choose exact-hash collapse vs semantic probe.
+- **M2 Perspective-indexed memory (`observed_by`)**: prototype only.
+- **M3 Cascade erase**: revisit only if vectors/graph gain independent
+  lifetimes.
+
+### Phase 5 — Maintainability
+- Split the largest modules (`store.py`, `skills.py`, `retrieval.py`,
+  `doctor.py`) along existing import-linter layers without behaviour change.
+- Add more adapters through the existing `memory install` / `adapter-config`
+  path as agents expose hooks or MCP.
+- Keep CI-free local gate fast: track test duration (currently ~3m40s) in
+  quality metrics and set a budget.
+
+### Out of scope (unchanged)
+Team governance/ACLs, code-graph indexing, wiki platform features, unstructured
+mid-conversation auto-writes, background daemons, cloud/multi-tenant serving.
