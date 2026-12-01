@@ -1,11 +1,12 @@
 # Agent Memory — Status & Roadmap
 
-Snapshot of `v0.3.0` (2026-10-26) plus the `Unreleased` work on `master`
-listed in Section 1b. For the original design spec see
+Snapshot of `v0.4.0` (2026-12-01). Section 1 covers the baseline shipped through
+`v0.3.0`; Section 1b covers the `v0.4.0` additions; Section 5 tracks the
+post-`0.4.0` forward roadmap. For the original design spec see
 [`plan.md`](../plan.md); for module contracts see
 [`src/agent_memory/INTERFACES.md`](../src/agent_memory/INTERFACES.md).
 
-## 1. Current features (shipped in 0.3.0)
+## 1. Baseline features (shipped through 0.3.0)
 
 ### Safety foundation
 - Inspectable provenance trust: `source.trust` (`user`, `verified_agent`,
@@ -67,9 +68,10 @@ listed in Section 1b. For the original design spec see
 - Closed-loop recall telemetry (`used | ignored | harmful`) feeding rerank
   and L3 promotion/demotion.
 
-### CLI (`memory`, 28 subcommands)
+### CLI (`memory`, 30 subcommands)
 - Memory ops: `add`, `search`, `recall`, `correct`, `forget`, `dispute`,
-  `promote`, `explain`, `drill-down`, `review`, `sync`, `remote-sync`, `graph`.
+  `promote`, `explain`, `drill-down`, `review`, `sync`, `remote-sync`, `graph`,
+  `categories`, `grep`.
 - Lifecycle: `consolidate`, `telemetry`, `session-start`, `gc`, `evolve-skill`.
 - Cold start: `import-docs`, `import-transcripts`.
 - Maintenance/quality: `eval` (exits non-zero on regression), `watch`,
@@ -80,9 +82,9 @@ listed in Section 1b. For the original design spec see
   instruction guidance), `uninstall`, `hook`.
 
 ### MCP stdio server (`agent-memory` / `agent-memory-mcp`)
-- 9 tools: `memory_search`, `memory_recall`, `memory_add`, `memory_correct`,
-  `memory_forget`, `memory_dispute`, `memory_promote`, `memory_consolidate`,
-  `memory_review`.
+- 12 tools: `memory_search`, `memory_recall`, `memory_add`, `memory_correct`,
+  `memory_edit`, `memory_search_replace`, `memory_grep`, `memory_forget`,
+  `memory_dispute`, `memory_promote`, `memory_consolidate`, `memory_review`.
 - Disclosure tiers, memory-content drill-down, correction modes and trust are
   available through the same MCP tools as the CLI.
 
@@ -133,9 +135,9 @@ listed in Section 1b. For the original design spec see
   and `memory eval` regression gate. Both gates point eval at disposable
   project/global scopes.
 
-## 1b. Unreleased work on `master`
+## 1b. Shipped in 0.4.0 (since 0.3.0)
 
-Landed after the v0.3.0 cut, not yet released. Every addition keeps prior
+Landed after the v0.3.0 cut and shipped in `v0.4.0`. Every addition keeps prior
 behavior when the new option is omitted.
 
 ### Composable filters
@@ -250,14 +252,16 @@ behavior when the new option is omitted.
 | Maintenance | Immutable scoped snapshots with safe restore, read-only six-category `memory doctor`, opt-in `memory install --rules` |
 | Release | v0.3.0 docs, nested generated CLI/MCP reference, metadata/lockfile/changelog parity, Windows gate eval isolation |
 
-Highlights since v0.3.0 (`Unreleased`): composable post-ranking search filters,
+Highlights in `0.4.0` (since `0.3.0`): composable post-ranking search filters,
 categories/metadata/TTL fields with expiry-aware eligibility, `memory_edit` and
 `memory_search_replace` self-edit surfaces behind the existing correction
 gates, an async Stop-hook consolidation queue with a detached worker, temporal
 memory links whose `invalidates` edges let a current search retire a
 predecessor whose own frontmatter is stale, a derived category namespace with
-subtree-scoped search (`memory search --category`, `memory categories`), and a
-literal `memory grep` over canonical Markdown that never touches the index.
+subtree-scoped search (`memory search --category`, `memory categories`), a
+literal `memory grep` over canonical Markdown that never touches the index,
+architecture/flag/security quality gates, and indexing/retrieval/sync
+performance optimizations.
 
 Local fixture scorecard (run `.venv/bin/memory eval`; these are repository
 fixtures, not external benchmarks): Recall@5 = 1.00 for semantic, episodic and
@@ -300,22 +304,21 @@ mid-conversation auto-writes, background daemons, and GitHub automation. Scoped
 memory-ID links and their derived graph are supported; they are not a wiki
 engine.
 
-## 5. Forward roadmap (post-0.3.0)
+## 5. Forward roadmap (post-0.4.0)
 
 Source of candidates: the adoption shortlist in
 [MEMORY_PROJECT_COMPARISON.md](MEMORY_PROJECT_COMPARISON.md) §9, the shared
 benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
-unreleased work listed in §1b. Items are ordered by dependency, not by date.
+`0.4.0` baseline listed in §1b. Items are ordered by dependency, not by date.
 "Measure" items change no behaviour until a benchmark justifies them.
 
-### Phase 0 — Cut 0.4.0 (stabilise what is on `master`)
-- Release the §1b work (filters, categories/TTL, self-edit, async queue,
-  temporal links, category namespace, `memory grep`) via the release checklist
-  (`.factory/skills/release-checklist`): version, changelog, lockfile parity,
-  regenerated CLI/MCP reference.
-- Refresh `benchmarks/results/quality-metrics.md` (last run: 558 tests; suite
-  is now 680).
-- Exit: `scripts/check_all.sh` green; docs generated with `--check` clean.
+### Phase 0 — Cut 0.4.0 — shipped
+- Released the §1b work (filters, categories/TTL, self-edit, async queue,
+  temporal links, category namespace, `memory grep`, quality gates and
+  performance optimizations) via `.factory/skills/release-checklist`: version,
+  changelog, lockfile parity, installed metadata and generated CLI/MCP
+  reference.
+- Refreshed `benchmarks/results/quality-metrics.md` and JSONL history.
 
 ### Phase 1 — Trust and test quality
 - **A5 Stateful invariant testing**: Hypothesis state machine applying

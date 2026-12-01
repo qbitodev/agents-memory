@@ -1,4 +1,4 @@
-# Architecture (v0.3.0)
+# Architecture (v0.4.0)
 
 Agent Memory is a single-process, SQLite-backed memory system for coding agents. This document describes the data model, storage layout, retrieval scoring, correction/disclosure surfaces, maintenance operations, consolidation gates, and the secret-redaction pipeline. For per-agent setup see [ADAPTERS.md](ADAPTERS.md); for usage see the [README](../README.md).
 
@@ -16,16 +16,16 @@ Agent Memory exposes two programmatic surfaces over the same `MemoryEngine`: a C
 
 ### CLI (`memory`)
 
-The `memory` console script (`agent_memory.cli:main`) has exactly 28 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
+The `memory` console script (`agent_memory.cli:main`) has exactly 30 subcommands. Global flags: `--cwd <path>` (working-directory override) and `--json` (machine-readable output where supported).
 
 `agent_memory.cli` owns the entry point, global options, and command dispatch. `_cli_parser.py` defines subcommands and their arguments for both dispatch and generated reference docs.
 
 | Subcommand | Purpose | Key flags |
 |---|---|---|
-| `search <query>` | Hybrid retrieval across project and global scopes | `--type`, `--scope`, `--limit`, `--as-of`, `--include-archived`, `--tier` |
+| `search <query>` | Hybrid retrieval across project and global scopes | `--type`, `--scope`, `--limit`, `--as-of`, `--filter`, `--category`, `--include-archived`, `--tier` |
 | `recall <entity>` | Active memories for an entity + 1-hop related entities | `--limit`, `--tier` |
-| `add <content>` | Explicitly store a memory | `--type`, `--scope`, `--confidence`, `--trust`, `--entity`, `--agent`, `--session-id` |
-| `correct <target> [content]` | Amend in place or supersede with a new ID | `--mode`, `--scope`, `--summary`, `--body`, `--entity`, `--reason`, `--actor`, `--agent`, `--session-id`, `--trust` |
+| `add <content>` | Explicitly store a memory | `--type`, `--scope`, `--confidence`, `--trust`, `--entity`, `--category`, `--metadata`, `--expires-at`, `--ttl`, `--agent`, `--session-id` |
+| `correct <target> [content]` | Amend in place or supersede with a new ID | `--mode`, `--scope`, `--summary`, `--body`, `--entity`, `--category`, `--metadata`, `--reason`, `--actor`, `--agent`, `--session-id`, `--trust` |
 | `forget <id>` | Delete a memory from Markdown and the index | — |
 | `dispute <id> <reason>` | Challenge a memory and move it to staging | — |
 | `consolidate` | L1 extraction / atom ingestion | `--session-id`, `--agent`, `--scope`, `--atoms-json`, `--telemetry-json`, `--open-loops-json`, `--open-loop`, `--schema-only` |
@@ -35,6 +35,8 @@ The `memory` console script (`agent_memory.cli:main`) has exactly 28 subcommands
 | `remote-sync` | Synchronize canonical Markdown memories across machines via Git + rebuild SQLite | `--scope`, `--remote`, `--branch`, `--remote-url`, `--init`, `-m`, `--no-pull`, `--no-push` |
 | `explain <id>` | Provenance and supersession chain | — |
 | `graph [id]` | Inspect scoped authored/automatic link edges, dangling links and evolution | `--scope`, `--direction`, `--record-recommendations` |
+| `categories [prefix]` | List the derived category namespace, optionally scoped to a subtree | `--scope` |
+| `grep <pattern>` | Search canonical memory Markdown for a literal or regex pattern | `--scope`, `--regex`, `--ignore-case`, `--context`, `--limit` |
 | `snapshot create\|list\|diff\|restore` | Immutable scoped canonical snapshots with preview, safety backup and derived rebuild | `--scope`, `--reason`, `--against`, `--preview`/`--dry-run` |
 | `doctor [--fix]` | Read-only six-category diagnosis and conservative derived-only repair | `--scope`, `--fix` |
 | `drill-down <id>` | Drill into raw L0 transcript turns behind a memory | `--context-turns`, `--content`, `--start`, `--end`, `--scope` |
@@ -48,7 +50,7 @@ The `memory` console script (`agent_memory.cli:main`) has exactly 28 subcommands
 | `install` | Wire MCP server + hooks into every detected agent config | `--agents`, `--mcp-command`, `--cli-command`, `--project-dir`, `--no-hooks`, `--include-missing`, `--dry-run`, `--check`, opt-in `--rules` |
 | `uninstall` | Remove MCP server + hooks from agent configs | `--agents`, `--no-hooks`, `--include-missing`, `--dry-run`, `--rules` |
 | `promote <id>` | Move a memory between project and global scope | `--to`, `--copy` |
-| `hook <event>` | Handle an adapter lifecycle hook event | `--payload-json`, `--text` (payload defaults to stdin) |
+| `hook <event>` | Handle an adapter lifecycle hook event | `--payload-json`, `--text`, `--async-consolidation` (payload defaults to stdin) |
 | `watch <dir>` | Poll agent `.jsonl` transcripts into memory (universal fallback) | `--interval`, `--once`, `--session-timeout`, `--state-file` |
 
 The provenance flags `--agent` and `--session-id` (on `add` and `consolidate`) are written into each record's `source` block and read back by `memory explain`.

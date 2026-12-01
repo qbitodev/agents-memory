@@ -1,8 +1,8 @@
-# Agent Memory — Module Contracts & File Ownership (v0.3.0)
+# Agent Memory — Module Contracts & File Ownership (v0.4.0)
 
 Every agent working in `<repo>` MUST respect strict file ownership so parallel workers never overwrite each other's files.
 
-This document describes the shipped v0.3.0 module boundaries. The authoritative behavior
+This document describes the shipped v0.4.0 module boundaries. The authoritative behavior
 and limits remain [../../docs/ARCHITECTURE.md](../../docs/ARCHITECTURE.md); generated public
 surfaces live in [../../docs/CLI_AND_MCP_REFERENCE.md](../../docs/CLI_AND_MCP_REFERENCE.md).
 

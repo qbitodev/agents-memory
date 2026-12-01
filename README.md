@@ -87,8 +87,7 @@ Reproduce the comparison with `.venv/bin/python -m conformance --adapter agent-m
 
 ## What's new
 
-v0.3.0 completes six roadmap areas while keeping previous behavior when the new options are
-omitted:
+Previously in v0.3.0:
 
 - **Safety foundation** — inspectable provenance trust, a dependency-free poisoning scanner,
   staged quarantine on every ingress route, and payload-bound review approval for content and
@@ -100,7 +99,7 @@ omitted:
   six-category `memory doctor` with derived-only `--fix`, and opt-in managed steering rules
   (`memory install --rules`) for all nine adapters.
 
-Since v0.3.0, on `master` (see the `Unreleased` changelog section):
+v0.4.0 adds (preserving previous behavior when the new options are omitted):
 
 - **Composable filters** — `memory search --filter` (repeatable, AND-ed) and the `filters`
   argument of `memory_search` narrow results with a small JSON AST: `and`/`or`/`not`,

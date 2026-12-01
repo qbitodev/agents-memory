@@ -77,7 +77,7 @@ security findings respectively.
 
 ## Important Files
 
-- `src/agent_memory/__init__.py` — version only (`__version__ = "0.3.0"`).
+- `src/agent_memory/__init__.py` — version only (`__version__ = "0.4.0"`).
 - `src/agent_memory/engine.py` — `MemoryEngine` facade.
 - `src/agent_memory/store.py` — `ScopeStore` persistence/sync/search.
 - `src/agent_memory/models.py` — core dataclasses.

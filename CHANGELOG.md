@@ -6,6 +6,8 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-01
+
 ### Added
 - **Code quality metrics reporting**: `scripts/quality_metrics.py` runs the
   test suite (with and without coverage), the static checks, the security
@@ -148,6 +150,17 @@ All notable changes to this project are documented here. Format follows
   `category_orphan`, so `--fix` repairs it.
 
 ### Changed
+- **Indexing, retrieval and sync performance**: parse-once Markdown indexing,
+  ID-first vector scoring that hydrates full rows only for winners, narrow
+  `session-start` candidate reads with pick-only hydration, incremental link
+  vector loading restricted to entity-sharing records, link-free hydration skip
+  during authored link rebuilds, warm-sync clean skill-scan reuse, GC
+  near-duplicate scan/token caching, memoized automatic-link freshness
+  fingerprints, cached per-token hash-embedder slots, deferred FastEmbed import
+  and cached `MemoryEngine` instances across MCP tool calls.
+- **Core module decomposition**: oversized modules were split along existing
+  architecture boundaries (`_session_start.py`, `_consolidation_extract.py`,
+  `_cli_parser.py`, etc.) while keeping every file under the 1,200-line gate.
 - **README overview and comparison**: the README opens with a "Why Agent
   Memory" summary, a features-at-a-glance table and a "How it compares"
   section (feature matrix against the eleven reviewed projects, measured
@@ -169,6 +182,12 @@ All notable changes to this project are documented here. Format follows
   keeping suppressions explicit and auditable.
 
 ### Fixed
+- Fixed `session-start` candidate ranking crash on snapshot-bound hydration and
+  restored a green gate on `master` (#30).
+- Reused ranked results in text search instead of re-running retrieval (#28) and
+  reused already-read canonical text and frontmatter in `memory grep`.
+- Updated optional/transitive dependencies for upstream CVEs (`fastembed>=0.9.1`
+  and `pillow>=13.0.0`, `opentelemetry-api>=1.45.2`).
 - `memory doctor` reports one `links` finding per unresolved target instead of
   one per derived edge, so a `supersedes` reference to a missing ID (which
   yields both a `supersedes` and an `invalidates` edge) is counted once. The
