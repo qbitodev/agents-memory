@@ -7,6 +7,10 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- **`memory stats`** / `memory_stats`: read-only per-scope counts by type,
+  level, status and top-level category; health counts (expired, stale after
+  `--stale-days`, default 90, and staged); and recall telemetry
+  (used/ignored/harmful events and `used_rate`) (`stats.py`).
 - **Export/import bundles**: `memory export [--scope] [--output]` /
   `memory_export` write a redacted JSONL bundle (header + one eligible memory
   per line); `memory import BUNDLE [--scope]` / `memory_import` re-add each

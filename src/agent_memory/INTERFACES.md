@@ -289,6 +289,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `src/agent_memory/engine.py` (High-level `MemoryEngine` unifying `project_store` + `global_store` + all MCP/CLI operations + `explain(memory_id)`)
 - `src/agent_memory/dedupe.py` (Exact-duplicate detection reused by `memory add` / `memory_add`)
 - `src/agent_memory/portable.py` (Redacted JSONL export/import bundle format for `memory export` / `memory import`)
+- `src/agent_memory/stats.py` (Read-only vault statistics for `memory stats` / `memory_stats`)
 - `src/agent_memory/remote_sync.py` (Git-based multi-machine sync behind `MemoryEngine.remote_sync` / `memory remote-sync`)
 - `src/agent_memory/mcp_server.py` (MCP stdio server exposing `memory_search`, `memory_recall`, `memory_add`, `memory_correct`, `memory_forget`, `memory_dispute`, `memory_promote`, `memory_consolidate`, `memory_review`, `memory_edit`, `memory_search_replace`, `memory_grep`)
 - `src/agent_memory/install.py` (Multi-agent installer behind `memory install`/`uninstall`: per-agent MCP/hook dialects, detection, backups, dry-run, `--check` status, opt-in `--rules` managed instruction blocks)

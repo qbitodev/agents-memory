@@ -303,6 +303,15 @@ def memory_forget(id: str) -> str:
 
 
 @mcp.tool()
+def memory_stats(scope: Literal["project", "global", "all"] = "all", stale_days: int = 90) -> str:
+    """Read-only vault statistics per scope: counts by type/level/status/top-level category, expired/stale/staged health counts, and recall telemetry (used/ignored/harmful, used_rate)."""
+    try:
+        return json.dumps(_engine().stats(scope, stale_days=stale_days), indent=2)
+    except ValueError as exc:
+        return json.dumps({"ok": False, "error": "invalid_input", "detail": str(exc)})
+
+
+@mcp.tool()
 def memory_export(scope: Literal["project", "global", "all"] = "all") -> str:
     """Return a redacted JSONL bundle (header line + one memory per line) of eligible memories."""
     return _engine().export_bundle(scope)

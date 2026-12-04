@@ -309,6 +309,32 @@ def _main_impl(argv: list[str] | None = None) -> int:
         print(json.dumps({"id": target_id, "deleted": ok}, indent=2))
         return 0 if ok else 1
 
+    if args.command == "stats":
+        try:
+            res = eng.stats(args.scope, stale_days=args.stale_days)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error": "invalid_input", "detail": str(exc)}))
+            return 2
+        if args.json:
+            print(json.dumps(res, indent=2))
+            return 0
+        for item in res["scopes"]:
+            health, recall = item["health"], item["recall"]
+            rate = "n/a" if recall["used_rate"] is None else f"{recall['used_rate']:.0%}"
+            print(f"[{item['scope']}] {item['total']} records, {item['active']} active")
+            for label in ("by_type", "by_level", "by_status", "by_category"):
+                counts = ", ".join(f"{k}={v}" for k, v in item[label].items()) or "-"
+                print(f"  {label[3:]}: {counts}")
+            print(
+                f"  health: expired={health['expired']} stale={health['stale']} "
+                f"(>{health['stale_days']}d) staged={health['staged']}"
+            )
+            print(
+                f"  recall: used={recall['used']} ignored={recall['ignored']} "
+                f"harmful={recall['harmful']} used_rate={rate}"
+            )
+        return 0
+
     if args.command == "export":
         exported = eng.export_bundle(args.scope)
         if args.output == "-":

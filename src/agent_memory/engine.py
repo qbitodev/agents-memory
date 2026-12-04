@@ -68,6 +68,7 @@ from agent_memory.security import (
     scan_record,
 )
 from agent_memory.skills import auto_evolve_skills_from_turns, create_skill, evolve_skill
+from agent_memory.stats import DEFAULT_STALE_DAYS, scope_stats
 from agent_memory.store import ScopeStore, tokenize_entities_and_terms
 from agent_memory.ttl import TTLValidationError, validate_expires_at, validate_ttl_policy
 
@@ -483,6 +484,23 @@ class MemoryEngine:
             return None
         summary, body = split_content(content)
         return find_exact_duplicate(self.target_store(scope), type, summary, body)
+
+    def stats(
+        self,
+        scope: MemoryScope | Literal["all"] = "all",
+        *,
+        stale_days: int = DEFAULT_STALE_DAYS,
+    ) -> dict[str, Any]:
+        """Return read-only counts, health and recall telemetry per active scope."""
+        if stale_days < 1:
+            raise ValueError("stale_days must be >= 1")
+        scopes = [scope_stats(s, stale_days=stale_days) for s in self.active_stores(scope)]
+        return {
+            "ok": True,
+            "total": sum(item["total"] for item in scopes),
+            "active": sum(item["active"] for item in scopes),
+            "scopes": scopes,
+        }
 
     def export_bundle(self, scope: MemoryScope | Literal["all"] = "all") -> str:
         """Return a redacted JSONL bundle of the eligible records in ``scope``."""
