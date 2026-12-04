@@ -464,7 +464,8 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int
                     keeper.extra_provenance = list(keeper.extra_provenance) + [
                         {"merged_duplicate": victim.id, "merged_at": utc_now_iso()}
                     ]
-                    if (victim.body or "").strip() and victim.summary not in (keeper.body or ""):
+                    victim_body = (victim.body or "").strip()
+                    if victim_body and victim_body not in (keeper.body or ""):
                         keeper.body = (
                             (keeper.body or "").strip() + "\n" + (victim.body or "").strip()
                         )
