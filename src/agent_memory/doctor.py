@@ -183,7 +183,10 @@ def _evaluate_category(
     }
 
 
-def _diagnose(ctx: _ScopeContext, provider: EmbeddingProvider) -> dict[str, Any]:
+def _diagnose(
+    ctx: _ScopeContext, provider: EmbeddingProvider
+) -> tuple[dict[str, Any], list[Finding]]:
+    """Return the bounded report and every finding behind it, in sort order."""
     files, malformed = _load_canonical_files(ctx.scope_dir)
     records = [item.record for item in files if item.record is not None]
 
@@ -225,7 +228,7 @@ def _diagnose(ctx: _ScopeContext, provider: EmbeddingProvider) -> dict[str, Any]
         health = "ok"
 
     space = provider.embedding_space()
-    return {
+    report = {
         "ok": True,
         "scope": ctx.scope,
         "scope_dir": str(ctx.scope_dir),
@@ -251,6 +254,7 @@ def _diagnose(ctx: _ScopeContext, provider: EmbeddingProvider) -> dict[str, Any]
             "overall": "round half up of the mean of the six category scores",
         },
     }
+    return report, all_findings
 
 
 def _bounded_findings(findings: list[Finding]) -> list[Finding]:
@@ -973,19 +977,26 @@ def _bounded_error(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
 
 
+def _is_repairable_drift(finding: Finding) -> bool:
+    return finding.category == "drift" and finding.code != "drift.canonical_malformed"
+
+
+def _unrepairable_codes(findings: list[Finding]) -> list[str]:
+    return sorted({finding.code for finding in findings if not _is_repairable_drift(finding)})
+
+
 def _apply_fix(
     ctx: _ScopeContext,
     provider: EmbeddingProvider,
     baseline: dict[str, Any],
+    baseline_findings: list[Finding],
 ) -> dict[str, Any]:
     drift_findings = [
-        item
-        for item in baseline["findings"]
-        if item["category"] == "drift"
-        and item["code"] != "drift.canonical_malformed"
-        and item["severity"] != "info"
+        finding
+        for finding in baseline_findings
+        if _is_repairable_drift(finding) and finding.severity != "info"
     ]
-    before_codes = sorted({str(item["code"]) for item in drift_findings})
+    before_codes = sorted({finding.code for finding in drift_findings})
     fix: dict[str, Any] = {
         "requested": True,
         "performed": False,
@@ -1000,27 +1011,19 @@ def _apply_fix(
     }
     if not drift_findings:
         fix["reason"] = "no_derived_drift"
-        after = _diagnose(ctx, provider)
+        after, after_findings = _diagnose(ctx, provider)
         remaining = [
-            item
-            for item in after["findings"]
-            if item["category"] == "drift"
-            and item["code"] != "drift.canonical_malformed"
-            and item["severity"] != "info"
+            finding
+            for finding in after_findings
+            if _is_repairable_drift(finding) and finding.severity != "info"
         ]
         fix["after"] = {
             "score": after["score"],
-            "drift_codes": sorted({str(item["code"]) for item in remaining}),
+            "drift_codes": sorted({finding.code for finding in remaining}),
         }
         fix["repaired"] = not remaining
         fix["unresolved"] = [dict(item) for item in after["findings"]]
-        fix["unrepairable_codes"] = sorted(
-            {
-                str(item["code"])
-                for item in after["findings"]
-                if item["category"] != "drift" or item["code"] == "drift.canonical_malformed"
-            }
-        )
+        fix["unrepairable_codes"] = _unrepairable_codes(after_findings)
         after["fix"] = fix
         return after
 
@@ -1037,25 +1040,15 @@ def _apply_fix(
 
     fix["sync"] = stats
     fix["safety_held"] = int(stats.get("safety_held", 0))
-    after = _diagnose(ctx, provider)
-    remaining_drift = [
-        item
-        for item in after["findings"]
-        if item["category"] == "drift" and item["code"] != "drift.canonical_malformed"
-    ]
+    after, after_findings = _diagnose(ctx, provider)
+    remaining_drift = [finding for finding in after_findings if _is_repairable_drift(finding)]
     fix["after"] = {
         "score": after["score"],
-        "drift_codes": sorted({str(item["code"]) for item in remaining_drift}),
+        "drift_codes": sorted({finding.code for finding in remaining_drift}),
     }
     fix["repaired"] = not remaining_drift and not fix["errors"]
     fix["unresolved"] = [dict(item) for item in after["findings"]]
-    fix["unrepairable_codes"] = sorted(
-        {
-            str(item["code"])
-            for item in after["findings"]
-            if item["category"] != "drift" or item["code"] == "drift.canonical_malformed"
-        }
-    )
+    fix["unrepairable_codes"] = _unrepairable_codes(after_findings)
     after["fix"] = fix
     return after
 
@@ -1078,10 +1071,10 @@ def run_doctor(
         config=config,
     )
     provider = get_embedding_provider(ctx.config.embedding)
-    baseline = _diagnose(ctx, provider)
+    baseline, baseline_findings = _diagnose(ctx, provider)
     if not fix:
         return baseline
-    return _apply_fix(ctx, provider, baseline)
+    return _apply_fix(ctx, provider, baseline, baseline_findings)
 
 
 __all__ = [

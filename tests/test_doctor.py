@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.invariants import assert_memory_invariants
 
 from agent_memory import canonical_files, cli, doctor
 from agent_memory.config import MemoryConfig
@@ -737,6 +738,83 @@ def test_doctor_fix_without_derived_drift_reports_canonical_issues(tmp_path: Pat
     assert report["fix"]["after"] == {"score": report["score"], "drift_codes": []}
     assert report["fix"]["unrepairable_codes"] == ["drift.canonical_malformed"]
     assert report["fix"]["unresolved"][0]["code"] == "drift.canonical_malformed"
+
+
+def _hide_drift_behind_malformed_files(config: MemoryConfig, scope_dir: Path) -> str:
+    """Drop one record's derived rows and add enough malformed files to fill the cap.
+
+    ``drift.canonical_malformed`` sorts before every repairable drift code, so the
+    displayed drift findings are all malformed files and the repairable ones are cut.
+    """
+    engine = _engine(config)
+    record = engine.add("Hidden drift record", type="semantic", scope="project")
+    engine.sync(rebuild=True)
+    _close(engine)
+    _db_execute(
+        scope_dir,
+        [
+            ("DELETE FROM memories WHERE id = ?", (record.id,)),
+            ("DELETE FROM vector_embeddings WHERE memory_id = ?", (record.id,)),
+        ],
+    )
+    for index in range(doctor.MAX_FINDINGS_PER_CATEGORY):
+        _write(
+            scope_dir,
+            f"memories/semantic/broken_{index:03d}.md",
+            f"---\nid: broken_{index:03d}\nsummary: unterminated frontmatter\n",
+        )
+    return record.id
+
+
+def _remove_malformed_files(scope_dir: Path) -> None:
+    for path in (scope_dir / "memories" / "semantic").glob("broken_*.md"):
+        path.unlink()
+
+
+def test_doctor_fix_repairs_drift_beyond_display_cap(tmp_path: Path) -> None:
+    config, project, scope_dir, _ = _config(tmp_path)
+    record_id = _hide_drift_behind_malformed_files(config, scope_dir)
+
+    before = doctor.run_doctor(scope="project", cwd=project, config=config)
+    drift = _category(before, "drift")
+    assert drift["truncated"] is True
+    assert {"drift.index_missing", "drift.vector_missing"} <= set(drift["codes"])
+    assert len(_by_code(before, "drift.canonical_malformed")) == doctor.MAX_FINDINGS_PER_CATEGORY
+    assert _by_code(before, "drift.index_missing") == []
+
+    fixed = doctor.run_doctor(scope="project", fix=True, cwd=project, config=config)
+
+    assert fixed["fix"]["performed"] is True
+    assert "reason" not in fixed["fix"]
+    assert fixed["fix"]["before"]["drift_codes"] == ["drift.index_missing", "drift.vector_missing"]
+    assert fixed["fix"]["sync"]["indexed"] == 1
+    assert fixed["fix"]["repaired"] is True
+    assert fixed["fix"]["after"]["drift_codes"] == []
+    assert fixed["fix"]["unrepairable_codes"] == ["drift.canonical_malformed"]
+    assert _category(fixed, "drift")["codes"] == ["drift.canonical_malformed"]
+    assert _db_query(scope_dir, "SELECT id FROM memories") == [(record_id,)]
+
+    _remove_malformed_files(scope_dir)
+    engine = _engine(config)
+    try:
+        assert_memory_invariants(engine)
+    finally:
+        _close(engine)
+
+
+def test_doctor_fix_reports_unrepaired_drift_beyond_display_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, project, scope_dir, _ = _config(tmp_path)
+    _hide_drift_behind_malformed_files(config, scope_dir)
+    monkeypatch.setattr(doctor, "_rebuild_derived", lambda *_args: {"indexed": 0})
+
+    fixed = doctor.run_doctor(scope="project", fix=True, cwd=project, config=config)
+
+    assert fixed["fix"]["performed"] is True
+    assert fixed["fix"]["repaired"] is False
+    assert fixed["fix"]["after"]["drift_codes"] == ["drift.index_missing", "drift.vector_missing"]
+    assert _by_code(fixed, "drift.index_missing") == []
 
 
 # ---------------------------------------------------------------------------
