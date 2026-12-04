@@ -83,3 +83,11 @@ def test_hand_deleted_file_and_invalidated_predecessor_do_not_absorb(
     old = _cli_add(capsys, "Release on Fridays")
     monkeypatch.setattr(dedupe, "_invalidated_ids", lambda store: {old["id"]})
     assert engine.find_duplicate("Release on Fridays") is None
+
+
+def test_unreadable_markdown_does_not_block_add(engine, capsys) -> None:
+    first = _cli_add(capsys, "Keep builds reproducible")
+    bad = engine.project_store.scope_dir / "memories" / "semantic" / "broken.md"
+    bad.write_bytes(b"---\nid: \xff\xfe\n---\n")
+    assert _cli_add(capsys, "Keep builds reproducible")["id"] == first["id"]
+    bad.unlink()

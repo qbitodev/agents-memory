@@ -35,7 +35,11 @@ def find_exact_duplicate(
     store: ScopeStore, memory_type: str, summary: str, body: str
 ) -> MemoryRecord | None:
     """Return the oldest eligible ``memory_type`` record in ``store`` matching the content."""
-    store.sync()
+    try:
+        store.sync()
+    except (OSError, UnicodeDecodeError):
+        # Dedupe is best effort: an unreadable file must not block the write.
+        pass
     wanted = content_fingerprint(summary, body)
     invalidated = _invalidated_ids(store)
     rows = store.conn.execute(
