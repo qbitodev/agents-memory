@@ -543,9 +543,10 @@ def test_gc_merge_keeps_victim_body_when_keeper_body_repeats_summary(tmp_path: P
     store = _store(tmp_path)
     summary = "Prefer uv over pip for installing dev dependencies"
     _add(store, "mem_a", summary, body=summary)
-    _add(store, "mem_b", summary, body="Run uv sync after editing pyproject")
+    _add(store, "mem_b", summary, body=f"{summary} quickly")
 
     assert run_gc(store, archive_days=90)["merged"] == 1
     keeper = next(r for r in store.list_records() if r.status != "archived")
-    assert "Run uv sync after editing pyproject" in keeper.body
+    assert keeper.id == "mem_a"
+    assert "quickly" in keeper.body
     assert_all_invariants(store)
