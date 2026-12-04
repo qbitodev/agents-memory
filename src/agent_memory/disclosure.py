@@ -165,8 +165,8 @@ def derive_outline(lines: list[str]) -> tuple[list[dict[str, Any]], bool]:
     fence: str | None = None
     for number, line in enumerate(lines[1:], start=2):
         if fence is not None:
-            closing = line.strip()
-            if closing.startswith(fence) and closing == closing[0] * len(closing):
+            closing = _FENCE_RE.match(line)
+            if closing and closing.group(1).startswith(fence) and not line[closing.end() :].strip():
                 fence = None
             continue
         fence_match = _FENCE_RE.match(line)
