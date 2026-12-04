@@ -392,6 +392,15 @@ def test_automatic_threshold_preserves_legacy_rounding(
         engine.global_store.close()
 
 
+def test_pair_scorer_rejects_non_positive_denominators() -> None:
+    # ``_vector_rows`` drops non-positive and non-finite norms before any pair
+    # is scored; the scorer still skips (never raises) if that filter weakens.
+    scorer = memory_links._automatic_pair_scorer(2)
+    for norm_a, norm_b in ((0.0, 1.0), (1.0, 0.0), (float("nan"), 1.0), (float("inf"), 1.0)):
+        assert scorer([1.0, 0.0], [1.0, 0.0], norm_a, norm_b) == -math.inf
+        assert memory_links._legacy_cosine([1.0, 0.0], [1.0, 0.0], norm_a, norm_b) == -math.inf
+
+
 def test_automatic_ties_break_by_target_id(tmp_path: Path) -> None:
     vectors = {
         "Source fact": [1.0, 0.0],

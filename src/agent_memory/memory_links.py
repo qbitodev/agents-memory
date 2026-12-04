@@ -533,7 +533,10 @@ def _fresh_vector_rows(
 
 
 def _legacy_cosine(a: list[float], b: list[float], norm_a: float, norm_b: float) -> float:
-    return float(sum(map(mul, a, b))) / (norm_a * norm_b)
+    denom = norm_a * norm_b
+    if not (denom > 0.0 and math.isfinite(denom)):
+        return -math.inf
+    return float(sum(map(mul, a, b))) / denom
 
 
 def _automatic_pair_scorer(
@@ -551,7 +554,11 @@ def _automatic_pair_scorer(
     rejected = -math.inf
 
     def score(a: list[float], b: list[float], norm_a: float, norm_b: float) -> float:
+        # _vector_rows already drops non-positive/non-finite norms; keep the
+        # guard so a weakened filter can never raise instead of skipping.
         denom = norm_a * norm_b
+        if not (denom > 0.0 and math.isfinite(denom)):
+            return rejected
         if (
             sumprod(a, b) < cutoff * denom
             # Only use the bound when squared norms are well within float range.
