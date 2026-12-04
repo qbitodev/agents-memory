@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 import tempfile
 from datetime import UTC
@@ -200,30 +201,39 @@ def abstention_sweep(fixtures_path: Path, tmp_root: Path | None) -> list[dict[st
     Reported only; it never gates ``passed`` (the roadmap's measure-first rule).
     """
     rows: list[dict[str, Any]] = []
-    for threshold in ABSTENTION_THRESHOLDS:
-        result = run_eval(
-            fixtures_path=fixtures_path,
-            stores=_pack_stores(fixtures_path, tmp_root),
-            min_coverage=threshold,
-        )
-        rows.append(
-            {
-                "min_coverage": threshold,
-                "recall_at_5_mean": round(
-                    (
-                        result["recall_at_5_semantic"]
-                        + result["recall_at_5_episodic"]
-                        + result["recall_at_5_procedural"]
-                    )
-                    / 3,
-                    4,
-                ),
-                "precision_at_5": result["precision_at_5"],
-                "abstention_rate": result["abstention_rate"],
-                "num_abstain": result["num_abstain"],
-            }
-        )
+    owned = None if tmp_root is not None else Path(tempfile.mkdtemp(prefix="agent-memory-sweep-"))
+    sweep_root = tmp_root if tmp_root is not None else owned
+    assert sweep_root is not None
+    try:
+        for index, threshold in enumerate(ABSTENTION_THRESHOLDS):
+            rows.append(_sweep_row(fixtures_path, sweep_root / f"sweep-{index}", threshold))
+    finally:
+        if owned is not None:
+            shutil.rmtree(owned, ignore_errors=True)
     return rows
+
+
+def _sweep_row(fixtures_path: Path, root: Path, threshold: float | None) -> dict[str, Any]:
+    result = run_eval(
+        fixtures_path=fixtures_path,
+        stores=_pack_stores(fixtures_path, root),
+        min_coverage=threshold,
+    )
+    return {
+        "min_coverage": threshold,
+        "recall_at_5_mean": round(
+            (
+                result["recall_at_5_semantic"]
+                + result["recall_at_5_episodic"]
+                + result["recall_at_5_procedural"]
+            )
+            / 3,
+            4,
+        ),
+        "precision_at_5": result["precision_at_5"],
+        "abstention_rate": result["abstention_rate"],
+        "num_abstain": result["num_abstain"],
+    }
 
 
 def passes_targets(metrics: dict[str, Any]) -> bool:
