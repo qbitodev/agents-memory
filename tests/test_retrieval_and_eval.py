@@ -248,6 +248,38 @@ def test_hybrid_search_status_weighting_and_filters(tmp_path: Path):
     assert live.score > unrecalled.score  # (1+0.25*log1p(4)) vs 0.85**6
 
 
+@pytest.mark.parametrize(
+    ("op", "matching_priorities"),
+    [("gt", {3.5}), ("gte", {2, 3.5}), ("lt", {1}), ("lte", {1, 2})],
+)
+def test_search_range_filter_mixed_types(
+    tmp_path: Path, op: str, matching_priorities: set[float]
+) -> None:
+    engine = MemoryEngine(
+        cwd=tmp_path,
+        global_dir=tmp_path / "global",
+        project_dir=tmp_path / "project",
+    )
+    records = {
+        priority: engine.add(f"rangefilter {description}", metadata={"priority": priority})
+        for priority, description in (
+            (1, "low threshold"),
+            (2, "boundary value"),
+            (3.5, "upper limit"),
+            ("high", "textual ranking"),
+            (None, "missing order"),
+        )
+    }
+    unfiltered = engine.search("rangefilter", scope="project")
+    assert {result.record.id for result in unfiltered} == {record.id for record in records.values()}
+
+    results = engine.search("rangefilter", scope="project", filters={"metadata.priority": {op: 2}})
+    assert {result.record.id for result in results} == {
+        records[priority].id for priority in matching_priorities
+    }
+    assert_memory_invariants(engine)
+
+
 # --- staged L3 clones and post-promotion dedup ---------------------------
 
 

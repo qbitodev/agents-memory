@@ -24,11 +24,13 @@ Supported operators: ``eq``/``==``/``$eq``, ``ne``/``!=``/``$ne``,
 ``in``/``$in``, ``nin``/``not_in``/``$nin``, ``contains``/``$contains``,
 ``gt``/``$gt``, ``gte``/``$gte``, ``lt``/``$lt``, ``lte``/``$lte``,
 ``exists``/``$exists``, ``startswith``, ``endswith``, ``regex``/``$regex``.
+Range comparisons do not match missing or incomparable values.
 """
 
 from __future__ import annotations
 
 import json
+import operator
 import re
 from typing import Any
 
@@ -62,6 +64,7 @@ _OPERATOR_ALIASES: dict[str, str] = {
     "regex": "regex",
     "$regex": "regex",
 }
+_RANGE_OPERATORS = {"gt": operator.gt, "gte": operator.ge, "lt": operator.lt, "lte": operator.le}
 
 
 def parse_filter(value: Any) -> Any:
@@ -157,14 +160,15 @@ def _apply_op(op: str, actual: Any, expected: Any, record: Any, field: str) -> b
             return False
         text = str(actual)
         return any(str(item).lower() in text.lower() for item in _as_list(expected))
-    if op == "gt":
-        return actual is not None and expected is not None and actual > expected
-    if op == "gte":
-        return actual is not None and expected is not None and actual >= expected
-    if op == "lt":
-        return actual is not None and expected is not None and actual < expected
-    if op == "lte":
-        return actual is not None and expected is not None and actual <= expected
+    compare = _RANGE_OPERATORS.get(op)
+    if compare is not None:
+        if actual is None or expected is None:
+            return False
+        try:
+            result = compare(actual, expected)
+        except TypeError:
+            return False
+        return bool(result)
     if op == "exists":
         truthy = (
             bool(expected)
