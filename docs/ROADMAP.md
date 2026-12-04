@@ -324,7 +324,8 @@ benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
 - **A5 Stateful invariant testing**: Hypothesis state machine applying
   arbitrary add/edit/delete/sync sequences, asserting the seven laws in
   `tests/invariants.py` each step. Test-only change.
-- **A1 Erasure receipt on `memory forget`**: auditable receipt in the scope's
+- **A1 Erasure receipt on `memory forget`** (shipped: `receipts/erasures.jsonl`,
+  `memory forget --reason`): auditable receipt in the scope's
   canonical tree; must not contain deleted content.
 - **Abstention policy**: the benchmarks show 0.0 hit on adversarial/abstention
   categories and no engine returns "nothing relevant". Add a score-threshold

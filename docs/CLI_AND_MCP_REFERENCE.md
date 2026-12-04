@@ -20,7 +20,7 @@ arguments are described in the subcommand help (`memory <command> --help`).
 | `memory eval` | Run evaluation benchmark suite | `--fixtures` |
 | `memory evolve-skill` | Stage or apply a self-healing v+1 skill patch with pitfalls | `--pitfall`, `--steps`, `--auto-approve`, `--scope` |
 | `memory explain` | Show provenance and supersession chain for a memory | `--id` |
-| `memory forget` | Delete a memory by ID | `--id` |
+| `memory forget` | Delete a memory by ID | `--id`, `--reason` |
 | `memory gc` | Run decay archival and transcript rotation | `--days` |
 | `memory graph` | Inspect scoped memory-link edges, automatic neighbors and dangling links | `--id`, `--scope`, `--direction`, `--record-recommendations` |
 | `memory grep` | Search canonical memory Markdown for a literal or regex pattern | `--scope`, `--regex`, `--ignore-case`, `--context`, `--limit` |
@@ -56,7 +56,7 @@ start the same stdio server.
 | `memory_correct` | Correct an existing memory by exact ID or uniquely resolving query. ``amend`` keeps the ID and appends canonical history; ``supersede`` creates a new ID and retires the predecessor only when the replacement is accepted. Ambiguous queries, cross-scope ID collisions and missing explicit project scopes fail without mutation. Verified/core/suspicious changes become pending proposals for ``memory_review``. ``trust`` never upgrades the target's provenance. | `actor`, `agent`, `body`, `categories`, `content`, `entities`, `metadata`, `mode`, `reason`, `scope`, `session_id`, `summary`, `target`*, `trust` |
 | `memory_dispute` | Challenge an inaccurate or harmful memory -> demotes it immediately to staging for human review. | `id`*, `reason`* |
 | `memory_edit` | Patch an existing memory record: summary, body, entities, categories and/or metadata. | `actor`, `agent`, `body`, `categories`, `entities`, `metadata`, `reason`, `scope`, `session_id`, `summary`, `target`*, `trust` |
-| `memory_forget` | Delete a memory record by ID from both the markdown store and SQLite index. | `id`* |
+| `memory_forget` | Delete a memory record by ID from both the markdown store and SQLite index, appending a content-free erasure receipt to receipts/erasures.jsonl. | `id`*, `reason` |
 | `memory_grep` | Search canonical memory Markdown for a literal (or regex) pattern. | `context`, `ignore_case`, `limit`, `pattern`*, `regex`, `scope` |
 | `memory_promote` | Move or copy a memory record between project and global scopes. | `copy`, `id`*, `to_scope` |
 | `memory_recall` | Retrieve active memories for an entity, or explicitly slice one memory's content, or drill into raw L0 transcript turns. | `context_turns`, `drill_down_id`, `end_line`, `entity`, `limit`, `memory_content`, `scope`, `start_line`, `tier` |

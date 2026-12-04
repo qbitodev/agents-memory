@@ -26,7 +26,7 @@ The `memory` console script (`agent_memory.cli:main`) has exactly 30 subcommands
 | `recall <entity>` | Active memories for an entity + 1-hop related entities | `--limit`, `--tier` |
 | `add <content>` | Explicitly store a memory | `--type`, `--scope`, `--confidence`, `--trust`, `--entity`, `--category`, `--metadata`, `--expires-at`, `--ttl`, `--agent`, `--session-id` |
 | `correct <target> [content]` | Amend in place or supersede with a new ID | `--mode`, `--scope`, `--summary`, `--body`, `--entity`, `--category`, `--metadata`, `--reason`, `--actor`, `--agent`, `--session-id`, `--trust` |
-| `forget <id>` | Delete a memory from Markdown and the index | — |
+| `forget <id> [--reason]` | Delete a memory from Markdown and the index; append a content-free receipt to `<scope>/receipts/erasures.jsonl` | — |
 | `dispute <id> <reason>` | Challenge a memory and move it to staging | — |
 | `consolidate` | L1 extraction / atom ingestion | `--session-id`, `--agent`, `--scope`, `--atoms-json`, `--telemetry-json`, `--open-loops-json`, `--open-loop`, `--schema-only` |
 | `telemetry` | Record recall outcomes | `--session-id`, `--scope`, `--used`, `--ignored`, `--harmful`, `--telemetry-json` |

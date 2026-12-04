@@ -174,6 +174,12 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
     p_forget = sub.add_parser("forget", parents=[sub_common], help="Delete a memory by ID")
     p_forget.add_argument("id", nargs="?", default=None, help="Memory ID")
     p_forget.add_argument("--id", dest="flag_id", default=None, help="Memory ID")
+    p_forget.add_argument(
+        "--reason",
+        type=str,
+        default=None,
+        help="Reason recorded (redacted) in the content-free erasure receipt",
+    )
 
     # dispute
     p_dispute = sub.add_parser(
