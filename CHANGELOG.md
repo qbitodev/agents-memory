@@ -19,8 +19,9 @@ All notable changes to this project are documented here. Format follows
   exactly (whitespace- and case-insensitive) and return it with
   `"duplicate": true` instead of writing a second file (`dedupe.py`).
   `--allow-duplicate` / `allow_duplicate=True` restores the old behaviour.
-  Archived, superseded, staged and expired records never absorb a write;
-  skills are never collapsed.
+  Archived, superseded (including successor-invalidated), staged, expired and
+  TTL-bound records never absorb a write; skills and TTL-bound writes are
+  never collapsed. The scope is synced first so hand edits are honoured.
 
 ### Fixed
 - Structured transcript redaction no longer replaces ordinary sentences with

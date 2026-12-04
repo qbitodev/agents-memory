@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from tests.invariants import assert_memory_invariants
 
-from agent_memory import cli, mcp_server
+from agent_memory import cli, dedupe, mcp_server
 from agent_memory.config import MemoryConfig
 from agent_memory.engine import MemoryEngine
 
@@ -65,3 +65,21 @@ def test_mcp_add_collapses_and_allow_duplicate_bypasses(engine) -> None:
     forced = json.loads(mcp_server.memory_add("Cache wheels between CI runs", allow_duplicate=True))
     assert again["id"] == first["id"] and again["duplicate"] is True
     assert forced["id"] != first["id"] and forced["duplicate"] is False
+
+
+def test_ttl_writes_and_temporary_records_never_collapse(engine, capsys) -> None:
+    temp = _cli_add(capsys, "Feature freeze this week", "--ttl", "7d")
+    assert _cli_add(capsys, "Feature freeze this week")["id"] != temp["id"]
+    assert _cli_add(capsys, "Feature freeze this week", "--ttl", "7d")["duplicate"] is False
+
+
+def test_hand_deleted_file_and_invalidated_predecessor_do_not_absorb(
+    engine, capsys, monkeypatch
+) -> None:
+    first = _cli_add(capsys, "Use Postgres 15")
+    (engine.project_store.scope_dir / first["rel_path"]).unlink()
+    assert _cli_add(capsys, "Use Postgres 15")["duplicate"] is False
+
+    old = _cli_add(capsys, "Release on Fridays")
+    monkeypatch.setattr(dedupe, "_invalidated_ids", lambda store: {old["id"]})
+    assert engine.find_duplicate("Release on Fridays") is None

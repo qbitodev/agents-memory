@@ -216,7 +216,13 @@ def memory_add(
 ) -> str:
     """Explicitly store a memory record. An active memory with identical content (whitespace/case-insensitive) in the same scope and type is reused and returned with ``duplicate: true`` unless ``allow_duplicate`` is set (user-stated indexes as verified; agent-inferred indexes as provisional or stages skills). ``trust`` (user or verified_agent) is a provenance claim, not authentication, and never bypasses poisoning scanning: scanner-positive payloads are returned with status ``staged``."""
     eng = _engine()
-    duplicate = None if allow_duplicate else eng.find_duplicate(content, type=type, scope=scope)
+    duplicate = (
+        None
+        if allow_duplicate
+        else eng.find_duplicate(
+            content, type=type, scope=scope, expires_at=expires_at, ttl_policy=ttl_policy
+        )
+    )
     try:
         rec = duplicate or eng.add(
             content=content,
