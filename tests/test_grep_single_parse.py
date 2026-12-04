@@ -10,7 +10,7 @@ import pytest
 import yaml
 from tests.invariants import assert_memory_invariants
 
-from agent_memory import models
+from agent_memory import canonical_files
 from agent_memory.config import MemoryConfig
 from agent_memory.engine import MemoryEngine
 from agent_memory.grep_surface import grep_memories
@@ -59,7 +59,9 @@ def test_grep_reads_and_loads_each_file_once(
 
         with (
             patch.object(Path, "read_text", counted_read),
-            patch.object(models, "load_frontmatter", wraps=models.load_frontmatter) as loads,
+            patch.object(
+                canonical_files, "load_frontmatter", wraps=canonical_files.load_frontmatter
+            ) as loads,
         ):
             result = grep_memories(tmp_path / "project", pattern, context=context)
         assert reads == Counter({folder / name: 1 for name in files})
