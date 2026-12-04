@@ -173,13 +173,13 @@ class MemoryEngine:
                 config=self.config.retrieval,
                 embedding_provider=self.embedding_provider,
                 type_filter=type_filter,
-                limit=limit,
+                limit=limit if min_coverage is None else max(limit * 3, 30),
                 as_of=as_of,
                 include_archived=include_archived,
                 filters=filters,
                 category=category,
             )
-            return apply_abstention(results, query, min_coverage)
+            return apply_abstention(results, query, min_coverage)[:limit]
 
     def search_formatted(
         self,
