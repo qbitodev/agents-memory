@@ -6,6 +6,12 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- **`outline` disclosure tier**: `--tier outline` on `search`/`recall` (and the
+  MCP `tier` argument) returns the body's Markdown heading structure — level,
+  text and 1-based content line number for `memory_get` slicing — without any
+  body prose. Headings inside fenced code are ignored; at most 40 are listed.
+
 ### Fixed
 - Structured transcript redaction no longer replaces ordinary sentences with
   `[REDACTED]`; only whitespace-free opaque values and `Bearer`/`Basic`

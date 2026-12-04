@@ -56,8 +56,9 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
         choices=list(DISCLOSURE_TIERS),
         default=None,
         help=(
-            "Progressive disclosure tier: l0 abstract, l1 bounded overview with "
-            "entities/anchors, l2 full selected content (omit for legacy output)"
+            "Progressive disclosure tier: l0 abstract, outline body headings with "
+            "line numbers, l1 bounded overview with entities/anchors, l2 full "
+            "selected content (omit for legacy output)"
         ),
     )
 
@@ -72,8 +73,9 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
         choices=list(DISCLOSURE_TIERS),
         default=None,
         help=(
-            "Progressive disclosure tier: l0 abstract, l1 bounded overview with "
-            "entities/anchors, l2 full selected content (omit for legacy output)"
+            "Progressive disclosure tier: l0 abstract, outline body headings with "
+            "line numbers, l1 bounded overview with entities/anchors, l2 full "
+            "selected content (omit for legacy output)"
         ),
     )
 
