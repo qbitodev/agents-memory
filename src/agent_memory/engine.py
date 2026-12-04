@@ -35,6 +35,7 @@ from agent_memory.disclosure import (
     slice_memory_content,
     validate_memory_id,
 )
+from agent_memory.dedupe import find_exact_duplicate, split_content
 from agent_memory.embeddings import get_embedding_provider
 from agent_memory.graph_surface import inspect_memory_graph
 from agent_memory.grep_surface import MAX_RESULTS, grep_memories
@@ -387,9 +388,7 @@ class MemoryEngine:
         ttl_policy = validate_ttl_policy(ttl_policy)
         expires_at = validate_expires_at(expires_at)
         store = self.target_store(scope)
-        lines = [ln for ln in content.strip().splitlines() if ln.strip()]
-        summary = lines[0].lstrip("#").strip() if lines else content.strip()
-        body = "\n".join(lines[1:]).strip() if len(lines) > 1 else ""
+        summary, body = split_content(content)
 
         auto_entities, _ = tokenize_entities_and_terms(content)
         merged_entities = list(dict.fromkeys([*(entities or []), *auto_entities]))
@@ -464,6 +463,15 @@ class MemoryEngine:
         record_analytics_event("memory.add", {"type": type, "scope": store.scope})
         saved = store.upsert_record(rec)
         return saved if isinstance(saved, MemoryRecord) else rec
+
+    def find_duplicate(
+        self, content: str, type: MemoryType = "semantic", scope: MemoryScope = "project"
+    ) -> MemoryRecord | None:
+        """Return an eligible exact duplicate of ``content`` in ``scope`` (skills never match)."""
+        if type == "procedural":
+            return None
+        summary, body = split_content(content)
+        return find_exact_duplicate(self.target_store(scope), type, summary, body)
 
     def correct(
         self,

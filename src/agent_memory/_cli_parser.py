@@ -109,6 +109,11 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
     p_add.add_argument(
         "--session-id", type=str, default="manual", help="Session identifier recorded in provenance"
     )
+    p_add.add_argument(
+        "--allow-duplicate",
+        action="store_true",
+        help="Write even when an active memory with identical content exists (default: reuse it)",
+    )
 
     # correct
     p_correct = sub.add_parser(

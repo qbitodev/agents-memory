@@ -6,6 +6,15 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- **Duplicate collapse on add**: `memory add` and `memory_add` reuse an active
+  memory of the same type and scope whose redacted summary and body match
+  exactly (whitespace- and case-insensitive) and return it with
+  `"duplicate": true` instead of writing a second file (`dedupe.py`).
+  `--allow-duplicate` / `allow_duplicate=True` restores the old behaviour.
+  Archived, superseded, staged and expired records never absorb a write;
+  skills are never collapsed.
+
 ### Fixed
 - Structured transcript redaction no longer replaces ordinary sentences with
   `[REDACTED]`; only whitespace-free opaque values and `Bearer`/`Basic`

@@ -234,8 +234,13 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "add":
+        duplicate = (
+            None
+            if args.allow_duplicate
+            else eng.find_duplicate(args.content, type=args.type, scope=args.scope)
+        )
         try:
-            rec = eng.add(
+            rec = duplicate or eng.add(
                 content=args.content,
                 type=args.type,
                 scope=args.scope,
@@ -262,6 +267,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                     "trust": rec.source.trust,
                     "quarantined": rec.is_quarantined,
                     "security_findings": [dict(item) for item in (rec.security_findings or [])],
+                    "duplicate": duplicate is not None,
                 },
                 indent=2,
             )
