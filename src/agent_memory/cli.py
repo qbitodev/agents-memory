@@ -303,6 +303,29 @@ def _main_impl(argv: list[str] | None = None) -> int:
         print(json.dumps({"id": target_id, "deleted": ok}, indent=2))
         return 0 if ok else 1
 
+    if args.command == "export":
+        bundle = eng.export_bundle(args.scope)
+        if args.output == "-":
+            sys.stdout.write(bundle)
+        else:
+            Path(args.output).write_text(bundle, encoding="utf-8")
+            print(json.dumps({"output": args.output, "records": bundle.count("\n") - 1}))
+        return 0
+
+    if args.command == "import":
+        text = (
+            sys.stdin.read()
+            if args.bundle == "-"
+            else Path(args.bundle).read_text(encoding="utf-8")
+        )
+        try:
+            result = eng.import_bundle(text, scope=args.scope)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error": "invalid_bundle", "detail": str(exc)}))
+            return 2
+        print(json.dumps(result, indent=2))
+        return 0 if not result["rejected"] else 1
+
     if args.command == "dispute":
         target_id = args.id or args.flag_id
         reason = args.reason or args.flag_reason or "disputed via CLI"

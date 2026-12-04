@@ -180,6 +180,27 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
     p_forget.add_argument("id", nargs="?", default=None, help="Memory ID")
     p_forget.add_argument("--id", dest="flag_id", default=None, help="Memory ID")
 
+    # export / import
+    p_export = sub.add_parser(
+        "export", parents=[sub_common], help="Write a redacted JSONL bundle of active memories"
+    )
+    p_export.add_argument("--scope", choices=["project", "global", "all"], default="all")
+    p_export.add_argument(
+        "--output", type=str, default="-", help="Bundle path (default: stdout, '-')"
+    )
+    p_import = sub.add_parser(
+        "import",
+        parents=[sub_common],
+        help="Re-add memories from a JSONL bundle (redacted, scanned, deduplicated)",
+    )
+    p_import.add_argument("bundle", type=str, help="Bundle path ('-' reads stdin)")
+    p_import.add_argument(
+        "--scope",
+        choices=["project", "global"],
+        default=None,
+        help="Override every entry's scope (default: keep the bundle's scope)",
+    )
+
     # dispute
     p_dispute = sub.add_parser(
         "dispute", parents=[sub_common], help="Challenge a memory and move it to staging"

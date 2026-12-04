@@ -297,6 +297,22 @@ def memory_forget(id: str) -> str:
 
 
 @mcp.tool()
+def memory_export(scope: Literal["project", "global", "all"] = "all") -> str:
+    """Return a redacted JSONL bundle (header line + one memory per line) of eligible memories."""
+    return _engine().export_bundle(scope)
+
+
+@mcp.tool()
+def memory_import(bundle: str, scope: Literal["project", "global"] | None = None) -> str:
+    """Re-add memories from a JSONL bundle produced by ``memory_export``. Every entry goes through the normal add path (redaction, ingress scanning, exact-duplicate collapse) with ``untrusted`` provenance; ``scope`` overrides each entry's scope."""
+    try:
+        result = _engine().import_bundle(bundle, scope=scope)
+    except ValueError as exc:
+        return json.dumps({"ok": False, "error": "invalid_bundle", "detail": str(exc)})
+    return json.dumps(result, indent=2)
+
+
+@mcp.tool()
 def memory_dispute(id: str, reason: str) -> str:
     """Challenge an inaccurate or harmful memory -> demotes it immediately to staging for human review."""
     eng = _engine()

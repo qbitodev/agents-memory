@@ -273,6 +273,7 @@ forbidden_modules = [
     "agent_memory.memory_evolution",
     "agent_memory.memory_links",
     "agent_memory.open_loops",
+    "agent_memory.portable",
     "agent_memory.redaction",
     "agent_memory.remote_sync",
     "agent_memory.retrieval",
