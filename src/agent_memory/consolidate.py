@@ -263,9 +263,20 @@ def import_transcripts(
     for raw in list(source_paths) if source_paths else [l0_dir]:
         p = Path(raw)
         if p.is_file() and p.suffix == ".jsonl":
+            resolved_file = p.resolve(strict=True)
+            source_root = p.parent.resolve()
+            if not resolved_file.is_relative_to(source_root) or p.is_symlink():
+                continue
             files.append(p)
         elif p.is_dir():
-            files.extend(f for f in p.rglob("*.jsonl") if f.is_file())
+            source_root = p.resolve()
+            files.extend(
+                f
+                for f in p.rglob("*.jsonl")
+                if f.is_file()
+                and not f.is_symlink()
+                and f.resolve(strict=True).is_relative_to(source_root)
+            )
     seen: set[Path] = set()
     unique: list[Path] = []
     for f in sorted(files, key=lambda x: x.stat().st_mtime if x.exists() else 0.0, reverse=True):
@@ -289,6 +300,9 @@ def import_transcripts(
             if in_l0
             else f"import_{hashlib.sha256(os.fsencode(resolved_path)).hexdigest()[:32]}"
         )
+        sid = re.sub(r"[^A-Za-z0-9_.:-]", "_", sid)
+        if ".." in sid or not sid:
+            sid = "imported_session"
         if not in_l0:
             for idx, t in enumerate(turns, start=1):
                 append_transcript_turn(

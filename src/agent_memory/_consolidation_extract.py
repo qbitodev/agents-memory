@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -173,9 +174,8 @@ def _coerce_atoms(parsed: Any) -> list[CandidateAtom]:
 
 def _extract_cli(command: str, prompt: str) -> dict[str, Any] | None:
     try:
-        # security: allow SHELL_TRUE -- command comes from operator-controlled
-        # config.yaml (cli_command, e.g. "claude -p --model haiku") and is
-        # intentionally a shell string so users can compose pipes/args.
+        # Shell composition is only safe when the command was selected from
+        # trusted global/operator config, never project-local config.yaml.
         completed = subprocess.run(
             command,
             shell=True,
@@ -191,9 +191,47 @@ def _extract_cli(command: str, prompt: str) -> dict[str, Any] | None:
     return _safe_json(completed.stdout)
 
 
+def _trusted_api_url(base: str) -> str | None:
+    """Return a safe completion URL, rejecting non-HTTPS and non-loopback HTTP."""
+    try:
+        parsed = urllib.parse.urlsplit(base)
+        host = parsed.hostname
+    except ValueError:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    if not host:
+        return None
+    is_loopback = host.lower() in ("localhost", "127.0.0.1", "::1")
+    if parsed.scheme != "https" and not (parsed.scheme == "http" and is_loopback):
+        return None
+    return urllib.parse.urlunsplit(
+        (parsed.scheme, parsed.netloc, parsed.path.rstrip("/") + "/chat/completions", "", "")
+    )
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Never replay a transcript-bearing POST or credentials to a new target."""
+
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        del req, fp, code, msg, headers, newurl
+        return None
+
+
 def _extract_api(config: ExtractorConfig, prompt: str) -> dict[str, Any] | None:
     base = config.api_base_url
     if not base:
+        return None
+    url = _trusted_api_url(base)
+    if url is None:
         return None
     api_key = os.environ.get(config.api_key_env, "") if config.api_key_env else ""
     payload = json.dumps(
@@ -211,7 +249,7 @@ def _extract_api(config: ExtractorConfig, prompt: str) -> dict[str, Any] | None:
         }
     ).encode("utf-8")
     request = urllib.request.Request(
-        base.rstrip("/") + "/chat/completions",
+        url,
         data=payload,
         headers={
             "Content-Type": "application/json",
@@ -220,7 +258,8 @@ def _extract_api(config: ExtractorConfig, prompt: str) -> dict[str, Any] | None:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(request, timeout=120) as response:
+        opener = urllib.request.build_opener(_NoRedirectHandler())
+        with opener.open(request, timeout=120) as response:
             raw = response.read().decode("utf-8", errors="replace")
     except (urllib.error.URLError, OSError, TimeoutError):
         return None
@@ -438,6 +477,11 @@ def extract_atoms_fallback(
     """
     cfg = _config_of(config)
     transcript = list(transcript_turns or [])
+    if not cfg.trusted:
+        # In-process callers can explicitly supply an operator configuration;
+        # a default/project-derived config must never execute a command or send
+        # the transcript to an endpoint merely because those fields are set.
+        cfg = ExtractorConfig(trusted=False)
 
     if cfg.cli_command:
         prompt = _prompt_from_config(cfg, transcript)

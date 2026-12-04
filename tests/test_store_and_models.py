@@ -96,15 +96,8 @@ def test_walk_markdown_symlinks(store: ScopeStore, tmp_path: Path) -> None:
         skills.symlink_to(outside, target_is_directory=True)
     except (OSError, NotImplementedError) as exc:
         pytest.skip(f"Symlinks unavailable: {exc}")
-    expected = [
-        (path, path.relative_to(store.scope_dir).as_posix())
-        for sub in store.MEMORY_FOLDERS
-        for path in sorted((store.scope_dir / "memories" / sub).rglob("*.md"))
-        if path.name != "core.md"
-    ]
-    assert list(store._walk_markdown()) == expected
-    assert "memories/semantic/linked.md" in [rel for _, rel in expected]
-    assert "memories/skills/record.md" in [rel for _, rel in expected]
+    # Discovery must reject both a linked record and a linked canonical folder.
+    assert list(store._walk_markdown()) == []
 
 
 @pytest.mark.parametrize("scope", ["C:\\memory", "C:\\", "\\\\server\\share\\memory"])
@@ -117,6 +110,8 @@ def test_walk_markdown_windows_paths(scope: str, monkeypatch: pytest.MonkeyPatch
         PureWindowsPath, "is_dir", lambda self: self.name == "semantic", raising=False
     )
     monkeypatch.setattr(PureWindowsPath, "rglob", lambda self, pattern: iter(paths), raising=False)
+    monkeypatch.setattr(PureWindowsPath, "is_symlink", lambda self: False, raising=False)
+    monkeypatch.setattr(PureWindowsPath, "resolve", lambda self, strict=False: self, raising=False)
     assert list(store._walk_markdown()) == [
         (path, path.relative_to(store.scope_dir).as_posix()) for path in paths
     ]

@@ -29,6 +29,7 @@ from . import (
     _store_queries,
     _store_schema,
     _store_sync,
+    _store_working,
     category_index,
     derived_rebuild,
     embedding_index,
@@ -64,6 +65,7 @@ from .security import (
     scan_record,
 )
 from .skill_sidecars import carry_script_on_relocation
+from .validation import resolve_contained, validate_memory_id, validate_session_id
 
 __all__ = ["ScopeStore", "tokenize_entities_and_terms"]
 
@@ -217,6 +219,7 @@ class ScopeStore:
         up under ``semantic/`` and archived records always land under
         ``archive/`` regardless of type.
         """
+        validate_memory_id(record.id)
         if record.status == "staged":
             if record.type == "procedural" and self._is_skill_record(record):
                 # Staged *skills* live under ``memories/staging/skills/<slug>/SKILL.md``
@@ -302,6 +305,18 @@ class ScopeStore:
         #    expansion. We redact each entity in-place (preserving the typed
         #    ``kind:value`` prefix) before any code reads them.
         record.summary = redact_secrets(record.summary or "")
+        record.source.agent = redact_secrets(record.source.agent)
+        record.source.session_id = redact_secrets(record.source.session_id)
+        record.source.transcript_path = (
+            redact_secrets(record.source.transcript_path)
+            if record.source.transcript_path is not None
+            else None
+        )
+        record.source.transcript_anchor = (
+            redact_secrets(record.source.transcript_anchor)
+            if record.source.transcript_anchor is not None
+            else None
+        )
         record.body = redact_secrets(record.body or "")
         record.entities = [
             redact_secrets(str(entity)) if isinstance(entity, str) else entity
@@ -346,7 +361,7 @@ class ScopeStore:
         record.rel_path = new_rel
 
         # 3. Write the new markdown file atomically.
-        target_abs = self.scope_dir / new_rel
+        target_abs = resolve_contained(self.scope_dir, new_rel, kind="memory_path")
         _atomic_write_text(target_abs, record.to_markdown())
 
         # 4. Remove the previous file if the canonical path differs and no
@@ -360,7 +375,7 @@ class ScopeStore:
             else None
         )
         if previous_rel and previous_rel != new_rel and other_owner_row is None:
-            old_abs = self.scope_dir / previous_rel
+            old_abs = resolve_contained(self.scope_dir, previous_rel, kind="memory_path")
             if old_abs.exists() and old_abs != target_abs:
                 with contextlib.suppress(OSError):
                     old_abs.unlink()
@@ -399,7 +414,11 @@ class ScopeStore:
 
     def get_record(self, memory_id: str) -> MemoryRecord | None:
         row = self.conn.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
-        return self._row_to_record(row) if row else None
+        try:
+            row = self._row_to_record(row)
+        except ValueError:
+            return None
+        return row
 
     get_records = _store_queries.get_records
     list_records = _store_queries.list_records
@@ -434,7 +453,8 @@ class ScopeStore:
         if record is None:
             return False
         rel = record.rel_path or self.target_rel_path(record)
-        abs_path = self.scope_dir / rel
+        validate_memory_id(record.id)
+        abs_path = resolve_contained(self.scope_dir, rel, kind="memory_path")
         with self.conn:
             self.conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
             # ``memories_fts`` is not a foreign-keyed table since it's a
@@ -588,7 +608,7 @@ class ScopeStore:
     # ------------------------------------------------------------------ core
 
     def read_core_md(self) -> str:
-        path = self.scope_dir / "memories" / "core.md"
+        path = resolve_contained(self.scope_dir / "memories", "core.md", kind="core_path")
         if not path.exists():
             return ""
         return path.read_text(encoding="utf-8")
@@ -601,7 +621,7 @@ class ScopeStore:
         human curator is the final authority and ``write_core_md`` should
         never lose their work.
         """
-        path = self.scope_dir / "memories" / "core.md"
+        path = resolve_contained(self.scope_dir / "memories", "core.md", kind="core_path")
         path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write_text(path, content)
 
@@ -616,26 +636,15 @@ class ScopeStore:
         state.updated_at = utc_now_iso()
         working = self.scope_dir / "working"
         working.mkdir(parents=True, exist_ok=True)
-        path = working / f"{state.session_id}.json"
+        path = resolve_contained(
+            working, f"{validate_session_id(state.session_id)}.json", kind="working_path"
+        )
         payload = redact_structure(state.to_dict())
         _atomic_write_text(path, json.dumps(payload, indent=2, sort_keys=False))
         return path
 
-    @staticmethod
-    def _sorted_working_files(working: Path) -> list[Path]:
-        candidates = [p for p in working.iterdir() if p.suffix == ".json" and p.is_file()]
-        candidates.sort(key=lambda p: (p.stat().st_mtime_ns, p.name), reverse=True)
-        return candidates
-
-    @staticmethod
-    def _read_working_state_file(path: Path) -> SessionWorkingState | None:
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            return None
-        if not isinstance(data, dict):
-            return None
-        return SessionWorkingState.from_dict(data)
+    _sorted_working_files = staticmethod(_store_working.sorted_working_files)
+    _read_working_state_file = staticmethod(_store_working.read_working_state_file)
 
     def load_working_state(self, session_id: str = "latest") -> SessionWorkingState | None:
         """Load a session's working state.
@@ -653,7 +662,9 @@ class ScopeStore:
                 return None
             path = candidates[0]
         else:
-            path = working / f"{session_id}.json"
+            path = resolve_contained(
+                working, f"{validate_session_id(session_id)}.json", kind="working_path"
+            )
             if not path.exists():
                 return None
         return self._read_working_state_file(path)
@@ -982,7 +993,11 @@ class ScopeStore:
             if not folder.is_dir():
                 continue
             for path in sorted(folder.rglob("*.md")):
-                if path.name == "core.md":
+                if path.name == "core.md" or path.is_symlink():
+                    continue
+                try:
+                    path.resolve(strict=True).relative_to(self.scope_dir.resolve())
+                except (OSError, ValueError):
                     continue
                 rel = path.as_posix()[prefix_length:]
                 yield path, rel
@@ -1022,6 +1037,18 @@ class ScopeStore:
         the same belt-and-braces redaction before persisting a record.
         """
         record.summary = redact_secrets(record.summary or "")
+        record.source.agent = redact_secrets(record.source.agent)
+        record.source.session_id = redact_secrets(record.source.session_id)
+        record.source.transcript_path = (
+            redact_secrets(record.source.transcript_path)
+            if record.source.transcript_path is not None
+            else None
+        )
+        record.source.transcript_anchor = (
+            redact_secrets(record.source.transcript_anchor)
+            if record.source.transcript_anchor is not None
+            else None
+        )
         record.body = redact_secrets(record.body or "")
         record.entities = [
             redact_secrets(str(entity)) if isinstance(entity, str) else entity

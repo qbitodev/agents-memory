@@ -252,7 +252,12 @@ def test_create_refuses_symlinked_canonical_content(tmp_path: Path) -> None:
     _seed_scope(scope_dir, config_text="embedding: {enabled: false}\n")
     outside = tmp_path / "outside.md"
     outside.write_text("outside content", encoding="utf-8")
-    (scope_dir / "memories" / "semantic" / "escaped.md").symlink_to(outside)
+    try:
+        (scope_dir / "memories" / "semantic" / "escaped.md").symlink_to(outside)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege is unavailable")
+        raise
 
     result = _create(tmp_path, scope_dir, config)
     assert result["ok"] is False
@@ -727,7 +732,12 @@ def test_restore_rejects_invalid_manifests_and_payloads(
         outside = tmp_path / "outside.txt"
         outside.write_text("outside", encoding="utf-8")
         path.unlink()
-        path.symlink_to(outside)
+        try:
+            path.symlink_to(outside)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                pytest.skip("Windows symlink privilege is unavailable")
+            raise
     elif mutate == "scope-mismatch":
         manifest["scope"] = "global"
         _write_manifest(scope_dir, snapshot_id, manifest)
@@ -756,7 +766,12 @@ def test_restore_rejects_symlink_ancestry_without_touching_outside(
     for path in semantic.iterdir():
         path.unlink()
     semantic.rmdir()
-    semantic.symlink_to(outside, target_is_directory=True)
+    try:
+        semantic.symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege is unavailable")
+        raise
 
     result = snapshots.restore_snapshot(created["id"], scope="project", cwd=project, config=config)
     assert result["ok"] is False

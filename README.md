@@ -418,6 +418,8 @@ memory remote-sync --scope global
 memory remote-sync --scope project --message "chore(memory): sync project memories"
 ```
 
+Before pulling into an existing Git worktree, remote sync checks tracked files. If any are modified, it returns `dirty_worktree` with the changed paths and leaves both the files and HEAD untouched. Commit or stash tracked changes first. Remote sync never uses a forced checkout.
+
 Options: `--scope {project,global}` (default `global`), `--remote <name>` (default `origin`), `--branch <name>` (default current `HEAD` branch or `main`), `--remote-url <url>`, `--init`, `-m`/`--message <text>`, `--no-pull`, `--no-push`.
 
 ### `memory graph [id]`
@@ -459,7 +461,7 @@ memory grep 'error_class: port-conflict' --regex
 memory grep "RS256" --scope project --json
 ```
 
-Options: `--scope {project,global,all}` (default `all`), `--regex`, `--ignore-case`, `--context N` (max 5 lines each side), `--limit N` (default 200). `truncated` in the JSON output reports whether the cap was reached, so a bounded answer is never mistaken for a complete one. Without `--json` the output is plain `id:line: text` lines.
+Options: `--scope {project,global,all}` (default `all`), `--regex`, `--ignore-case`, `--context N` (max 5 lines each side), `--limit N` (default 200, capped at 200). Regex mode rejects nested variable-length repetitions such as `^(a+)+$`, caps pattern and line lengths, and stops after a bounded scan. `truncated` in the JSON output reports whether a cap was reached, so a bounded answer is never mistaken for a complete one. Without `--json` the output is plain `id:line: text` lines.
 
 ### `memory explain <id>`
 

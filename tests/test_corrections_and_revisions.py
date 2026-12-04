@@ -343,6 +343,54 @@ def test_suspicious_provisional_amendment_becomes_pending_and_is_redacted(
     assert "[REDACTED]" in canonical
 
 
+@pytest.mark.parametrize("field", ["categories", "metadata"])
+def test_amendment_review_scans_proposed_categories_and_metadata(
+    tmp_path: Path, field: str
+) -> None:
+    store = _store(tmp_path)
+    record = _add(store, "Benign fact", "safe body", status="provisional")
+    proposed = {field: [INJECTION] if field == "categories" else {"note": INJECTION}}
+
+    result = amend_record(
+        store,
+        record.id,
+        summary="Benign fact",
+        body="safe body",
+        reason="test all scanned fields",
+        actor="tester",
+        **proposed,
+    )
+    assert result["ok"] is True
+    assert result["pending"] is True
+    saved = store.get_record(record.id)
+    assert saved is not None
+    assert saved.pending_amendment is not None
+    assert saved.pending_amendment["security_findings"]
+    assert saved.version == 1
+
+
+@pytest.mark.parametrize("redacted", [True, False])
+def test_supersession_provenance_redacts_agent_and_session(tmp_path: Path, redacted: bool) -> None:
+    store = _store(tmp_path)
+    predecessor = _add(store, "Original fact", "safe body", status="provisional")
+    marker = "[REDACTED]" if redacted else SECRET
+    result = supersede_record(
+        store,
+        predecessor.id,
+        summary="Replacement fact",
+        body="safe replacement",
+        reason="correction",
+        actor="tester",
+        agent=marker,
+        session_id=marker,
+    )
+    assert result["ok"] is True
+    replacement = store.get_record(result["id"])
+    assert replacement is not None
+    assert replacement.source.agent == "[REDACTED]"
+    assert replacement.source.session_id == "[REDACTED]"
+
+
 def test_approve_pending_amendment_updates_same_id_once_and_owned_core(tmp_path: Path) -> None:
     store = _store(tmp_path)
     record = _add(store, "Original rule", "old body", status="verified")

@@ -146,9 +146,6 @@ class MemoryEngine:
         """Synchronize canonical Markdown memories across machines via Git and rebuild SQLite."""
         store = self.target_store(scope)
         scope_dir = store.scope_dir
-        gitignore = scope_dir / ".gitignore"
-        if not gitignore.exists():
-            gitignore.write_text(DEFAULT_GITIGNORE, encoding="utf-8")
 
         def _git(
             *args: str, cwd: Path = scope_dir, env: dict[str, str] | None = None
@@ -162,8 +159,15 @@ class MemoryEngine:
                 env=env,
             )
 
-        initialized = False
-        if init and not (scope_dir / ".git").exists():
+        top_proc = _git("rev-parse", "--show-toplevel")
+        if top_proc.returncode != 0:
+            if not init:
+                return {
+                    "ok": False,
+                    "scope": store.scope,
+                    "scope_dir": str(scope_dir),
+                    "error": "not_a_git_repo",
+                }
             init_proc = _git("init", "-b", branch or "main")
             if init_proc.returncode != 0:
                 init_proc = _git("init")
@@ -176,19 +180,24 @@ class MemoryEngine:
                     "detail": init_proc.stderr.strip(),
                 }
             initialized = True
-
-        top_proc = _git("rev-parse", "--show-toplevel")
-        if top_proc.returncode != 0:
-            return {
-                "ok": False,
-                "scope": store.scope,
-                "scope_dir": str(scope_dir),
-                "error": "not_a_git_repo",
-            }
+            top_proc = _git("rev-parse", "--show-toplevel")
+            if top_proc.returncode != 0:
+                return {
+                    "ok": False,
+                    "scope": store.scope,
+                    "scope_dir": str(scope_dir),
+                    "error": "not_a_git_repo",
+                }
+        else:
+            initialized = False
         repo_root = Path(top_proc.stdout.strip()).resolve()
 
+        gitignore = scope_dir / ".gitignore"
+        if not gitignore.exists():
+            gitignore.write_text(DEFAULT_GITIGNORE, encoding="utf-8")
+
         if remote_url:
-            has_rem = _git("remote", "get-url", remote, cwd=repo_root).returncode == 0
+            has_rem = _git("remote", "get-url", "--", remote, cwd=repo_root).returncode == 0
             rem_cmd = ("remote", "set-url" if has_rem else "add", remote, remote_url)
             rem_proc = _git(*rem_cmd, cwd=repo_root)
             if rem_proc.returncode != 0:
@@ -200,7 +209,7 @@ class MemoryEngine:
                     "detail": rem_proc.stderr.strip(),
                 }
 
-        has_remote = _git("remote", "get-url", remote, cwd=repo_root).returncode == 0
+        has_remote = _git("remote", "get-url", "--", remote, cwd=repo_root).returncode == 0
         branch_name = branch
         if not branch_name:
             sym_proc = _git("symbolic-ref", "--short", "HEAD", cwd=repo_root)
@@ -348,7 +357,7 @@ class MemoryEngine:
 
         pulled = False
         if pull and has_remote and not has_head:
-            ls_proc = _git("ls-remote", "--heads", remote, branch_name, cwd=repo_root)
+            ls_proc = _git("ls-remote", "--heads", "--", remote, branch_name, cwd=repo_root)
             if ls_proc.returncode != 0:
                 return {
                     "ok": False,
@@ -358,7 +367,7 @@ class MemoryEngine:
                     "detail": ls_proc.stderr.strip(),
                 }
             if ls_proc.stdout.strip():
-                fetch_proc = _git("fetch", remote, branch_name, cwd=repo_root)
+                fetch_proc = _git("fetch", "--", remote, branch_name, cwd=repo_root)
                 if fetch_proc.returncode != 0:
                     return {
                         "ok": False,
@@ -372,6 +381,27 @@ class MemoryEngine:
                     return checkout_error
                 has_head = True
                 pulled = True
+        elif pull and has_remote:
+            # A non-initial pull rebases onto the remote; tracked local changes
+            # would be stashed or conflict, so refuse before touching anything.
+            status_proc = _git("status", "--porcelain", "--untracked-files=no", cwd=repo_root)
+            if status_proc.returncode != 0:
+                return {
+                    "ok": False,
+                    "scope": store.scope,
+                    "scope_dir": str(scope_dir),
+                    "error": "pull_failed",
+                    "detail": status_proc.stderr.strip(),
+                }
+            if status_proc.stdout.strip():
+                return {
+                    "ok": False,
+                    "scope": store.scope,
+                    "scope_dir": str(scope_dir),
+                    "error": "dirty_worktree",
+                    "detail": "Commit or stash tracked changes before remote sync.",
+                    "changes": status_proc.stdout.splitlines(),
+                }
 
         if stage_paths and not pulled:
             add_proc = _git("add", "--", *stage_paths, cwd=repo_root)
@@ -396,7 +426,7 @@ class MemoryEngine:
                 has_head = True
 
         if pull and has_remote and not pulled:
-            ls_proc = _git("ls-remote", "--heads", remote, branch_name, cwd=repo_root)
+            ls_proc = _git("ls-remote", "--heads", "--", remote, branch_name, cwd=repo_root)
             if ls_proc.returncode != 0:
                 return {
                     "ok": False,
@@ -406,9 +436,7 @@ class MemoryEngine:
                     "detail": ls_proc.stderr.strip(),
                 }
             if ls_proc.stdout.strip():
-                pull_proc = _git(
-                    "pull", "--rebase", "--autostash", remote, branch_name, cwd=repo_root
-                )
+                pull_proc = _git("pull", "--rebase", "--", remote, branch_name, cwd=repo_root)
                 if pull_proc.returncode != 0:
                     _git("rebase", "--abort", cwd=repo_root)
                     return {
@@ -424,7 +452,7 @@ class MemoryEngine:
 
         pushed = False
         if push and has_remote and has_head:
-            push_proc = _git("push", "-u", remote, f"HEAD:{branch_name}", cwd=repo_root)
+            push_proc = _git("push", "-u", "--", remote, f"HEAD:{branch_name}", cwd=repo_root)
             if push_proc.returncode != 0:
                 return {
                     "ok": False,
@@ -976,6 +1004,7 @@ class MemoryEngine:
             config=self.config.retrieval,
             embedding_provider=self.embedding_provider,
             agent=agent,
+            injected_ids=injected_ids,
         )
         evolved = (
             auto_evolve_skills_from_turns(store, turns, session_id=session_id) if turns else []
@@ -1100,7 +1129,11 @@ class MemoryEngine:
             rec = store.get_record(memory_id)
             if rec is not None:
                 transcript_line: dict[str, Any] | None = None
-                turns = read_transcript(store.scope_dir, rec.source.session_id)
+                try:
+                    turns = read_transcript(store.scope_dir, rec.source.session_id)
+                except ValueError:
+                    # Redacted or malformed legacy provenance is not a path.
+                    turns = []
                 for t in turns:
                     if int(t.get("turn", -1)) == rec.source.turn:
                         transcript_line = t

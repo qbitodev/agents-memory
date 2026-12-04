@@ -317,7 +317,12 @@ def is_correction_replacement(record: MemoryRecord) -> bool:
 
 
 def _scan_payload(
-    record: MemoryRecord, summary: str, body: str, entities: list[str]
+    record: MemoryRecord,
+    summary: str,
+    body: str,
+    entities: list[str],
+    categories: list[str] | None = None,
+    metadata: dict[str, Any] | None = None,
 ) -> list[SecurityFinding]:
     probe = MemoryRecord(
         id=record.id,
@@ -325,6 +330,8 @@ def _scan_payload(
         summary=summary,
         body=body,
         entities=list(entities),
+        categories=list(record.categories if categories is None else categories),
+        metadata=dict(record.metadata if metadata is None else metadata),
         source=record.source,
         trigger=record.trigger,
     )
@@ -338,6 +345,8 @@ def needs_review(
     summary: str,
     body: str,
     entities: Any = None,
+    categories: list[str] | None = None,
+    metadata: dict[str, Any] | None = None,
 ) -> bool:
     """True when changing this target requires an explicit pending proposal."""
     if record.status == "verified":
@@ -348,7 +357,16 @@ def needs_review(
         return True
     if isinstance((record.security_scan or {}).get("approval"), dict):
         return True
-    return bool(_scan_payload(record, summary, body, _normalized_entities(entities)))
+    return bool(
+        _scan_payload(
+            record,
+            summary,
+            body,
+            _normalized_entities(entities),
+            categories,
+            metadata,
+        )
+    )
 
 
 def _failure(kind: str, *, memory_id: str | None = None, **extra: Any) -> dict[str, Any]:
@@ -513,6 +531,8 @@ def amend_record(
             summary=redacted_summary,
             body=redacted_body,
             entities=entity_list,
+            categories=category_list,
+            metadata=metadata_dict,
         ):
             return _propose_amendment(
                 store,
@@ -588,7 +608,7 @@ def _propose_amendment(
     session_id: str,
     now: str,
 ) -> dict[str, Any]:
-    findings = _scan_payload(record, summary, body, entities)
+    findings = _scan_payload(record, summary, body, entities, categories, metadata)
     proposal = {
         "proposal_id": generate_memory_id("amend"),
         "kind": "amend",
@@ -703,7 +723,14 @@ def approve_pending_amendment(
         existing_scripts = (candidate.security_scan or {}).get("scripts")
         candidate.security_findings = [
             finding.to_dict()
-            for finding in _scan_payload(candidate, redacted_summary, redacted_body, entity_list)
+            for finding in _scan_payload(
+                candidate,
+                redacted_summary,
+                redacted_body,
+                entity_list,
+                category_list,
+                metadata_dict,
+            )
         ]
         candidate.security_scan = {
             **dict(candidate.security_scan or {}),
@@ -979,6 +1006,8 @@ def supersede_record(
                 summary=redacted_summary,
                 body=redacted_body,
                 entities=entity_list,
+                categories=category_list,
+                metadata=metadata_dict,
             )
             if activate is None
             else not activate
@@ -995,7 +1024,10 @@ def supersede_record(
             categories=list(dict.fromkeys(category_list)),
             metadata=dict(metadata_dict),
             source=MemorySource(
-                agent=agent, session_id=session_id, confidence="user-stated", trust=trust
+                agent=redact_secrets(agent),
+                session_id=redact_secrets(session_id),
+                confidence="user-stated",
+                trust=trust,
             ),
             created_at=timestamp,
             effective_from=timestamp,

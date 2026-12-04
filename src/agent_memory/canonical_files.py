@@ -70,7 +70,11 @@ def iter_canonical_paths(scope_dir: Path | str) -> Iterator[tuple[Path, str]]:
         if not folder.is_dir():
             continue
         for path in sorted(folder.rglob("*.md")):
-            if path.name == "core.md" or not path.is_file():
+            if path.name == "core.md" or path.is_symlink() or not path.is_file():
+                continue
+            try:
+                path.resolve(strict=True).relative_to(root.resolve())
+            except (OSError, ValueError):
                 continue
             yield path, path.relative_to(root).as_posix()
 

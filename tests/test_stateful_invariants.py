@@ -16,6 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from agent_memory.engine import MemoryEngine
+from agent_memory.models import SessionWorkingState
 from invariants import assert_memory_invariants
 
 SECRETS = (
@@ -126,6 +127,10 @@ def _consolidate_across_agents(engine: MemoryEngine) -> list[str]:
 
 def _apply_telemetry(engine: MemoryEngine, memory_id: str) -> None:
     """Every label, spelled with both ``label`` and ``outcome`` keys."""
+    assert engine.project_store is not None
+    engine.project_store.save_working_state(
+        SessionWorkingState(session_id="crew-telemetry", injected_memory_ids=[memory_id])
+    )
 
     def send(target: str, label: str) -> None:
         engine.consolidate(
@@ -151,6 +156,9 @@ def _apply_telemetry(engine: MemoryEngine, memory_id: str) -> None:
         content="# Stale fact\nThis is no longer true.", scope="project", type="semantic"
     ).id
     assert_memory_invariants(engine)
+    engine.project_store.save_working_state(
+        SessionWorkingState(session_id="crew-telemetry", injected_memory_ids=[other])
+    )
     send(other, "harmful")
 
 

@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from agent_memory.models import (
     utc_now_iso,
 )
+from agent_memory.validation import resolve_contained, validate_session_id
 
 
 def _redaction_module() -> Any:
@@ -26,11 +28,32 @@ def _redact(text: str) -> str:
 
 def _redact_obj(value: Any) -> Any:
     if isinstance(value, str):
-        return _redact(value)
+        cleaned = _redact(value)
+        # Structured tool calls can contain credentials that do not match a
+        # provider-specific token shape. Redact standalone opaque values while
+        # preserving readable text, spaces, and ordinary punctuation.
+        compact = "".join(value.split())
+        if re.match(r"(?i)^(?:bearer|basic)", compact):
+            return "[REDACTED]"
+        if len(compact) >= 24 and re.fullmatch(r"[A-Za-z0-9_+/=.-]+", compact):
+            return "[REDACTED]"
+        return cleaned
     if isinstance(value, list):
         return [_redact_obj(item) for item in value]
     if isinstance(value, dict):
-        return {str(k): _redact_obj(v) for k, v in value.items()}
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            key_text = str(key)
+            sensitive = any(
+                marker in key_text.lower()
+                for marker in ("authorization", "token", "secret", "password", "api_key", "apikey")
+            )
+            result[key_text] = (
+                "[REDACTED]"
+                if sensitive and isinstance(item, (str, int, float)) and item
+                else _redact_obj(item)
+            )
+        return result
     return value
 
 
@@ -55,7 +78,7 @@ def _turn_text(turn: dict[str, Any]) -> str:
     text = f"{role}: {content}"
     for call in turn.get("tool_calls") or []:
         if isinstance(call, dict):
-            text += "\n" + json.dumps(call, ensure_ascii=False, sort_keys=True)
+            text += "\n" + json.dumps(_redact_obj(call), ensure_ascii=False, sort_keys=True)
     return text
 
 
@@ -69,9 +92,12 @@ def append_transcript(
 ) -> Path:
     """Append a redacted JSONL turn to ``transcripts/<session_id>.jsonl``."""
     scope_dir = Path(scope_dir)
+    session_id = validate_session_id(session_id)
     transcripts_dir = scope_dir / "transcripts"
     transcripts_dir.mkdir(parents=True, exist_ok=True)
-    path = transcripts_dir / f"{session_id}.jsonl"
+    path = resolve_contained(transcripts_dir, f"{session_id}.jsonl", kind="transcript_path")
+    if path.is_symlink():
+        raise ValueError("invalid_transcript_path")
     entry: dict[str, Any] = {
         "session_id": session_id,
         "turn": int(turn),
@@ -80,10 +106,7 @@ def append_transcript(
         "created_at": utc_now_iso(),
     }
     if tool_calls:
-        entry["tool_calls"] = [
-            _redact(json.dumps(call, ensure_ascii=False)) if not isinstance(call, dict) else call
-            for call in tool_calls
-        ]
+        entry["tool_calls"] = [_redact_obj(call) for call in tool_calls]
     with open(path, "a", encoding="utf-8") as handle:
         handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
     return path
@@ -113,7 +136,12 @@ def _read_jsonl_file(path: Path) -> list[dict[str, Any]]:
 
 def read_transcript(scope_dir: Path, session_id: str) -> list[dict[str, Any]]:
     """Read all turns of a session transcript (missing file -> empty list)."""
-    return _read_jsonl_file(Path(scope_dir) / "transcripts" / f"{session_id}.jsonl")
+    path = resolve_contained(
+        Path(scope_dir) / "transcripts",
+        f"{validate_session_id(session_id)}.jsonl",
+        kind="transcript_path",
+    )
+    return _read_jsonl_file(path)
 
 
 def _extract_block_text(content: Any) -> str:

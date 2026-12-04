@@ -370,12 +370,16 @@ def check_record_staleness(
     if isinstance(record_rel, str) and record_rel:
         for candidate_dir in (root / ".agent-memory", root):
             md_path = candidate_dir / record_rel
-            if md_path.is_file():
-                try:
-                    md_mtime = md_path.stat().st_mtime
-                except OSError:
-                    md_mtime = None
-                break
+            try:
+                md_path.resolve(strict=False).relative_to(candidate_dir.resolve())
+                if md_path.is_file():
+                    try:
+                        md_mtime = md_path.stat().st_mtime
+                    except OSError:
+                        md_mtime = None
+                    break
+            except (OSError, ValueError):
+                continue
 
     for rel_path in referenced_paths:
         target = root / rel_path

@@ -28,6 +28,8 @@ class ExtractorConfig:
     api_base_url: str | None = None  # e.g., "http://localhost:11434/v1"
     api_key_env: str = "OPENAI_API_KEY"
     api_model: str = "gpt-4o-mini"
+    trusted: bool = False
+    """Whether operator config selected this extractor, rather than project input."""
 
 
 @dataclass
@@ -221,11 +223,23 @@ def load_config(
             p_name = None
 
     merged: dict[str, Any] = {}
-    for cfg_file in [g_dir / "config.yaml", (p_dir / "config.yaml") if p_dir else None]:
+    extractor_trusted = False
+    for cfg_file, trusted in [
+        (g_dir / "config.yaml", True),
+        ((p_dir / "config.yaml") if p_dir else None, False),
+    ]:
         if cfg_file and cfg_file.is_file():
             loaded = yaml.safe_load(cfg_file.read_text(encoding="utf-8"))
             if isinstance(loaded, dict):
+                if trusted and isinstance(loaded.get("extractor"), dict):
+                    extractor_trusted = True
                 for k, v in loaded.items():
+                    # A project can tune retrieval/embedding/features, but cannot
+                    # select an external destination or command for transcripts
+                    # and credentials. Those choices belong to the operator's
+                    # global config (or the in-process config, when supplied).
+                    if not trusted and k == "extractor":
+                        continue
                     if isinstance(v, dict) and isinstance(merged.get(k), dict):
                         merged[k].update(v)
                     else:
@@ -254,6 +268,7 @@ def load_config(
             api_base_url=ext_raw.get("api_base_url"),
             api_key_env=str(ext_raw.get("api_key_env", "OPENAI_API_KEY")),
             api_model=str(ext_raw.get("api_model", "gpt-4o-mini")),
+            trusted=extractor_trusted,
         ),
         embedding=EmbeddingConfig(
             enabled=bool(emb_raw.get("enabled", True)),

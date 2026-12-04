@@ -47,6 +47,10 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+MAX_HOOK_PAYLOAD_BYTES = 1_048_576
+"""Maximum accepted agent hook payload from stdin."""
+
+
 def _hook_payload(payload_json: str | None) -> dict[str, Any]:
     """Resolve a hook payload from --payload-json, or from stdin when the agent pipes one."""
     if payload_json:
@@ -58,8 +62,10 @@ def _hook_payload(payload_json: str | None) -> dict[str, Any]:
     if sys.stdin is None or sys.stdin.isatty():
         return {}
     try:
-        raw = sys.stdin.read()
+        raw = sys.stdin.read(MAX_HOOK_PAYLOAD_BYTES + 1)
     except (OSError, ValueError):
+        return {}
+    if len(raw.encode("utf-8")) > MAX_HOOK_PAYLOAD_BYTES:
         return {}
     # A shell pipeline may prefix the payload with a byte-order mark (decoded as
     # mojibake when stdin uses a non-UTF-8 codec), so parse from the first

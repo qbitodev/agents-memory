@@ -9,6 +9,7 @@ and hooks, backups, agent detection, and the stdin hook payload contract.
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tomllib
@@ -17,11 +18,12 @@ from pathlib import Path
 import pytest
 
 from agent_memory.adapters import SUPPORTED_ADAPTERS, generate_agent_config
-from agent_memory.cli import _hook_payload, build_parser
+from agent_memory.cli import MAX_HOOK_PAYLOAD_BYTES, _hook_payload, build_parser
 from agent_memory.install import (
     AGENT_HOOK_EVENTS,
     MCP_SERVER_NAME,
     agent_specs,
+    build_codex_toml_block,
     build_mcp_entry,
     check_all,
     install_all,
@@ -139,6 +141,26 @@ def test_hook_events_use_agent_spelling(home: Path) -> None:
 
     hooks = json.loads((home / ".codex" / "hooks.json").read_text(encoding="utf-8"))
     assert "SessionStart" in hooks["hooks"] and "Stop" in hooks["hooks"]
+
+
+def test_hook_command_quotes_shell_metacharacters(home: Path) -> None:
+    command = "/tmp/agent memory; echo INJECTED && echo nope"
+    _install(home, mcp_command="/opt/am/agent-memory-mcp", cli_command=command)
+    settings = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    hook = settings["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    assert hook == f"{shlex.quote(command)} hook session-start"
+    assert "; echo INJECTED" in hook
+    assert not hook.startswith(command)
+
+
+def test_codex_toml_escapes_control_characters_and_preserves_values() -> None:
+    command = 'C:\\tools\\agent memory\n"quoted"'
+    env = {"TOKEN": 'line1\nline2"\\end'}
+    block = build_codex_toml_block(command, env)
+    parsed = tomllib.loads(block)
+    server = parsed["mcp_servers"]["agent-memory"]
+    assert server["command"] == command
+    assert server["env"]["TOKEN"] == env["TOKEN"]
 
 
 def test_codex_mcp_entry_is_a_managed_toml_block(home: Path) -> None:
@@ -300,6 +322,18 @@ def test_hook_payload_reads_stdin() -> None:
     assert _hook_payload('{"session_id": "explicit"}') == {"session_id": "explicit"}
     assert _hook_payload(None) == {}  # no stdin in the pytest process
     assert _hook_payload("not json") == {}
+
+
+def test_hook_payload_rejects_oversized_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+
+    class LimitedReader(io.StringIO):
+        def isatty(self) -> bool:
+            return False
+
+    oversized = " " * (MAX_HOOK_PAYLOAD_BYTES + 1) + '{"session_id": "late"}'
+    monkeypatch.setattr(sys, "stdin", LimitedReader(oversized))
+    assert _hook_payload(None) == {}
 
 
 def test_hook_payload_parses_bom_prefixed_stdin() -> None:

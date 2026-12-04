@@ -20,7 +20,12 @@ import pytest
 from agent_memory.adapters import TranscriptWatcher, handle_hook_event
 from agent_memory.consolidate import ingest_extracted_atoms, review_staging, run_gc
 from agent_memory.engine import MemoryEngine
-from agent_memory.models import MemoryRecord, MemorySource, generate_memory_id
+from agent_memory.models import (
+    MemoryRecord,
+    MemorySource,
+    SessionWorkingState,
+    generate_memory_id,
+)
 from agent_memory.security import (
     SCANNER_NAME,
     SCANNER_VERSION,
@@ -326,6 +331,10 @@ def test_consolidation_quarantines_atoms_before_merge_and_contradiction(tmp_path
     good = engine.add("We use pnpm in this repository.", entities=["topic:pnpm"])
     before = engine.project_store.get_record(good.id)
     assert before is not None
+    assert engine.project_store is not None
+    engine.project_store.save_working_state(
+        SessionWorkingState(session_id="ses_contradict", injected_memory_ids=[good.id])
+    )
 
     merged = engine.consolidate(
         session_id="ses_merge",

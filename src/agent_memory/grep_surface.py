@@ -20,6 +20,7 @@ must not become the one path that echoes a secret that slipped through.
 
 from __future__ import annotations
 
+import importlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +36,16 @@ MAX_RESULTS = 200
 
 MAX_CONTEXT_LINES = 5
 """Maximum context lines reported before and after each match."""
+
+
+MAX_PATTERN_LENGTH = 256
+"""Maximum authored regular-expression length."""
+
+MAX_LINE_LENGTH = 4096
+"""Maximum line length subjected to regular-expression matching."""
+
+MAX_SCAN_CHARS = 2_000_000
+"""Maximum canonical text examined by one grep request."""
 
 
 @dataclass(frozen=True)
@@ -64,11 +75,62 @@ class GrepMatch:
 def _compile(pattern: str, *, regex: bool, ignore_case: bool) -> re.Pattern[str]:
     flags = re.IGNORECASE if ignore_case else 0
     if regex:
+        if len(pattern) > MAX_PATTERN_LENGTH:
+            raise ValueError("regex pattern too long")
         try:
             return re.compile(pattern, flags)
         except re.error as exc:
             raise ValueError(f"invalid regex: {exc}") from exc
     return re.compile(re.escape(pattern), flags)
+
+
+def _validate_safe_regex(pattern: str) -> None:
+    """Reject nested variable-length repetitions in Python regex patterns.
+
+    The :mod:`re` engine has no portable timeout. Patterns such as ``(a+)+``
+    can backtrack catastrophically on a short non-matching line, so grep rejects
+    a variable-length quantifier nested inside another variable-length group.
+    Literals, classes, anchors, alternation, and ordinary quantifiers remain
+    available. This conservative policy does not claim to detect every possible
+    pathological Python regular expression.
+    """
+    if len(pattern) > MAX_PATTERN_LENGTH:
+        raise ValueError("regex pattern too long")
+    try:
+        parsed = importlib.import_module("re._parser").parse(pattern, 0)
+    except (ImportError, re.error) as exc:
+        raise ValueError(f"invalid regex: {exc}") from exc
+    regex_constants = importlib.import_module("re._constants")
+
+    def walk(tokens: Any, *, inside_repeat: bool = False) -> None:
+        for opcode, argument in tokens:
+            if opcode is regex_constants.SUBPATTERN:
+                _, _, _, child = argument
+                walk(child, inside_repeat=inside_repeat)
+            elif opcode is regex_constants.BRANCH:
+                for child in argument[1]:
+                    walk(child, inside_repeat=inside_repeat)
+            elif opcode in (
+                regex_constants.MAX_REPEAT,
+                regex_constants.MIN_REPEAT,
+                regex_constants.POSSESSIVE_REPEAT,
+            ):
+                if inside_repeat and argument[1] != 0:
+                    raise ValueError("unsafe regex: nested quantifiers")
+                walk(argument[2], inside_repeat=True)
+            elif opcode is regex_constants.ATOMIC_GROUP:
+                walk(argument, inside_repeat=inside_repeat)
+            elif opcode in (
+                regex_constants.ASSERT,
+                regex_constants.ASSERT_NOT,
+            ):
+                walk(argument[1], inside_repeat=inside_repeat)
+            elif opcode is regex_constants.GROUPREF_EXISTS:
+                for child in argument[1:]:
+                    if child is not None:
+                        walk(child, inside_repeat=inside_repeat)
+
+    walk(parsed)
 
 
 def grep_memories(
@@ -95,14 +157,27 @@ def grep_memories(
     """
     if not pattern:
         raise ValueError("empty pattern")
-    limit = max(1, int(limit))
+    if regex:
+        _validate_safe_regex(pattern)
+    elif len(pattern) > MAX_PATTERN_LENGTH:
+        raise ValueError("pattern too long")
+    limit = max(1, min(int(limit), MAX_RESULTS))
     context = max(0, min(int(context), MAX_CONTEXT_LINES))
     compiled = _compile(pattern, regex=regex, ignore_case=ignore_case)
 
     matches: list[GrepMatch] = []
     skipped: list[dict[str, str]] = []
     scanned = 0
+    scan_chars = 0
+    truncated = False
     for abs_path, rel_path in iter_canonical_paths(scope_dir):
+        try:
+            if abs_path.stat().st_size > MAX_SCAN_CHARS:
+                skipped.append({"path": rel_path, "reason": "file_too_large"})
+                truncated = True
+                continue
+        except OSError:
+            continue
         parsed = parse_canonical_file(abs_path, rel_path)
         record: MemoryRecord | None = parsed.record
         if record is None:
@@ -111,8 +186,19 @@ def grep_memories(
         if status is not None and record.status != status:
             continue
         scanned += 1
+        if scan_chars >= MAX_SCAN_CHARS:
+            truncated = True
+            break
         lines = parsed.text.splitlines()
         for index, line in enumerate(lines, start=1):
+            scan_chars += len(line)
+            if scan_chars > MAX_SCAN_CHARS:
+                truncated = True
+                break
+            # Long lines cannot be fed to Python's backtracking engine. Literal
+            # search remains safe and is not subject to this regex-only cap.
+            if regex and len(line) > MAX_LINE_LENGTH:
+                continue
             if not compiled.search(line):
                 continue
             if context:
@@ -133,8 +219,9 @@ def grep_memories(
                 )
             )
             if len(matches) >= limit:
+                truncated = True
                 break
-        if len(matches) >= limit:
+        if len(matches) >= limit or truncated:
             break
 
     return {
@@ -144,9 +231,17 @@ def grep_memories(
         "ignore_case": bool(ignore_case),
         "scanned_files": scanned,
         "matches": [match.to_dict() for match in matches],
-        "truncated": len(matches) >= limit,
+        "truncated": truncated,
         "skipped": sorted(skipped, key=lambda item: item["path"]),
     }
 
 
-__all__ = ["MAX_CONTEXT_LINES", "MAX_RESULTS", "GrepMatch", "grep_memories"]
+__all__ = [
+    "MAX_CONTEXT_LINES",
+    "MAX_LINE_LENGTH",
+    "MAX_PATTERN_LENGTH",
+    "MAX_RESULTS",
+    "MAX_SCAN_CHARS",
+    "GrepMatch",
+    "grep_memories",
+]

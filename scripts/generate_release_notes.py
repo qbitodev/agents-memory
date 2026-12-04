@@ -35,12 +35,21 @@ def read_project_version(pyproject_path: Path = REPO_ROOT / "pyproject.toml") ->
     return version.strip()
 
 
+def _validate_ref(ref: str, name: str) -> str:
+    if not ref or ref.startswith("-") or "\x00" in ref:
+        raise ValueError(f"invalid {name}")
+    return ref
+
+
 def collect_git_commits(
     repo_root: Path = REPO_ROOT,
     from_ref: str | None = None,
     to_ref: str = "HEAD",
 ) -> list[tuple[str, str]]:
     """Return list of (short_sha, subject) commits in range."""
+    _validate_ref(to_ref, "to_ref")
+    if from_ref is not None:
+        _validate_ref(from_ref, "from_ref")
     if from_ref is None:
         tag_proc = subprocess.run(
             ["git", "tag", "--sort=-creatordate"],
@@ -57,7 +66,7 @@ def collect_git_commits(
 
     rev_range = f"{from_ref}..{to_ref}" if from_ref else to_ref
     proc = subprocess.run(
-        ["git", "log", rev_range, "--no-merges", "--pretty=format:%h%x09%s"],
+        ["git", "log", "--no-merges", "--pretty=format:%h%x09%s", rev_range],
         cwd=str(repo_root),
         capture_output=True,
         text=True,

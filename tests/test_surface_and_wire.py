@@ -56,6 +56,10 @@ def wire(tmp_path: Path) -> dict:
     project = tmp_path / "project"
     (project / ".agent-memory").mkdir(parents=True)
     (tmp_path / "global").mkdir()
+    env = dict(os.environ)
+    env["AGENT_MEMORY_PROJECT_DIR"] = str(project / ".agent-memory")
+    env["AGENT_MEMORY_GLOBAL_DIR"] = str(tmp_path / "global")
+    env["AGENT_MEMORY_CWD"] = str(project)
     (project / "README.md").write_text(
         "# Wire Project\n\nRun tests with pytest.\n", encoding="utf-8"
     )
@@ -66,6 +70,18 @@ def wire(tmp_path: Path) -> dict:
     env["AGENT_MEMORY_GLOBAL_DIR"] = str(tmp_path / "global")
     env["AGENT_MEMORY_CWD"] = str(project)
     return {"env": env, "cwd": project, "am": project / ".agent-memory"}
+
+
+def _authorize_working_state(wire: dict, session_id: str, memory_id: str) -> None:
+    """Record the id the extractor was allowed to see in working state."""
+    payload = {
+        "session_id": session_id,
+        "injected_memory_ids": [memory_id],
+        "updated_at": "2026-01-01T00:00:00Z",
+    }
+    working = Path(wire["am"]) / "working"
+    working.mkdir(exist_ok=True)
+    (working / f"{session_id}.json").write_text(json.dumps(payload), encoding="utf-8")
 
 
 def run_cli(wire: dict, *args: str):
@@ -203,6 +219,7 @@ def test_cli_workflow_end_to_end(wire: dict) -> None:
     handshake = run_cli(wire, "consolidate", "--schema-only")
     assert "instructions" in handshake and "atoms" in json.dumps(handshake["schema"])
 
+    _authorize_working_state(wire, "wire-session", rec["id"])
     tier1 = json.dumps(
         {
             "atoms": [
@@ -433,6 +450,7 @@ def test_mcp_stdio_server_end_to_end(wire: dict) -> None:
         info = run_cli(wire, "explain", added["id"])  # cross-surface: CLI reads MCP writes
         assert info["source"]["agent"] == "droid" and info["source"]["session_id"] == "wire-mcp"
 
+        _authorize_working_state(wire, "wire-mcp", added["id"])
         tier1 = json.dumps(
             {
                 "atoms": [
@@ -486,6 +504,7 @@ def test_mcp_tool_functions_in_process(wire: dict, monkeypatch: pytest.MonkeyPat
     )
     assert added["id"].startswith("mem_")
     assert added["type"] == "semantic"
+    _authorize_working_state(wire, "ses_mcp", added["id"])
 
     out = mcp_server.memory_search(query="uv dependency management")
     assert out != "No matching memories found."
@@ -787,6 +806,7 @@ def test_cli_in_process_full_command_surface(
     assert rc == 0 and "sections" in json.loads(out)
 
     # consolidate & telemetry
+    _authorize_working_state(wire, "ses_inp", mid)
     rc, out = call_main("consolidate", "--session-id", "ses_inp", "--schema-only")
     assert rc == 0 and "schema" in json.loads(out)
     rc, out = call_main(
@@ -1097,19 +1117,33 @@ def test_consolidate_extractors_and_skills_outcomes_in_process(
             }
         ]
     }
-    monkeypatch.setattr(
-        urllib.request,
-        "urlopen",
-        lambda req, timeout=120: _FakeResp(json.dumps(api_payload).encode("utf-8")),
-    )
-    cfg = ExtractorConfig(mode="api", api_base_url="http://127.0.0.1:9999/v1")
+
+    class _FakeOpener:
+        def open(self, req: object, timeout: int = 120) -> _FakeResp:
+            return _FakeResp(json.dumps(api_payload).encode("utf-8"))
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: _FakeOpener())
+    cfg = ExtractorConfig(mode="api", api_base_url="http://127.0.0.1:9999/v1", trusted=True)
     api_res = _extract_api(cfg, "extract prompt")
     assert api_res is not None and api_res["open_loops"] == ["api open loop"]
     fallback_res = extract_atoms_fallback(turns, config=cfg)
     assert fallback_res["atoms"] and fallback_res["open_loops"] == ["api open loop"]
 
 
-def test_release_notes_and_release_bundle_scripts(tmp_path: Path) -> None:
+def test_release_notes_reject_option_injection_in_refs(tmp_path: Path) -> None:
+    from scripts import generate_release_notes
+
+    with pytest.raises(ValueError, match="invalid to_ref"):
+        generate_release_notes.collect_git_commits(
+            tmp_path, from_ref="HEAD", to_ref="--output=/tmp/x"
+        )
+    with pytest.raises(ValueError, match="invalid from_ref"):
+        generate_release_notes.collect_git_commits(tmp_path, from_ref="--all", to_ref="HEAD")
+
+
+def test_release_notes_and_release_bundle_scripts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Verify local release-notes generator and release parity/bundle helper."""
     import sys as _sys
 
@@ -1139,6 +1173,12 @@ def test_release_notes_and_release_bundle_scripts(tmp_path: Path) -> None:
     assert release.main(["--check"]) == 0
 
     out_dir = tmp_path / "dist"
+    monkeypatch.setattr(
+        "subprocess.run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args, 0, stdout="a1b2c3d\tfeat: test release\n", stderr=""
+        ),
+    )
     assert release.main(["--output-dir", str(out_dir), "--tag", "--dry-run"]) == 0
     ver = generate_release_notes.read_project_version()
     bundle = out_dir / f"release-notes-v{ver}.md"

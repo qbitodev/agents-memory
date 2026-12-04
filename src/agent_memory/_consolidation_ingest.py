@@ -292,6 +292,7 @@ def ingest_extracted_atoms(
     embedding_provider: Any = None,
     agent: str = "cli",
     trust: TrustLevel = "transcript",
+    injected_ids: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Apply the L0 -> L1 -> L2 -> L3 gate rules to extracted atoms.
 
@@ -301,6 +302,11 @@ def ingest_extracted_atoms(
     in both ``staged`` (so existing callers see them pending) and
     ``quarantined``. ``trust`` describes the extraction origin and defaults to
     ``transcript`` because atoms come from session text, never direct input.
+
+    ``injected_ids`` is the trusted set of memory ids exposed to the extractor.
+    When supplied (including an explicit empty set), contradiction and telemetry
+    targets are restricted to that set. Omitting it preserves compatibility for
+    lower-level direct callers that have their own trusted input.
 
     Returns a summary dict describing created, merged, staged, quarantined,
     suppressed, and superseded memory ids plus the working state written for
@@ -317,6 +323,7 @@ def ingest_extracted_atoms(
         int(getattr(config, "l3_promotion_recall_threshold", 3)) if config is not None else 3
     )
 
+    authorized_ids = set(injected_ids) if injected_ids is not None else None
     normalized_atoms: list[CandidateAtom] = []
     for atom in atoms or []:
         if isinstance(atom, CandidateAtom):
@@ -324,6 +331,20 @@ def ingest_extracted_atoms(
             continue
         if isinstance(atom, dict):
             normalized_atoms.extend(_coerce_atoms([atom]))
+
+    # Reject unauthorized targets before scanning/staging: an attacker must not
+    # get a quarantine record (or any other write) merely for naming a victim.
+    allowed_atoms: list[CandidateAtom] = []
+    for atom in normalized_atoms:
+        if (
+            authorized_ids is not None
+            and atom.contradicts_id
+            and atom.contradicts_id not in authorized_ids
+        ):
+            skipped.append(f"unauthorized-contradiction:{atom.contradicts_id}")
+            continue
+        allowed_atoms.append(atom)
+    normalized_atoms = allowed_atoms
 
     embeddings_memo = _BatchEmbeddings(embedding_provider)
     for atom in normalized_atoms:
@@ -403,6 +424,7 @@ def ingest_extracted_atoms(
         telemetry or [],
         session_id=session_id,
         config=config,
+        authorized_ids=authorized_ids,
     )
 
     return {
@@ -546,8 +568,14 @@ def apply_telemetry(
     session_id: str = "manual",
     config: RetrievalConfig | None = None,
     agent: str = "cli",
+    authorized_ids: set[str] | None = None,
 ) -> dict[str, Any]:
-    """Apply session-end recall feedback: used / ignored / harmful."""
+    """Apply session-end recall feedback: used / ignored / harmful.
+
+    ``authorized_ids`` optionally restricts feedback to ids exposed to the
+    extractor. ``None`` preserves unrestricted behavior for trusted direct
+    callers; an empty set rejects every target.
+    """
     used: list[str] = []
     ignored: list[str] = []
     harmful: list[str] = []
@@ -569,6 +597,10 @@ def apply_telemetry(
             item = TelemetryItem(memory_id=memory_id, label=label, reason=reason)
         elif not isinstance(item, TelemetryItem):
             errors.append("invalid:item")
+            continue
+
+        if authorized_ids is not None and item.memory_id not in authorized_ids:
+            errors.append(f"unauthorized:{item.memory_id}")
             continue
 
         record = _get_active(store, item.memory_id)

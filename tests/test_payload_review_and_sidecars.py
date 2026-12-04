@@ -353,7 +353,12 @@ def test_sidecar_symlink_escape_is_refused(tmp_path: Path) -> None:
     skill_dir = _active_skill_dir(store, record)
     outside = tmp_path / "outside-check.sh"
     outside.write_text(f"#!/bin/sh\n{INJECTION}\n", encoding="utf-8")
-    os.symlink(outside, skill_dir / "check.sh")
+    try:
+        os.symlink(outside, skill_dir / "check.sh")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege is unavailable")
+        raise
 
     store.sync()
     staged = store.get_record(record.id)
@@ -704,7 +709,12 @@ def test_recreated_skill_quarantines_escaping_destination_sidecar(tmp_path: Path
     (active_dir / "check.sh").unlink()
     outside = tmp_path / "outside-check.sh"
     outside.write_text(f"#!/bin/sh\n{INJECTION}\n", encoding="utf-8")
-    os.symlink(outside, active_dir / "check.sh")
+    try:
+        os.symlink(outside, active_dir / "check.sh")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege is unavailable")
+        raise
     store.archive_record(original.id)
 
     recreated = create_skill(

@@ -10,6 +10,8 @@ from typing import Any, Literal
 
 import yaml
 
+from .validation import validate_memory_id, validate_session_id
+
 MemoryType = Literal["semantic", "episodic", "procedural"]
 MemoryLevel = Literal["L1", "L2", "L3"]
 MemoryStatus = Literal["provisional", "verified", "staged", "archived"]
@@ -139,6 +141,13 @@ class MemorySource:
             else None,
             trust=trust,
         )
+
+    def __post_init__(self) -> None:
+        # Redacted provenance is a supported on-disk/storage value, so do not
+        # reject it at the model boundary. Raw path-bearing session IDs are
+        # validated at filesystem and ingestion boundaries.
+        if self.session_id != "[REDACTED]":
+            validate_session_id(self.session_id)
 
 
 @dataclass
@@ -329,7 +338,7 @@ class MemoryRecord:
             summary = raw_content[0] if raw_content else ""
             body = "\n".join(raw_content[1:]).strip()
 
-        rec_id = str(meta.get("id") or generate_memory_id())
+        rec_id = validate_memory_id(meta.get("id") or generate_memory_id())
         rec_type: MemoryType = meta.get("type", "semantic")
         if rec_type not in ("semantic", "episodic", "procedural"):
             rec_type = "semantic"

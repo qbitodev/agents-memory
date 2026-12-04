@@ -436,6 +436,12 @@ class TranscriptWatcher:
         """Ingest new turns from every transcript; complete sessions idle past the timeout."""
         ingested, completed = 0, []
         for path in sorted(self.transcript_dir.glob("*.jsonl")):
+            if path.is_symlink():
+                continue
+            try:
+                path.resolve(strict=True).relative_to(self.transcript_dir.resolve())
+            except (OSError, ValueError):
+                continue
             entry = dict(self._state.get(path.name) or {})
             offset, size = int(entry.get("offset") or 0), path.stat().st_size
             if size < offset:
@@ -443,21 +449,38 @@ class TranscriptWatcher:
             if size > offset:
                 with path.open("rb") as fh:
                     fh.seek(offset)
-                    chunk = fh.read().decode("utf-8", errors="replace")
-                    entry["offset"] = fh.tell()
+                    chunk = fh.read()
+                complete_bytes = []
+                for line in chunk.splitlines(keepends=True):
+                    if line.endswith((b"\n", b"\r")):
+                        complete_bytes.append(line)
+                entry["offset"] = offset + len(b"".join(complete_bytes))
                 turns = []
-                for line in chunk.splitlines():
+                for raw_line in complete_bytes:
                     try:
-                        turns.append(json.loads(line))
-                    except ValueError:
+                        turns.append(json.loads(raw_line.decode("utf-8")))
+                    except (ValueError, UnicodeError):
                         pass
                 if turns:
-                    ingested += len(turns)
-                    entry["turns"] = int(entry.get("turns") or 0) + len(turns)
-                    entry["session_id"] = str(
+                    candidate_session_id = str(
                         turns[0].get("session_id") or entry.get("session_id") or path.stem
                     )
-                    self._ingest_turns(entry["session_id"], turns, int(entry["turns"]) - len(turns))
+                    try:
+                        from .validation import validate_session_id
+
+                        validated_session_id = validate_session_id(candidate_session_id)
+                    except ValueError:
+                        # Do not ingest hostile identities under the filename
+                        # fallback. Keep the offset unchanged for review/repair.
+                        entry["offset"] = offset
+                        self._state[path.name] = entry
+                        continue
+                    ingested += len(turns)
+                    entry["turns"] = int(entry.get("turns") or 0) + len(turns)
+                    entry["session_id"] = validated_session_id
+                    self._ingest_turns(
+                        validated_session_id, turns, int(entry["turns"]) - len(turns)
+                    )
             session_id = str(entry.get("session_id") or path.stem)
             if (
                 entry.get("turns")
@@ -478,6 +501,9 @@ class TranscriptWatcher:
             return
         scope_dir = Path(store.scope_dir)
         try:
+            from .validation import validate_session_id
+
+            session_id = validate_session_id(session_id)
             from .consolidate import append_transcript
 
             for i, turn in enumerate(turns):
@@ -492,8 +518,7 @@ class TranscriptWatcher:
             return
         except Exception:
             pass
-        with (scope_dir / "transcripts" / f"{session_id}.jsonl").open("a", encoding="utf-8") as fh:
-            fh.writelines(json.dumps(turn) + "\n" for turn in turns)
+        return
 
     def _trigger_consolidation(self, session_id: str) -> None:
         """Mark the session pending and consolidate it when the consolidate module exists."""

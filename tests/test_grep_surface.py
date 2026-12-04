@@ -159,6 +159,16 @@ def test_grep_supports_regex_and_rejects_an_invalid_one(tmp_path: Path) -> None:
         "OAuth tokens rotate every 30 days",
         "Invoices are generated nightly",
     }
+    quantified = grep_memories(scope_dir, r"rotate\s+every\s+\d+\s+days", regex=True)
+    assert {match["summary"] for match in quantified["matches"]} == {
+        "OAuth tokens rotate every 30 days"
+    }
+    repeated_literals = grep_memories(scope_dir, r"(every){2}", regex=True)
+    assert repeated_literals["matches"] == []
+    counted = grep_memories(scope_dir, r"rotate\s+every\s+[0-9]{1,2}\s+days", regex=True)
+    assert {match["summary"] for match in counted["matches"]} == {
+        "OAuth tokens rotate every 30 days"
+    }
 
     with pytest.raises(ValueError, match="invalid regex"):
         grep_memories(scope_dir, "(", regex=True)
@@ -366,6 +376,38 @@ def test_cli_grep_rejects_an_invalid_regex_without_a_traceback(tmp_path: Path) -
     assert payload["ok"] is False
     assert payload["error"] == "invalid_pattern"
     assert "regex" in payload["detail"]
+
+
+@pytest.mark.parametrize("pattern", ["^(a+)+$", "^(a+)+?$", "^(a{1,3})+$"])
+def test_grep_rejects_catastrophic_nested_quantifiers(tmp_path: Path, pattern: str) -> None:
+    _, _, scope_dir = _config(tmp_path)
+    with pytest.raises(ValueError, match="unsafe regex"):
+        grep_memories(scope_dir, pattern, regex=True)
+
+
+def test_grep_caps_results_even_when_caller_requests_more(tmp_path: Path) -> None:
+    _, _, scope_dir = _config(tmp_path)
+    folder = _canonical_dir(scope_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    for index in range(MAX_RESULTS + 2):
+        (folder / f"note-{index}.md").write_text(
+            f"---\nid: note-{index}\ntype: semantic\ncreated_at: '2024-01-01T00:00:00Z'\n---\nneedle\n",
+            encoding="utf-8",
+        )
+    result = grep_memories(scope_dir, "needle", limit=10**9)
+    assert len(result["matches"]) == MAX_RESULTS
+    assert result["truncated"] is True
+
+
+def test_engine_grep_reports_unsafe_pattern_as_structured_error(tmp_path: Path) -> None:
+    config, _, _ = _config(tmp_path)
+    engine = _engine(config)
+    try:
+        result = engine.grep("^(a+)+$", regex=True)
+    finally:
+        _close(engine)
+    assert result["ok"] is False
+    assert result["error"] == "invalid_pattern"
 
 
 def test_cli_grep_human_output_is_one_line_per_match(tmp_path: Path) -> None:

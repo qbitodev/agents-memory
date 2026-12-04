@@ -22,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 from dataclasses import dataclass, field
@@ -46,7 +47,7 @@ AGENT_HOOK_EVENTS = {"SessionStart": "session-start", "Stop": "stop"}
 HOOK_TIMEOUT_SECONDS = 20
 #: The exact hook command shape ``install_agent`` writes, whatever the CLI path.
 _INSTALLED_HOOK_COMMAND = re.compile(
-    r'(?:"[^"]*"|\S+) hook (?:session-start|stop(?: --async-consolidation)?)'
+    r'(?:"[^"]*"|\'[^\']*\'|\S+) hook (?:session-start|stop(?: --async-consolidation)?)'
 )
 
 MCP_DESCRIPTION = (
@@ -270,10 +271,8 @@ def resolve_executable(stem: str, explicit: str | None = None) -> str:
 
 
 def quote_command(command: str) -> str:
-    """Quote a command path for use inside a shell hook command."""
-    if not command or " " in command:
-        return f'"{command}"'
-    return command
+    """Quote one executable path without invoking shell expansion."""
+    return shlex.quote(command)
 
 
 # --------------------------------------------------------------------------- #
@@ -370,7 +369,9 @@ def build_mcp_entry(
 
 
 def _toml_escape(value: str) -> str:
-    return value.replace("\\", "/").replace('"', '\\"')
+    # JSON basic strings use the same escapes needed by TOML basic strings.
+    # Keep Windows path separators intact instead of silently rewriting them.
+    return json.dumps(value, ensure_ascii=False)[1:-1]
 
 
 def build_codex_toml_block(command: str, env: dict[str, str]) -> str:

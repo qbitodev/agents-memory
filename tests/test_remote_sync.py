@@ -257,3 +257,175 @@ def test_first_remote_sync_keeps_checkout_index_when_hook_fails(tmp_path: Path) 
     assert result["error"] == "pull_failed"
     local.sync()
     assert_memory_invariants(local)
+
+
+def test_remote_sync_rejects_dirty_tracked_worktree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An initial pull must not overwrite tracked files with incoming remote content."""
+    from agent_memory.engine import MemoryEngine
+
+    bare_remote = tmp_path / "remote.git"
+    subprocess.run(
+        ["git", "init", "--bare", str(bare_remote)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    proj_a = tmp_path / "proj_a"
+    proj_a.mkdir()
+    eng_a = MemoryEngine(cwd=proj_a, global_dir=tmp_path / "global_a", project_dir=None)
+    eng_a.add("Memory from the remote machine", scope="global")
+    remote_work = eng_a.global_store.scope_dir / "memories" / "semantic" / "remote-work.md"
+    remote_work.write_text("remote semantic memory\n", encoding="utf-8")
+    remote_core = eng_a.global_store.scope_dir / "memories" / "core.md"
+    remote_core.write_text("remote core memory\n", encoding="utf-8")
+    assert (
+        eng_a.remote_sync(
+            scope="global",
+            init=True,
+            remote_url=str(bare_remote),
+            branch="main",
+        )["ok"]
+        is True
+    )
+
+    global_b = tmp_path / "global_b"
+    # Simulate an existing checkout before constructing the engine.
+    tracked = global_b / "memories" / "semantic" / "local-work.md"
+    tracked.parent.mkdir(parents=True, exist_ok=True)
+    tracked.write_text("local uncommitted tracked work\n", encoding="utf-8")
+    git = ["git", "-C", str(global_b)]
+    subprocess.run([*git, "init", "-b", "main"], check=True, capture_output=True, text=True)
+    subprocess.run([*git, "add", "--", str(tracked)], check=True, capture_output=True, text=True)
+    subprocess.run(
+        [
+            *git,
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "local",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    tracked.write_text("local uncommitted tracked work, edited\n", encoding="utf-8")
+    local_core = global_b / "memories" / "core.md"
+    local_core.write_text("local uncommitted core memory\n", encoding="utf-8")
+    head_before = subprocess.run(
+        [*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout
+    original_run = subprocess.run
+    git_calls: list[list[str]] = []
+
+    def record_run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        command = list(args[0]) if args and isinstance(args[0], list) else []
+        if command[:1] == ["git"]:
+            git_calls.append(command)
+        return original_run(*args, **kwargs)  # type: ignore[arg-type,no-any-return]
+
+    monkeypatch.setattr(subprocess, "run", record_run)
+    from agent_memory.engine import MemoryEngine
+
+    eng_b = MemoryEngine(cwd=proj_a, global_dir=global_b, project_dir=None)
+    result = eng_b.remote_sync(
+        scope="global", remote_url=str(bare_remote), branch="main", init=True
+    )
+
+    assert result["ok"] is False
+    assert result["error"] == "dirty_worktree"
+    assert tracked.read_text(encoding="utf-8") == "local uncommitted tracked work, edited\n"
+    assert local_core.read_text(encoding="utf-8") == "local uncommitted core memory\n"
+    assert not (global_b / "memories" / "semantic" / "remote-work.md").exists()
+    head_after = subprocess.run(
+        [*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+    ).stdout
+    assert head_after == head_before
+    assert not any(call[1:2] == ["fetch"] for call in git_calls)
+    assert not any(call[1:2] in (["checkout"], ["switch"]) for call in git_calls)
+
+
+@pytest.mark.parametrize("failed_git_command", ["fetch", "checkout"])
+def test_remote_sync_restores_local_files_after_initial_checkout_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failed_git_command: str
+) -> None:
+    """A failed initial fetch/switch must not strand moved local memories."""
+    from agent_memory.engine import MemoryEngine
+
+    bare_remote = tmp_path / "remote.git"
+    subprocess.run(
+        ["git", "init", "--bare", str(bare_remote)], check=True, capture_output=True, text=True
+    )
+    remote_source = tmp_path / "remote_source"
+    subprocess.run(
+        ["git", "init", "-b", "main", str(remote_source)],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    (remote_source / "remote.md").write_text("remote memory\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(remote_source), "add", "--", "remote.md"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(remote_source),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "remote",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(remote_source), "push", str(bare_remote), "main"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    global_dir = tmp_path / "global"
+    engine = MemoryEngine(cwd=proj, global_dir=global_dir, project_dir=None)
+    engine.add("Local memory must survive a failed remote checkout", scope="global")
+    local_memory = next((global_dir / "memories" / "semantic").glob("*.md"))
+    local_contents = local_memory.read_bytes()
+    local_config = global_dir / "config.yaml"
+    local_config.write_text("retrieval:\n  limit: 17\n", encoding="utf-8")
+
+    original_run = subprocess.run
+
+    def fail_one_git_command(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        command = list(args[0]) if args and isinstance(args[0], list) else []
+        if command[:1] == ["git"] and failed_git_command in command:
+            return subprocess.CompletedProcess(command, 1, stdout="", stderr="injected failure")
+        return original_run(*args, **kwargs)  # type: ignore[arg-type,no-any-return]
+
+    monkeypatch.setattr(subprocess, "run", fail_one_git_command)
+    result = engine.remote_sync(
+        scope="global", init=True, remote_url=str(bare_remote), branch="main"
+    )
+
+    assert result["ok"] is False
+    # A failed fetch surfaces as pull_failed; a failed checkout that leaves HEAD
+    # unborn is reported as a pull conflict (the temp index was never installed).
+    assert result["error"] == ("pull_failed" if failed_git_command == "fetch" else "pull_conflict")
+    assert "injected failure" in result["detail"]
+    assert local_memory.read_bytes() == local_contents
+    assert local_config.read_text(encoding="utf-8") == "retrieval:\n  limit: 17\n"
+    assert not (global_dir / "remote.md").exists()

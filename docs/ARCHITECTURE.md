@@ -327,7 +327,9 @@ query → [1] sync check → [2] understand → [3] candidates → [4] RRF fusio
 
 1. **Tier 1 — Agent-driven over MCP (default):** `memory_consolidate` (or `memory consolidate --schema-only`) returns the extraction instructions + JSON schema (`atoms` ≤ 10 with `type`/`summary`/`body`/`confidence`/`entities`, `open_loops`, `telemetry` with `used | ignored | harmful`). The host agent distills its own warm context window and submits structured atoms back. Zero extra API keys or subprocesses.
 2. **Tier 2 — Headless agent CLI fallback (`Stop` hook):** invokes the user's already-authenticated agent CLI headlessly (e.g. `claude -p --model haiku`, `droid exec`) or leaves the transcript queued for the next session's agent. Zero API keys.
-3. **Tier 3 — Optional lite API / Ollama endpoint** (`config.yaml` → `extractor.api_base_url`): for silent background watcher mode or bulk cold-start imports.
+3. **Tier 3 — Optional lite API / Ollama endpoint** (`~/.agent-memory/config.yaml` → `extractor.api_base_url`): for silent background watcher mode or bulk cold-start imports.
+
+Extractor selection is an operator trust boundary. Only the global/operator configuration may set `extractor.cli_command`, `extractor.api_base_url`, the key environment variable, or the API model. Project configuration is ignored for the entire `extractor` block, so a cloned repository cannot execute a local command or send transcripts and credentials to an attacker-controlled service. An explicitly supplied in-process `ExtractorConfig` must also set `trusted=True` before CLI/API extraction runs; otherwise consolidation uses the deterministic offline heuristic. API URLs require HTTPS except explicit loopback HTTP (`localhost`, `127.0.0.1`, `::1`), reject embedded URL credentials, and never follow redirects.
 
 A deterministic heuristic extractor (user preference statements, resolved errors, decisions, open TODOs) always runs as the final fallback, so consolidation works fully offline.
 
@@ -420,7 +422,7 @@ success_rate: 1.0           # updated from telemetry
 
 ## Security & secret redaction
 
-All storage is strictly local. In agent-driven MCP mode the memory server makes zero external network calls; optional headless CLI/API consolidation uses only the agent's existing credentials and can be disabled at any time.
+All storage is strictly local. In agent-driven MCP mode the memory server makes zero external network calls; optional headless CLI/API consolidation uses only operator-selected extractors and the agent's existing credentials and can be disabled at any time. Project configuration cannot select an extractor. Transcript-derived contradictions and telemetry can mutate only memory IDs authorized by the session's injected set. Filesystem boundaries reject path traversal, symlink escapes, and redirect-based credential forwarding. Python's regex engine has no portable timeout, so grep rejects nested variable-length repetitions, bounds pattern and line lengths, and caps caller-requested results; this is a conservative mitigation rather than a proof that every pathological regex is safe.
 
 **Redaction pipeline** (`redact_secrets`, regex-only, idempotent) runs before *any* content is persisted — transcript capture (L0) and memory writes (`upsert_record`) alike. Matched values are replaced with the literal `[REDACTED]`, keeping surrounding context (key name, quotes) readable:
 
@@ -452,7 +454,7 @@ The scanner is a false-positive/false-negative-prone heuristic, not a security b
 
 ## Configuration
 
-Per-scope `config.yaml` (global `~/.agent-memory/config.yaml`, project `<repo>/.agent-memory/config.yaml`; project values override global):
+Per-scope `config.yaml` (global `~/.agent-memory/config.yaml`, project `<repo>/.agent-memory/config.yaml`). Project values override global for embedding, retrieval, and flags, but never for `extractor`:
 
 ```yaml
 embedding:
