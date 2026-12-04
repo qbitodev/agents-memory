@@ -19,12 +19,11 @@ from agent_memory.store import ScopeStore
 
 DEFAULT_STALE_DAYS: Final = 90
 _INACTIVE: Final = ("archived", "staged")
-NEAR_DUPLICATE_JACCARD: Final = 0.75
 MAX_PAIRWISE_RECORDS: Final = 2000
 
 
-def near_duplicate_pairs(texts: list[tuple[str, list[str]]]) -> int | None:
-    """Count pairs at or above the L2 merge Jaccard threshold; ``None`` past the size cap."""
+def near_duplicate_pairs(texts: list[tuple[str, list[str]]], threshold: float) -> int | None:
+    """Count pairs at or above the Jaccard ``threshold``; ``None`` past the size cap."""
     if len(texts) > MAX_PAIRWISE_RECORDS:
         return None
     sets = [jaccard_token_set(text, entities) for text, entities in texts]
@@ -32,7 +31,7 @@ def near_duplicate_pairs(texts: list[tuple[str, list[str]]]) -> int | None:
         1
         for i, left in enumerate(sets)
         for right in sets[i + 1 :]
-        if jaccard_from_sets(left, right) >= NEAR_DUPLICATE_JACCARD
+        if jaccard_from_sets(left, right) >= threshold
     )
 
 
@@ -52,7 +51,11 @@ def _grouped(store: ScopeStore, column: str) -> dict[str, int]:
 
 
 def scope_stats(
-    store: ScopeStore, *, stale_days: int = DEFAULT_STALE_DAYS, now: datetime | None = None
+    store: ScopeStore,
+    *,
+    stale_days: int = DEFAULT_STALE_DAYS,
+    near_duplicate_jaccard: float = 0.75,
+    now: datetime | None = None,
 ) -> dict[str, Any]:
     """Return counts, lifecycle health and recall telemetry for one scope."""
     current = now or datetime.now(UTC)
@@ -105,7 +108,7 @@ def scope_stats(
             "stale": stale,
             "stale_days": stale_days,
             "staged": _grouped(store, "status").get("staged", 0),
-            "near_duplicates": near_duplicate_pairs(active_texts),
+            "near_duplicates": near_duplicate_pairs(active_texts, near_duplicate_jaccard),
         },
         "recall": {
             "used": labels["used"],

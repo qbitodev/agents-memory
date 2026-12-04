@@ -354,7 +354,7 @@ benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
   `memory add` / `memory_add`; semantic probe still open): measure near-duplicate rate in real
   sessions; choose exact-hash collapse vs semantic probe. Measurement
   shipped: `memory stats` reports `health.near_duplicates`, the active pairs
-  at the L2 merge Jaccard threshold (0.75) that exact-hash collapse lets
+  at the configured L2 merge Jaccard threshold (`l2_merge_jaccard_threshold`, default 0.75) that exact-hash collapse lets
   through. Decide the semantic probe once real vaults report this number.
 - **M2 Perspective-indexed memory (`observed_by`)**: prototype only.
 - **M3 Cascade erase**: revisit only if vectors/graph gain independent

@@ -109,3 +109,5 @@ def test_stats_counts_active_near_duplicate_pairs(engine) -> None:
     engine.forget(retired.id)
     health = engine.stats("project")["scopes"][0]["health"]
     assert health["near_duplicates"] == 1
+    engine.config.retrieval.l2_merge_jaccard_threshold = 0.99
+    assert engine.stats("project")["scopes"][0]["health"]["near_duplicates"] == 0
