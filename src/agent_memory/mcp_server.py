@@ -314,7 +314,10 @@ def memory_stats(scope: Literal["project", "global", "all"] = "all", stale_days:
 @mcp.tool()
 def memory_export(scope: Literal["project", "global", "all"] = "all") -> str:
     """Return a redacted JSONL bundle (header line + one memory per line) of eligible memories."""
-    return _engine().export_bundle(scope)
+    try:
+        return _engine().export_bundle(scope)
+    except ValueError as exc:
+        return json.dumps({"ok": False, "error": "invalid_input", "detail": str(exc)})
 
 
 @mcp.tool()

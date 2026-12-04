@@ -16,6 +16,7 @@ from typing import Any, Final
 from agent_memory.eligibility import is_eligible
 from agent_memory.models import MemoryRecord, utc_now_iso
 from agent_memory.redaction import redact_secrets
+from agent_memory.ttl import TTLValidationError, validate_expires_at, validate_ttl_policy
 
 BUNDLE_FORMAT: Final = "agent-memory-export"
 BUNDLE_VERSION: Final = 1
@@ -24,6 +25,19 @@ MAX_LINE_CHARS: Final = 1_000_000
 
 _TYPES: Final = frozenset({"semantic", "episodic", "procedural"})
 _CONFIDENCES: Final = frozenset({"user-stated", "agent-inferred", "verified"})
+
+
+def _portable_expiry(record: MemoryRecord) -> tuple[str | None, str]:
+    """Return a validated ``(expires_at, ttl_policy)``; free text never leaves the vault."""
+    try:
+        expires_at = validate_expires_at(record.expires_at)
+    except TTLValidationError:
+        expires_at = None
+    try:
+        ttl_policy = validate_ttl_policy(record.ttl_policy)
+    except TTLValidationError:
+        ttl_policy = "permanent"
+    return expires_at, ttl_policy
 
 
 def record_to_entry(record: MemoryRecord) -> dict[str, Any]:
@@ -38,8 +52,8 @@ def record_to_entry(record: MemoryRecord) -> dict[str, Any]:
         "categories": list(record.categories),
         "confidence": record.source.confidence,
         "created_at": record.created_at,
-        "expires_at": record.expires_at,
-        "ttl_policy": record.ttl_policy,
+        "expires_at": _portable_expiry(record)[0],
+        "ttl_policy": _portable_expiry(record)[1],
     }
 
 
@@ -85,8 +99,15 @@ def parse_entry(raw: Any) -> dict[str, Any]:
         "content": summary.strip() + ("\n" + body.strip() if body.strip() else ""),
         "type": memory_type,
         "scope": raw.get("scope") if raw.get("scope") in ("project", "global") else "project",
-        # Verification does not travel between vaults.
-        "confidence": "user-stated" if confidence == "verified" else confidence,
+        # Verification does not travel between vaults, and an imported skill is
+        # always a staged proposal so it can never replace local instructions.
+        "confidence": (
+            "agent-inferred"
+            if memory_type == "procedural"
+            else "user-stated"
+            if confidence == "verified"
+            else confidence
+        ),
         "entities": _str_list(raw.get("entities"), "entities"),
         "categories": _str_list(raw.get("categories"), "categories"),
         "expires_at": _optional_str(raw.get("expires_at"), "expires_at"),
