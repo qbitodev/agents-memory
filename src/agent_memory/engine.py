@@ -28,6 +28,7 @@ from agent_memory.consolidate import (
     run_gc,
 )
 from agent_memory.correction_surface import correct_memory
+from agent_memory.dedupe import find_exact_duplicate, split_content
 from agent_memory.disclosure import (
     DisclosureError,
     DisclosureTier,
@@ -35,7 +36,6 @@ from agent_memory.disclosure import (
     slice_memory_content,
     validate_memory_id,
 )
-from agent_memory.dedupe import find_exact_duplicate, split_content
 from agent_memory.embeddings import get_embedding_provider
 from agent_memory.graph_surface import inspect_memory_graph
 from agent_memory.grep_surface import MAX_RESULTS, grep_memories
