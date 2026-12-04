@@ -44,7 +44,7 @@ from ._store_query_budget import QueryCounter
 from ._store_sync import _sha256_file
 from .config import ensure_scope_layout
 from .core_ownership import reconcile_core_ownership
-from .eligibility import is_eligible
+from .eligibility import expiry_has_elapsed, is_eligible
 from .embeddings import EmbeddingProvider, HashEmbeddingProvider
 from .models import (
     MemoryRecord,
@@ -169,6 +169,7 @@ class ScopeStore:
             check_same_thread=False,
         )
         self.conn.row_factory = sqlite3.Row
+        self.conn.create_function("expiry_has_elapsed", 3, expiry_has_elapsed)
         _store_schema.configure_connection(self.conn)
         self._vec_available = _store_schema.attempt_sqlite_vec(self.conn)
         self._vector_cache: dict[str, tuple[str, list[float], float]] = {}
@@ -512,16 +513,16 @@ class ScopeStore:
     get_related_entities = _store_queries.get_related_entities
 
     def recall_by_entity(self, entity: str, limit: int = 20) -> list[MemoryRecord]:
-        """Return all non-archived, non-staged records tagging ``entity``."""
+        """Return active, unexpired records tagging ``entity``."""
         return self.recall_by_entities([entity], limit=limit).get(entity.strip(), [])
 
     def recall_by_entities(
-        self, entities: Sequence[str], limit: int = 20
+        self, entities: Sequence[str], limit: int = 20, *, include_expired: bool = False
     ) -> dict[str, list[MemoryRecord]]:
         """Fetch entity candidates in batches, with an independent limit per entity."""
         needles = list(dict.fromkeys(entity.strip() for entity in entities if entity.strip()))
         out: dict[str, list[MemoryRecord]] = {}
-        chunk = min(500, self.conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 1)
+        chunk = min(500, self.conn.getlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER) - 2)
         for start in range(0, len(needles), chunk):
             batch = needles[start : start + chunk]
             values = ", ".join("(?)" for _ in batch)
@@ -535,12 +536,14 @@ class ScopeStore:
                     WHERE status NOT IN ('archived', 'staged')
                       AND superseded_by IS NULL
                       AND entities LIKE '%"' || requested.needle || '"%'
+                      AND (? OR (expires_at IS NULL AND ttl_policy = 'permanent')
+                           OR NOT expiry_has_elapsed(expires_at, ttl_policy, created_at))
                     ORDER BY created_at DESC, rowid
                     LIMIT ?
                 )
                 ORDER BY requested.needle, m.created_at DESC, m.rowid
                 """,
-                (*batch, int(limit)),
+                (*batch, include_expired, int(limit)),
             )
             # Preserve exact JSON membership checks after the per-entity SQL limit.
             for row in rows:

@@ -72,8 +72,8 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
   - `search_fts(self, query: str, type_filter: str | None = None, limit: int = 30) -> list[tuple[MemoryRecord, float]]`:
     - Runs FTS5 BM25 query (sanitizing FTS5 special characters safely) with `status NOT IN ('archived', 'staged') AND superseded_by IS NULL`.
   - `get_related_entities(self, entities: list[str], limit: int = 10) -> list[str]`: 1-hop expansion from `entity_graph`; only content from eligible (non-staged, non-archived, non-superseded) records contributes.
-  - `recall_by_entity(self, entity: str, limit: int = 20) -> list[MemoryRecord]`
-  - `recall_by_entities(self, entities: Sequence[str], limit: int = 20) -> dict[str, list[MemoryRecord]]`: batched entity recall with a separate limit for each entity.
+  - `recall_by_entity(self, entity: str, limit: int = 20) -> list[MemoryRecord]`: active entity recall, excluding expired records.
+  - `recall_by_entities(self, entities: Sequence[str], limit: int = 20, *, include_expired: bool = False) -> dict[str, list[MemoryRecord]]`: batched entity recall with a separate limit for each entity, applied after expiry filtering by default.
   - `upsert_embedding(self, memory_id: str, vector: list[float], *, space: EmbeddingSpace | None = None, content_fingerprint: str | None = None) -> None`
   - `refresh_embeddings(self) -> int`, `refresh_embedding(self, record: MemoryRecord) -> bool`
   - `current_embedding_space(self) -> EmbeddingSpace | None`, `embedding_status(self) -> dict[str, Any]`

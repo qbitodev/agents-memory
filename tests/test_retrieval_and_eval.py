@@ -167,6 +167,41 @@ def test_entity_recall_preserves_per_entity_limits_and_exact_membership(tmp_path
     assert [record.id for record in recalled["topic:other"]] == [newer.id, older.id]
 
 
+@pytest.mark.parametrize(
+    ("expires_at", "ttl_policy"),
+    [("2000-01-01T00:00:00Z", "permanent"), (None, "1d")],
+    ids=["explicit-expiry", "relative-ttl"],
+)
+def test_entity_recall_excludes_expired_records_before_limiting(
+    tmp_path: Path, expires_at: str | None, ttl_policy: str
+) -> None:
+    engine = MemoryEngine(
+        cwd=tmp_path, global_dir=tmp_path / "global", project_dir=tmp_path / "project"
+    )
+    entity = "topic:rollout"
+    current = _record("Current rollout guideline", entities=[entity], created_at=_iso(3))
+    current.expires_at = _iso(-3)
+    expired = _record("Expired rollout guideline", entities=[entity], created_at=_iso(2))
+    expired.expires_at = expires_at
+    expired.ttl_policy = ttl_policy
+
+    store = engine.target_store()
+    try:
+        store.upsert_record(current)
+        store.upsert_record(expired)
+        assert_memory_invariants(engine)
+
+        for limit in (1, 2):
+            assert [record.summary for record in engine.recall(entity, limit)["records"]] == [
+                current.summary
+            ]
+        recalled = store.recall_by_entities([entity], limit=1, include_expired=True)
+        assert [record.summary for record in recalled[entity]] == [expired.summary]
+    finally:
+        for scope_store in engine.active_stores():
+            scope_store.close()
+
+
 def test_hybrid_search_project_scope_boost_and_recency_decay(tmp_path: Path):
     from agent_memory.store import ScopeStore
 
