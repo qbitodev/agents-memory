@@ -398,6 +398,15 @@ def _created_sort_key(value: str | None) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def _body_block_contained(victim_body: str | None, keeper_body: str | None) -> bool:
+    """True when the victim's non-blank lines appear contiguously, whole-line, in the keeper."""
+    victim = "\n".join(ln.strip() for ln in (victim_body or "").splitlines() if ln.strip())
+    if not victim:
+        return True
+    keeper = "\n".join(ln.strip() for ln in (keeper_body or "").splitlines() if ln.strip())
+    return f"\n{victim}\n" in f"\n{keeper}\n"
+
+
 def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int, int]:
     """Merge near-duplicate active records (same type, extremely high similarity).
 
@@ -469,11 +478,7 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int
                     keeper.extra_provenance = list(keeper.extra_provenance) + [
                         {"merged_duplicate": victim.id, "merged_at": utc_now_iso()}
                     ]
-                    keeper_lines = {line.strip() for line in (keeper.body or "").splitlines()}
-                    victim_lines = [
-                        ln.strip() for ln in (victim.body or "").splitlines() if ln.strip()
-                    ]
-                    if any(line not in keeper_lines for line in victim_lines):
+                    if not _body_block_contained(victim.body, keeper.body):
                         keeper.body = (
                             (keeper.body or "").strip() + "\n" + (victim.body or "").strip()
                         )
