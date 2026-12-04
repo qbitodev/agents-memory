@@ -89,6 +89,7 @@ def test_unreadable_markdown_does_not_block_add(engine, capsys) -> None:
     first = _cli_add(capsys, "Keep builds reproducible")
     bad = engine.project_store.scope_dir / "memories" / "semantic" / "broken.md"
     bad.write_bytes(b"---\nid: \xff\xfe\n---\n")
+    engine.project_store.sync()
     assert _cli_add(capsys, "Keep builds reproducible")["id"] == first["id"]
     (engine.project_store.scope_dir / first["rel_path"]).unlink()
     assert _cli_add(capsys, "Keep builds reproducible")["duplicate"] is False
