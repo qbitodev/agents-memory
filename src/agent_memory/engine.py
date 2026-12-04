@@ -179,7 +179,7 @@ class MemoryEngine:
                 filters=filters,
                 category=category,
             )
-            return apply_abstention(results, query, min_coverage)[:limit]
+            return apply_abstention(results, query, min_coverage)[: max(1, limit)]
 
     def search_formatted(
         self,

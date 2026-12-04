@@ -86,3 +86,7 @@ def test_mcp_min_coverage_reports_abstention(engine, monkeypatch: pytest.MonkeyP
     assert "uv" in mcp_server.memory_search("install with uv", min_coverage=0.5)
     error = json.loads(mcp_server.memory_search("uv", min_coverage=3))
     assert error["error"] == "invalid_search_input"
+
+
+def test_min_coverage_keeps_hybrid_search_limit_clamp(engine) -> None:
+    assert len(engine.search("uv", limit=0, min_coverage=0.5)) == len(engine.search("uv", limit=0))
