@@ -212,6 +212,8 @@ def test_eval_dataset_end_to_end_meets_quality_targets(tmp_path: Path):
     turns = metrics["pack_suite"]["turns"]
     assert turns, "pack suite must expose per-turn rankings for MRR"
     reciprocal = []
+    assert metrics["pack_suite"]["mrr_at_5"] >= 0.8, metrics["pack_suite"]["mrr_at_5"]
+    assert metrics["pack_suite"]["recall_at_5_by_tag"]["paraphrase"]["n"] >= 10
     sweep = {row["min_coverage"]: row for row in metrics["abstention_sweep"]}
     assert sweep[None]["abstention_rate"] == 0.0
     assert sweep[0.5]["abstention_rate"] >= 0.75 and sweep[0.5]["recall_at_5_mean"] >= 0.9

@@ -273,6 +273,19 @@ def format_markdown(metrics: dict[str, Any]) -> str:
         f"- default suite passed: {metrics['default_suite']['passed']}; "
         f"pack suite passed: {str(metrics['pack_suite']['passed']).lower()}"
     )
+    pack = metrics.get("pack_suite") or {}
+    by_tag = {
+        tag: row for tag, row in (pack.get("recall_at_5_by_tag") or {}).items() if row["n"] >= 3
+    }
+    if by_tag:
+        lines += [
+            "",
+            f"## Pack Recall@5 by tag (n >= 3, reported only; MRR@5 {pack.get('mrr_at_5')})",
+            "",
+            "| Tag | n | Recall@5 |",
+            "|---|---|---|",
+        ]
+        lines += [f"| {tag} | {row['n']} | {row['recall']:.2f} |" for tag, row in by_tag.items()]
     sweep = metrics.get("abstention_sweep") or []
     if sweep:
         lines += [

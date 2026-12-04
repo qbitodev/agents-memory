@@ -454,6 +454,8 @@ def run_eval(
     precision_num = 0
     precision_den = 0
     abstained: list[bool] = []
+    tag_hits: dict[str, list[bool]] = {}
+    reciprocal_ranks: list[float] = []
 
     try:
         for fixture in fixtures:
@@ -491,6 +493,17 @@ def run_eval(
             )
             if intent in family_hits:
                 family_hits[intent].append(hit)
+            for tag in fixture.get("tags") or []:
+                tag_hits.setdefault(str(tag), []).append(hit)
+            first = next(
+                (
+                    rank
+                    for rank, result in enumerate(top, start=1)
+                    if _matches_any_expected(result.record, expected)
+                ),
+                None,
+            )
+            reciprocal_ranks.append(1.0 / first if first else 0.0)
 
             if top:
                 relevant = sum(
@@ -538,6 +551,15 @@ def run_eval(
             "precision_at_5": round(precision_at_5, 4),
             "p95_latency_ms": round(p95_latency_ms, 2),
             "num_fixtures": len(fixtures),
+            "mrr_at_5": (
+                round(sum(reciprocal_ranks) / len(reciprocal_ranks), 4)
+                if reciprocal_ranks
+                else None
+            ),
+            "recall_at_5_by_tag": {
+                tag: {"recall": round(sum(1.0 for h in hits if h) / len(hits), 4), "n": len(hits)}
+                for tag, hits in sorted(tag_hits.items())
+            },
             "abstention_rate": (
                 round(sum(1.0 for a in abstained if a) / len(abstained), 4) if abstained else None
             ),
