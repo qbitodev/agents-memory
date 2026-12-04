@@ -411,9 +411,60 @@ def test_gc_near_duplicate_refreshes_merged_tokens(tmp_path: Path) -> None:
         _add(store, "chain_b", summary, body="iota"),
         _add(store, "chain_c", summary, body="iota kappa"),
     ]
-    assert _merge_near_duplicates(store, records) == (3, 0)
+    assert _merge_near_duplicates(store, records) == (2, 0)
+    assert store.get_record("chain_b").status == "archived"
     assert store.get_record("chain_c").status == "archived"
     assert "kappa" in store.get_record("chain_a").body
+    assert_all_invariants(store)
+
+
+def test_gc_merge_never_revives_merged_duplicate(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    for memory_id in ("mem_a", "mem_b", "mem_c"):
+        _add(store, memory_id, "Prefer uv over pip for installing dev dependencies")
+
+    metrics = run_gc(store, archive_days=90)
+
+    assert metrics["merged"] == 2
+    assert store.get_record("mem_a").status != "archived"
+    for memory_id in ("mem_b", "mem_c"):
+        victim = store.get_record(memory_id)
+        assert victim.status == "archived"
+        assert victim.superseded_by == "mem_a"
+    assert_all_invariants(store)
+
+
+def test_gc_merge_stops_comparing_record_once_it_loses(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    summary = "Pin ruff to the version in uv.lock before formatting"
+    _add(store, "loser", summary)
+    _add(store, "winner", summary, version=2)
+    _add(store, "later", summary)
+
+    metrics = run_gc(store, archive_days=90)
+
+    assert metrics["merged"] == 2
+    assert store.get_record("winner").status != "archived"
+    for memory_id in ("loser", "later"):
+        victim = store.get_record(memory_id)
+        assert victim.status == "archived"
+        assert victim.superseded_by == "winner"
+    assert_all_invariants(store)
+
+
+def test_gc_merge_never_revives_stale_archived_record(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    summary = "Deploy failed because the staging database migration timed out"
+    _add(store, "stale", summary, type="episodic", created_at=_old(200), version=5)
+    _add(store, "fresh", summary, type="episodic", created_at=_old(1))
+
+    metrics = run_gc(store, archive_days=90)
+
+    assert metrics["archived"] == 1
+    assert metrics["merged"] == 0
+    assert store.get_record("stale").status == "archived"
+    fresh = store.get_record("fresh")
+    assert fresh.status != "archived" and fresh.superseded_by is None
     assert_all_invariants(store)
 
 

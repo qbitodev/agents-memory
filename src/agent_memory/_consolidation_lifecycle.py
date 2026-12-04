@@ -367,7 +367,7 @@ def run_gc(store: Any, archive_days: int = 90) -> dict[str, int]:
     for record in active:
         if _is_stale(record, cutoff):
             try:
-                store.archive_record(record.id)
+                _archive_in_place(store, record)
                 metrics["archived"] += 1
             except Exception:
                 pass
@@ -427,10 +427,10 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int
             by_type.setdefault(record.type, []).append(record)
     for group in by_type.values():
         for index, record in enumerate(group):
-            if record.superseded_by or record.status == "archived":
-                continue
             for other in group[index + 1 :]:
-                if other.superseded_by or other.status == "archived":
+                if _is_retired(record):
+                    break
+                if _is_retired(other):
                     continue
                 findings = findings_for(record) or findings_for(other)
                 if findings:
@@ -465,7 +465,7 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int
                         )
                     try:
                         store.upsert_record(keeper)
-                        store.archive_record(victim.id, superseded_by=keeper.id)
+                        _archive_in_place(store, victim, superseded_by=keeper.id)
                         merged += 1
                     except Exception:
                         pass
@@ -473,6 +473,17 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int
                         invalidate(keeper)
                         invalidate(victim)
     return merged, quarantined
+
+
+def _is_retired(record: MemoryRecord) -> bool:
+    return record.status == "archived" or bool(record.superseded_by)
+
+
+def _archive_in_place(store: Any, record: MemoryRecord, superseded_by: str | None = None) -> None:
+    """Archive ``record`` in the store and mirror it on the in-memory copy GC keeps using."""
+    store.archive_record(record.id, superseded_by=superseded_by)
+    record.status = "archived"
+    record.superseded_by = superseded_by
 
 
 def _choose_keeper(a: MemoryRecord, b: MemoryRecord) -> tuple[MemoryRecord, MemoryRecord]:
