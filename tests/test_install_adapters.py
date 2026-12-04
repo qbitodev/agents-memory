@@ -25,6 +25,7 @@ from agent_memory.install import (
     build_mcp_entry,
     check_all,
     install_all,
+    quote_command,
     uninstall_all,
 )
 
@@ -451,6 +452,54 @@ def test_uninstall_removes_only_agent_memory(home: Path) -> None:
     hooks = json.loads(settings.read_text(encoding="utf-8"))["hooks"]["SessionStart"]
     commands = [h["command"] for e in hooks for h in e["hooks"]]
     assert commands == ["user-hook --start"]
+
+
+def _claude_hook_commands(home: Path) -> dict[str, list[str]]:
+    settings = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+    return {
+        event: [h["command"] for e in entries for h in e["hooks"]]
+        for event, entries in settings.get("hooks", {}).items()
+    }
+
+
+def test_custom_cli_command_hooks_are_replaced_and_uninstalled(home: Path) -> None:
+    """Hooks installed with a --cli-command path lacking "memory" stay ours.
+
+    Reinstalling replaces them instead of appending duplicates, install --check
+    sees them, and uninstall removes them.
+    """
+    for cli in ("/opt/tools/runner", "C:/Program Files/tools/runner.exe"):
+        install_all(home=home, cli_command=cli, agents=["claude-code"])
+        second = install_all(home=home, cli_command=cli, agents=["claude-code"])
+        assert not second[0].hooks_written
+        commands = _claude_hook_commands(home)
+        assert commands == {
+            "SessionStart": [f"{quote_command(cli)} hook session-start"],
+            "Stop": [f"{quote_command(cli)} hook stop --async-consolidation"],
+        }
+        assert check_all(home=home, agents=["claude-code"])[0]["hooks"] == "installed"
+
+        reports = uninstall_all(home=home, agents=["claude-code"])
+        assert reports[0].hooks_written
+        assert _claude_hook_commands(home) == {}
+
+
+def test_custom_cli_command_keeps_lookalike_user_hooks(home: Path) -> None:
+    """Only the exact installed hook shape is claimed; similar user hooks survive."""
+    user_hooks = ["runner hook stop --verbose", "deploy hook stopwatch", "runner hook  stop"]
+    (home / ".claude" / "settings.json").write_text(
+        json.dumps(
+            {
+                "hooks": {
+                    "Stop": [{"hooks": [{"type": "command", "command": c} for c in user_hooks]}]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    install_all(home=home, cli_command="/opt/tools/runner", agents=["claude-code"])
+    uninstall_all(home=home, agents=["claude-code"])
+    assert _claude_hook_commands(home) == {"Stop": user_hooks}
 
 
 def test_uninstall_toml_agents(home: Path) -> None:

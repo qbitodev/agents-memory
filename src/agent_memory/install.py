@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import sys
 from dataclasses import dataclass, field
@@ -43,6 +44,10 @@ HOOK_EVENTS = ("session-start", "stop")
 #: Agent configuration event name -> CLI hook event name.
 AGENT_HOOK_EVENTS = {"SessionStart": "session-start", "Stop": "stop"}
 HOOK_TIMEOUT_SECONDS = 20
+#: The exact hook command shape ``install_agent`` writes, whatever the CLI path.
+_INSTALLED_HOOK_COMMAND = re.compile(
+    r'(?:"[^"]*"|\S+) hook (?:session-start|stop(?: --async-consolidation)?)'
+)
 
 MCP_DESCRIPTION = (
     "Agent Memory - local-first cross-agent memory (Markdown source of truth + "
@@ -405,7 +410,14 @@ def _write_mcp_json(path: Path, key: str, entry: dict[str, Any], dry_run: bool) 
 
 
 def _is_agent_memory_hook(command: str) -> bool:
-    """True when a hook command belongs to Agent Memory (so it can be replaced)."""
+    """True when a hook command belongs to Agent Memory (so it can be replaced).
+
+    Matches the exact command ``install_agent`` writes, so hooks installed with a
+    custom ``--cli-command`` path are recognized too, plus any hook command that
+    names ``memory`` and runs one of its hook events.
+    """
+    if _INSTALLED_HOOK_COMMAND.fullmatch(command.strip()):
+        return True
     lowered = command.lower()
     if "memory" not in lowered:
         return False
