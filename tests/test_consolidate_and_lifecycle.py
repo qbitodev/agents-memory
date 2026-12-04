@@ -550,3 +550,24 @@ def test_gc_merge_keeps_victim_body_when_keeper_body_repeats_summary(tmp_path: P
     assert keeper.id == "mem_a"
     assert "quickly" in keeper.body
     assert_all_invariants(store)
+
+
+def test_gc_merge_tolerates_mixed_naive_and_aware_timestamps(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    summary = "Prefer uv over pip for installing dev dependencies"
+    _add(store, "mem_a", summary, created_at="2026-01-01T05:00:00")
+    _add(store, "mem_b", summary, created_at="2026-01-01T03:00:00+00:00")
+
+    assert run_gc(store, archive_days=90)["merged"] == 1
+    assert [r.id for r in store.list_records() if r.status != "archived"] == ["mem_b"]
+
+
+def test_gc_merge_keeps_victim_line_that_is_only_a_substring(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    summary = "Serve the local preview app on the documented default port"
+    _add(store, "mem_a", summary, body="port 8080")
+    _add(store, "mem_b", summary, body="port 80")
+
+    assert run_gc(store, archive_days=90)["merged"] == 1
+    keeper = next(r for r in store.list_records() if r.status != "archived")
+    assert {line.strip() for line in keeper.body.splitlines()} >= {"port 8080", "port 80"}

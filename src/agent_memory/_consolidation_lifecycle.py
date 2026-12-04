@@ -391,6 +391,13 @@ def _is_stale(record: MemoryRecord, cutoff: datetime) -> bool:
     return anchor is not None and anchor < cutoff and record.recall_count == 0
 
 
+def _created_sort_key(value: str | None) -> datetime:
+    parsed = _iso_to_datetime(value)
+    if parsed is None:
+        return datetime.min.replace(tzinfo=UTC)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
 def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int, int]:
     """Merge near-duplicate active records (same type, extremely high similarity).
 
@@ -427,9 +434,7 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int
             by_type.setdefault(record.type, []).append(record)
     for group in by_type.values():
         group.sort(key=lambda item: item.id)
-        group.sort(
-            key=lambda item: _iso_to_datetime(item.created_at) or datetime.min.replace(tzinfo=UTC)
-        )
+        group.sort(key=lambda item: _created_sort_key(item.created_at))
         group.sort(key=lambda item: (item.recall_count, item.version), reverse=True)
         for index, record in enumerate(group):
             for other in group[index + 1 :]:
@@ -464,8 +469,11 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int
                     keeper.extra_provenance = list(keeper.extra_provenance) + [
                         {"merged_duplicate": victim.id, "merged_at": utc_now_iso()}
                     ]
-                    victim_body = (victim.body or "").strip()
-                    if victim_body and victim_body not in (keeper.body or ""):
+                    keeper_lines = {line.strip() for line in (keeper.body or "").splitlines()}
+                    victim_lines = [
+                        ln.strip() for ln in (victim.body or "").splitlines() if ln.strip()
+                    ]
+                    if any(line not in keeper_lines for line in victim_lines):
                         keeper.body = (
                             (keeper.body or "").strip() + "\n" + (victim.body or "").strip()
                         )
