@@ -7,6 +7,10 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- **MCP parity**: `memory_explain`, `memory_graph` (read-only; recording
+  recommendations stays CLI-only) and `memory_categories` expose the matching
+  CLI commands to agents. `memory_explain` withholds the summary and
+  transcript excerpts of quarantined records.
 - **`memory stats`** / `memory_stats`: read-only per-scope counts by type,
   level, status and top-level category; health counts (expired, stale after
   `--stale-days`, default 90, and staged); and recall telemetry
