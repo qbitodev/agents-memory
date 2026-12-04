@@ -1087,7 +1087,7 @@ class ScopeStore:
         """
         try:
             text = abs_path.read_text(encoding="utf-8")
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return False
         try:
             record = MemoryRecord.from_markdown(text, rel_path=rel)
