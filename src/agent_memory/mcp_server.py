@@ -492,7 +492,13 @@ def memory_graph(
     direction: Literal["in", "out", "both"] = "both",
 ) -> str:
     """Inspect derived memory-link edges (read-only): with ``id``, that record's scoped edges in ``direction`` plus automatic neighbors and dangling authored links; without it, a scope-wide summary."""
-    result = _engine().graph(id, scope=scope, direction=direction)
+    eng = _engine()
+    result = eng.graph(id, scope=scope, direction=direction)
+    for node in result.get("nodes", []):
+        # Staged nodes are unapproved; their text must not reach the agent context.
+        if node.get("status") == "staged":
+            node.pop("summary", None)
+            node["withheld"] = ["summary"]
     return json.dumps(result, indent=2, default=str)
 
 
