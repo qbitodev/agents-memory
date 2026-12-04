@@ -81,3 +81,13 @@ def test_fresh_index_and_missing_project_scope(tmp_path: Path, monkeypatch) -> N
     monkeypatch.setattr(mcp_server, "_engine", lambda: solo)
     assert json.loads(mcp_server.memory_categories(scope="project"))["ok"] is False
     solo.global_store.close()
+
+
+def test_unreadable_file_does_not_block_inspection(engine) -> None:
+    rec = engine.add("Still explainable", categories=["ops"])
+    bad = engine.project_store.scope_dir / "memories" / "semantic" / "broken.md"
+    bad.write_bytes(b"---\nid: \xff\xfe\n---\n")
+    assert json.loads(mcp_server.memory_explain(rec.id))["id"] == rec.id
+    assert json.loads(mcp_server.memory_categories())["ok"] is True
+    bad.unlink()
+    engine.project_store.sync()

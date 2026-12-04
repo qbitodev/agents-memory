@@ -73,6 +73,14 @@ from agent_memory.store import ScopeStore, tokenize_entities_and_terms
 from agent_memory.ttl import TTLValidationError, validate_expires_at, validate_ttl_policy
 
 
+def _sync_readable(store: ScopeStore) -> None:
+    """Reconcile ``store`` for a read; one unreadable file must not hide the rest."""
+    try:
+        store.sync()
+    except (OSError, UnicodeDecodeError):
+        pass
+
+
 class MemoryEngine:
     """Unified interface for project + global memory stores, retrieval, and lifecycle."""
 
@@ -253,7 +261,7 @@ class MemoryEngine:
             return {"ok": False, "error": "scope_unavailable", "scope": "project"}
         result: dict[str, Any] = {"ok": True, "scopes": []}
         for store in self.active_stores(scope=scope):
-            store.sync()
+            _sync_readable(store)
             nodes = category_namespace(store, prefix)
             result["scopes"].append({"scope": store.scope, "nodes": nodes, "count": len(nodes)})
         if not result["scopes"]:
@@ -903,7 +911,7 @@ class MemoryEngine:
 
     def explain(self, memory_id: str) -> dict[str, Any] | None:
         for store in self.active_stores():
-            store.sync()
+            _sync_readable(store)
             rec = store.get_record(memory_id)
             if rec is not None:
                 transcript_line: dict[str, Any] | None = None
