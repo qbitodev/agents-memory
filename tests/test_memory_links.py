@@ -31,6 +31,7 @@ import math
 import os
 import sqlite3
 import subprocess
+from operator import mul
 from pathlib import Path
 from typing import Any
 
@@ -353,6 +354,42 @@ def test_automatic_threshold_is_inclusive_and_excludes_below(tmp_path: Path) -> 
     _add(store, _record("mem_exact", "Exactly 65"))
     _add(store, _record("mem_below", "Just below"))
     assert _neighbor_ids(store, "mem_source") == ["mem_exact"]
+
+
+def test_automatic_threshold_preserves_legacy_rounding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The legacy cosine is exactly 0.65, but replacing its dot product with
+    # sumprod would round down to 0.6499999999999999 on Python 3.12.
+    source = [-0.9861627754704552, 0.16577991517795101]
+    target = [-0.7669876325455665, -0.6416618825535354]
+    denom = math.sqrt(sum(map(mul, source, source))) * math.sqrt(sum(map(mul, target, target)))
+    legacy_score = sum(map(mul, source, target)) / denom
+    assert legacy_score == memory_links.AUTOMATIC_THRESHOLD
+
+    provider = ScriptedProvider({"Source fact": source, "Target fact": target})
+    monkeypatch.setattr("agent_memory.engine.get_embedding_provider", lambda _config: provider)
+    engine = MemoryEngine(
+        cwd=tmp_path, project_dir=tmp_path / "project", global_dir=tmp_path / "global"
+    )
+    store = engine.target_store()
+    try:
+        _add(store, _record("mem_source", "Source fact"))
+        _add(store, _record("mem_target", "Target fact"))
+
+        def outgoing() -> list[tuple[str, float]]:
+            return [
+                (row["target_id"], row["score"])
+                for row in store.get_automatic_neighbors("mem_source")
+            ]
+
+        assert outgoing() == [("mem_target", legacy_score)]
+        store._refresh_touched_memory_links({"mem_source", "mem_target"})
+        assert outgoing() == [("mem_target", legacy_score)]
+        assert_memory_invariants(engine)
+    finally:
+        store.close()
+        engine.global_store.close()
 
 
 def test_automatic_ties_break_by_target_id(tmp_path: Path) -> None:

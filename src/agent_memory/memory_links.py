@@ -25,7 +25,7 @@ import math
 import re
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from operator import mul
 from typing import TYPE_CHECKING, Any
@@ -532,6 +532,38 @@ def _fresh_vector_rows(
     return fresh
 
 
+def _legacy_cosine(a: list[float], b: list[float], norm_a: float, norm_b: float) -> float:
+    return float(sum(map(mul, a, b))) / (norm_a * norm_b)
+
+
+def _automatic_pair_scorer(
+    dimensions: int,
+) -> Callable[[list[float], list[float], float, float], float]:
+    """Return exact scores for potential links and a sentinel for clear misses."""
+    sumprod: Callable[[list[float], list[float]], float] | None = getattr(math, "sumprod", None)
+    if sumprod is None:
+        return _legacy_cosine
+
+    # Cauchy-Schwarz bounds the sum of absolute products by the norm product.
+    # Leave room for rounding in both dot products; use the original score
+    # for any potential hit so the threshold, ties and stored scores stay exact.
+    cutoff = AUTOMATIC_THRESHOLD - 8 * dimensions * math.ulp(1.0)
+    rejected = -math.inf
+
+    def score(a: list[float], b: list[float], norm_a: float, norm_b: float) -> float:
+        denom = norm_a * norm_b
+        if (
+            sumprod(a, b) < cutoff * denom
+            # Only use the bound when squared norms are well within float range.
+            and 2.0**-500 <= norm_a <= 2.0**500
+            and 2.0**-500 <= norm_b <= 2.0**500
+        ):
+            return rejected
+        return float(sum(map(mul, a, b))) / denom
+
+    return score
+
+
 def _automatic_edges(store: ScopeStore) -> list[DerivedEdge]:
     """Compute the bounded automatic-neighbor selection for one scope."""
     space = store.current_embedding_space()
@@ -594,6 +626,7 @@ def _automatic_edges(store: ScopeStore) -> list[DerivedEdge]:
         pair_cache = {}
         store._pair_cosine_cache = pair_cache
 
+    score_pair = _automatic_pair_scorer(int(space.dimensions))
     ranked: dict[str, list[tuple[float, str]]] = defaultdict(list)
     for u_id, v_id in undirected_pairs:
         _u_record, u_vector, u_norm, u_fp = by_id[u_id]
@@ -603,8 +636,7 @@ def _automatic_edges(store: ScopeStore) -> list[DerivedEdge]:
         cache_key = (space.key, u_id, u_seq, v_id, v_seq)
         score = pair_cache.get(cache_key)
         if score is None:
-            dot = float(sum(map(mul, u_vector, v_vector)))
-            score = dot / (u_norm * v_norm)
+            score = score_pair(u_vector, v_vector, u_norm, v_norm)
             pair_cache[cache_key] = score
         if not math.isfinite(score) or score < AUTOMATIC_THRESHOLD:
             continue

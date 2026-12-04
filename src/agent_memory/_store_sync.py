@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import math
 import time
-from operator import mul
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -254,6 +253,7 @@ def _refresh_touched_memory_links(self: ScopeStore, touched_ids: set[str]) -> No
             record.id: (record, vector, norm, fingerprint)
             for record, vector, norm, fingerprint in candidates
         }
+        score_pair = memory_links._automatic_pair_scorer(int(space.dimensions))
         auto_edges: list[Any] = []
         touched_sources = [source_id for source_id in ids if source_id in by_id]
         for source_id in touched_sources:
@@ -265,11 +265,7 @@ def _refresh_touched_memory_links(self: ScopeStore, touched_ids: set[str]) -> No
             ):
                 if not (source_entities & memory_links.normalized_entities(target_record)):
                     continue
-                dot = float(sum(map(mul, source_vector, target_vector)))
-                denom = source_norm * target_norm
-                if denom <= 0:
-                    continue
-                score = dot / denom
+                score = score_pair(source_vector, target_vector, source_norm, target_norm)
                 if not math.isfinite(score) or score < memory_links.AUTOMATIC_THRESHOLD:
                     continue
                 ranked.append((score, target_id))
