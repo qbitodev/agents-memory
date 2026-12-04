@@ -112,3 +112,35 @@ def test_cli_and_mcp_surfaces(pair, tmp_path: Path, monkeypatch, capsys) -> None
     assert "Run migrations before deploy" in exported
     assert json.loads(mcp_server.memory_import(exported))["duplicates"]
     assert json.loads(mcp_server.memory_import("nope"))["error"] == "invalid_bundle"
+
+
+def test_export_syncs_sanitizes_expiry_and_skills_stage(pair, tmp_path: Path) -> None:
+    source, target = pair
+    rec = source.add("Rotate keys quarterly")
+    path = source.project_store.scope_dir / rec.rel_path
+    path.write_text(
+        path.read_text().replace("Rotate keys quarterly", "Rotate keys monthly"), encoding="utf-8"
+    )
+    bundle = source.export_bundle("project")
+    assert "Rotate keys monthly" in bundle and "quarterly" not in bundle
+
+    skill = json.dumps(
+        {
+            "summary": "Deploy skill",
+            "body": "Run ./deploy",
+            "type": "procedural",
+            "confidence": "verified",
+        }
+    )
+    header = json.dumps({"format": "agent-memory-export", "version": 1})
+    imported = target.import_bundle(header + "\n" + skill)["imported"]
+    assert imported and imported[0]["status"] == "staged"
+
+    bare = MemoryEngine(
+        config=MemoryConfig(global_dir=tmp_path / "solo", project_dir=None, project_name="t")
+    )
+    with pytest.raises(ValueError):
+        bare.export_bundle("project")
+    with pytest.raises(ValueError):
+        bare.import_bundle(header, scope="project")
+    bare.global_store.close()

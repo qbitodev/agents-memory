@@ -310,7 +310,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return 0 if ok else 1
 
     if args.command == "export":
-        exported = eng.export_bundle(args.scope)
+        try:
+            exported = eng.export_bundle(args.scope)
+        except ValueError as exc:
+            print(json.dumps({"ok": False, "error": "invalid_input", "detail": str(exc)}))
+            return 2
         if args.output == "-":
             sys.stdout.write(exported)
         else:

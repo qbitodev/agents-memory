@@ -486,7 +486,12 @@ class MemoryEngine:
 
     def export_bundle(self, scope: MemoryScope | Literal["all"] = "all") -> str:
         """Return a redacted JSONL bundle of the eligible records in ``scope``."""
-        records = [r for store in self.active_stores(scope) for r in store.list_records()]
+        if scope == "project" and self.project_store is None:
+            raise ValueError("project scope unavailable")
+        records: list[MemoryRecord] = []
+        for store in self.active_stores(scope):
+            store.sync()
+            records.extend(store.list_records())
         records.sort(key=lambda r: (r.created_at, r.id))
         return "\n".join(export_lines(records)) + "\n"
 
@@ -498,6 +503,8 @@ class MemoryEngine:
         Imported records carry ``untrusted`` provenance. ``scope`` overrides each
         entry's own scope. Raises ``ValueError`` for an invalid bundle header.
         """
+        if scope == "project" and self.project_store is None:
+            raise ValueError("project scope unavailable")
         entries, rejected = parse_bundle(text)
         imported: list[dict[str, Any]] = []
         duplicates: list[str] = []
