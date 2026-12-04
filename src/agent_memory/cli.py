@@ -304,22 +304,22 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return 0 if ok else 1
 
     if args.command == "export":
-        bundle = eng.export_bundle(args.scope)
+        exported = eng.export_bundle(args.scope)
         if args.output == "-":
-            sys.stdout.write(bundle)
+            sys.stdout.write(exported)
         else:
-            Path(args.output).write_text(bundle, encoding="utf-8")
-            print(json.dumps({"output": args.output, "records": bundle.count("\n") - 1}))
+            Path(args.output).write_text(exported, encoding="utf-8")
+            print(json.dumps({"output": args.output, "records": exported.count("\n") - 1}))
         return 0
 
     if args.command == "import":
-        text = (
+        bundle_text = (
             sys.stdin.read()
             if args.bundle == "-"
             else Path(args.bundle).read_text(encoding="utf-8")
         )
         try:
-            result = eng.import_bundle(text, scope=args.scope)
+            result = eng.import_bundle(bundle_text, scope=args.scope)
         except ValueError as exc:
             print(json.dumps({"ok": False, "error": "invalid_bundle", "detail": str(exc)}))
             return 2
