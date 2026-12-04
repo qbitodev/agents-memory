@@ -23,7 +23,7 @@ from typing import Any
 
 import yaml
 
-from .models import MemoryRecord
+from . import models
 
 CANONICAL_FOLDERS = ("semantic", "episodic", "skills", "staging", "archive")
 """Directories scanned for canonical records (``memories/core.md`` is excluded)."""
@@ -52,7 +52,7 @@ class CanonicalFile:
     rel_path: str
     path: Path
     meta: dict[str, Any]
-    record: MemoryRecord | None
+    record: models.MemoryRecord | None
     problem: str | None
     text: str = ""
 
@@ -102,7 +102,7 @@ def parse_canonical_text(
     if closing is None:
         return CanonicalFile(rel_path, location, {}, None, "unterminated_frontmatter")
     try:
-        loaded = yaml.safe_load("\n".join(lines[1:closing]))
+        loaded = models.load_frontmatter("\n".join(lines[1:closing]))
     except yaml.YAMLError:
         return CanonicalFile(rel_path, location, {}, None, "invalid_yaml")
     if not isinstance(loaded, dict):
@@ -127,7 +127,7 @@ def parse_canonical_text(
         "\r\n", "\n"
     ).strip("\n") == "\n".join(lines[1:closing]).strip("\n")
     try:
-        record = MemoryRecord.from_markdown(
+        record = models.MemoryRecord.from_markdown(
             body, rel_path=rel_path, frontmatter=loaded if same_frontmatter else None
         )
     except Exception:

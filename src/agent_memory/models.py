@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -20,6 +21,30 @@ TelemetryLabel = Literal["used", "ignored", "harmful"]
 TrustLevel = Literal["user", "verified_agent", "transcript", "untrusted"]
 
 TRUST_LEVELS: tuple[TrustLevel, ...] = ("user", "verified_agent", "transcript", "untrusted")
+
+
+_ATTACHED_BLOCK_COMMENT = re.compile(r"[|>][+1-9-]{0,2}#")
+
+
+def load_frontmatter(text: str) -> Any:
+    """Load Markdown frontmatter with safe YAML constructors."""
+    loader = getattr(yaml, "CSafeLoader", None)
+    # Libyaml differs on bare tags, embedded BOMs, tabs, question marks in flow
+    # scalars, and unspaced block-scalar comments.
+    if (
+        loader is not None
+        and "!" not in text
+        and "\t" not in text
+        and "\ufeff" not in text
+        and not ("?" in text and ("[" in text or "{" in text))
+        and not _ATTACHED_BLOCK_COMMENT.search(text)
+    ):
+        try:
+            return yaml.load(text, Loader=loader)  # security: allow YAML_LOAD_UNSAFE -- CSafeLoader
+        except (yaml.YAMLError, UnicodeError):
+            # Keep the legacy result or diagnostic if libyaml rejects the input.
+            pass
+    return yaml.safe_load(text)
 
 
 def utc_now_iso() -> str:
@@ -277,7 +302,7 @@ class MemoryRecord:
                     rest = rest[1:]
                 elif rest.startswith("\r\n"):
                     rest = rest[2:]
-                loaded = frontmatter if frontmatter is not None else yaml.safe_load(raw_yaml)
+                loaded = frontmatter if frontmatter is not None else load_frontmatter(raw_yaml)
                 if isinstance(loaded, dict):
                     meta = loaded
                 markdown_body = rest

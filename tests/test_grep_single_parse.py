@@ -10,13 +10,23 @@ import pytest
 import yaml
 from tests.invariants import assert_memory_invariants
 
+from agent_memory import models
 from agent_memory.config import MemoryConfig
 from agent_memory.engine import MemoryEngine
 from agent_memory.grep_surface import grep_memories
 
 
 @pytest.mark.parametrize("pattern,context", [("needle", 0), ("needle", 1), ("absent", 2)])
-def test_grep_reads_and_loads_each_file_once(tmp_path: Path, pattern: str, context: int) -> None:
+@pytest.mark.parametrize("use_libyaml", [True, False])
+def test_grep_reads_and_loads_each_file_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pattern: str,
+    context: int,
+    use_libyaml: bool,
+) -> None:
+    if not use_libyaml:
+        monkeypatch.delattr(yaml, "CSafeLoader", raising=False)
     engine = MemoryEngine(
         config=MemoryConfig(
             global_dir=tmp_path / "global",
@@ -49,7 +59,7 @@ def test_grep_reads_and_loads_each_file_once(tmp_path: Path, pattern: str, conte
 
         with (
             patch.object(Path, "read_text", counted_read),
-            patch.object(yaml, "safe_load", wraps=yaml.safe_load) as loads,
+            patch.object(models, "load_frontmatter", wraps=models.load_frontmatter) as loads,
         ):
             result = grep_memories(tmp_path / "project", pattern, context=context)
         assert reads == Counter({folder / name: 1 for name in files})
