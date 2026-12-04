@@ -565,9 +565,16 @@ class MemoryEngine:
                 continue
             receipt = build_erasure_receipt(record, reason=reason, agent=agent)
             prepare_receipts_path(store.scope_dir)
-            markdown = store.scope_dir / (record.rel_path or store.target_rel_path(record))
+            rel_path = record.rel_path or store.target_rel_path(record)
+            markdown = store.scope_dir / rel_path
+            shared_file = (
+                store.conn.execute(
+                    "SELECT 1 FROM memories WHERE rel_path = ? AND id != ?", (rel_path, memory_id)
+                ).fetchone()
+                is not None
+            )
             if store.delete_record(memory_id):
-                if markdown.exists():
+                if markdown.exists() and not shared_file:
                     return {
                         "id": memory_id,
                         "deleted": False,

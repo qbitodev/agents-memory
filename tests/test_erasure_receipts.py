@@ -88,3 +88,15 @@ def test_no_receipt_when_markdown_file_survives(engine, monkeypatch: pytest.Monk
     erased = engine.erase(record.id)
     assert erased["deleted"] is False and erased["error"] == "markdown_not_removed"
     assert read_erasure_receipts(engine.project_store.scope_dir) == []
+
+
+def test_receipt_written_when_file_is_still_owned_by_another_record(engine) -> None:
+    record = engine.add("Shared path fact")
+    twin = engine.add("Twin fact")
+    store = engine.project_store
+    with store.conn:
+        store.conn.execute(
+            "UPDATE memories SET rel_path = ? WHERE id = ?", (record.rel_path, twin.id)
+        )
+    erased = engine.erase(record.id)
+    assert erased["deleted"] is True and erased["receipt"]["memory_id"] == record.id
