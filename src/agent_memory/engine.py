@@ -505,7 +505,13 @@ class MemoryEngine:
             line = entry.pop("line")
             target: MemoryScope = scope or entry.pop("scope")
             entry.pop("scope", None)
-            existing = self.find_duplicate(entry["content"], type=entry["type"], scope=target)
+            existing = self.find_duplicate(
+                entry["content"],
+                type=entry["type"],
+                scope=target,
+                expires_at=entry["expires_at"],
+                ttl_policy=entry["ttl_policy"],
+            )
             if existing is not None:
                 duplicates.append(existing.id)
                 continue
