@@ -53,3 +53,31 @@ def test_graph_and_categories_match_cli_engine_results(engine) -> None:
     assert tree == json.loads(json.dumps(engine.categories(None), default=str))
     paths = json.dumps(json.loads(mcp_server.memory_categories("ops")))
     assert "ops/deploy" in paths and "ops/rollback" in paths
+
+
+def test_graph_withholds_quarantined_summary(engine) -> None:
+    staged = engine.add(INJECTION)
+    node = json.loads(mcp_server.memory_graph(staged.id))
+    assert "system prompt" not in json.dumps(node)
+
+
+def test_fresh_index_and_missing_project_scope(tmp_path: Path, monkeypatch) -> None:
+    cfg = MemoryConfig(global_dir=tmp_path / "g", project_dir=tmp_path / "p", project_name="t")
+    first = MemoryEngine(config=cfg)
+    rec = first.add("Indexed later", categories=["ops"])
+    for store in first.active_stores():
+        store.close()
+    (tmp_path / "p" / "memory.db").unlink()
+    fresh = MemoryEngine(config=cfg)
+    monkeypatch.setattr(mcp_server, "_engine", lambda: fresh)
+    assert json.loads(mcp_server.memory_explain(rec.id))["id"] == rec.id
+    assert "ops" in mcp_server.memory_categories()
+    for store in fresh.active_stores():
+        store.close()
+
+    solo = MemoryEngine(
+        config=MemoryConfig(global_dir=tmp_path / "solo", project_dir=None, project_name="t")
+    )
+    monkeypatch.setattr(mcp_server, "_engine", lambda: solo)
+    assert json.loads(mcp_server.memory_categories(scope="project"))["ok"] is False
+    solo.global_store.close()

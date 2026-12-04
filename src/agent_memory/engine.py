@@ -249,8 +249,11 @@ class MemoryEngine:
         derived index and never touches canonical Markdown. An explicit project
         scope that does not exist is an error rather than a global fallback.
         """
+        if scope == "project" and self.project_store is None:
+            return {"ok": False, "error": "scope_unavailable", "scope": "project"}
         result: dict[str, Any] = {"ok": True, "scopes": []}
         for store in self.active_stores(scope=scope):
+            store.sync()
             nodes = category_namespace(store, prefix)
             result["scopes"].append({"scope": store.scope, "nodes": nodes, "count": len(nodes)})
         if not result["scopes"]:
@@ -900,6 +903,7 @@ class MemoryEngine:
 
     def explain(self, memory_id: str) -> dict[str, Any] | None:
         for store in self.active_stores():
+            store.sync()
             rec = store.get_record(memory_id)
             if rec is not None:
                 transcript_line: dict[str, Any] | None = None
