@@ -8,7 +8,7 @@ All notable changes to this project are documented here. Format follows
 
 ### Added
 - **Erasure receipts**: `memory forget` / `memory_forget` append a content-free
-  receipt (id, scope, type, level, status, path, timestamps, redacted `--reason`)
+  receipt (id, scope, type, level, status, timestamps, redacted `--reason`)
   to `<scope>/receipts/erasures.jsonl` and return it. Receipts never hold the
   summary, body, entities or a digest of the erased memory (`erasure.py`).
 

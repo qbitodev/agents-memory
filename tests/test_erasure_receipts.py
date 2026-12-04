@@ -41,6 +41,7 @@ def test_forget_writes_receipt_without_content(engine) -> None:
     for leaked in ("hunter2", "orchids", "vault", "ghp_" + "a" * 36):
         assert leaked not in raw
     assert receipts[0]["scope"] == "project" and receipts[0]["erased_at"]
+    assert "rel_path" not in receipts[0]
     assert_memory_invariants(engine)
 
 
@@ -74,3 +75,16 @@ def test_symlinked_receipt_path_is_refused(engine, tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="invalid_receipt_path"):
         engine.erase(record.id)
     assert not any(outside.iterdir())
+    assert engine.project_store.get_record(record.id) is not None
+
+
+def test_no_receipt_when_markdown_file_survives(engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    record = engine.add("Fact whose file cannot be unlinked")
+
+    def refuse_unlink(self: Path, missing_ok: bool = False) -> None:
+        raise OSError("read-only")
+
+    monkeypatch.setattr(Path, "unlink", refuse_unlink)
+    erased = engine.erase(record.id)
+    assert erased["deleted"] is False and erased["error"] == "markdown_not_removed"
+    assert read_erasure_receipts(engine.project_store.scope_dir) == []

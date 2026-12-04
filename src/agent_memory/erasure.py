@@ -35,7 +35,6 @@ def build_erasure_receipt(
         "type": record.type,
         "level": record.level,
         "status": record.status,
-        "rel_path": record.rel_path,
         "created_at": record.created_at,
         "erased_at": utc_now_iso(),
         "erased_by": redact_secrets(str(agent))[:MAX_REASON_CHARS],
@@ -43,12 +42,22 @@ def build_erasure_receipt(
     }
 
 
-def append_erasure_receipt(scope_dir: Path | str, receipt: dict[str, Any]) -> Path:
-    """Append ``receipt`` as one JSONL line, refusing symlinked receipt paths."""
+def prepare_receipts_path(scope_dir: Path | str) -> Path:
+    """Create and validate the receipt log location before anything is erased."""
     path = receipts_path(scope_dir)
     if path.parent.is_symlink() or path.is_symlink():
         raise ValueError("invalid_receipt_path")
     path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and not path.is_file():
+        raise ValueError("invalid_receipt_path")
+    with open(path, "a", encoding="utf-8"):
+        pass
+    return path
+
+
+def append_erasure_receipt(scope_dir: Path | str, receipt: dict[str, Any]) -> Path:
+    """Append ``receipt`` as one JSONL line, refusing symlinked receipt paths."""
+    path = prepare_receipts_path(scope_dir)
     with open(path, "a", encoding="utf-8") as handle:
         handle.write(json.dumps(receipt, ensure_ascii=False, sort_keys=True) + "\n")
     return path
