@@ -626,3 +626,36 @@ cases:
     expected_summaries:
       - "deploy the payments service with fly deploy --strategy canary"
     tags: ["workflow", "deploy", "paraphrase"]
+  # --- abstain: unanswerable from the corpus (vocabulary partly overlaps) ---
+  - id: A01
+    query: "Which GraphQL client does the mobile app use?"
+    intent: abstain
+    tags: ["abstention"]
+  - id: A02
+    query: "What is the Kubernetes pod autoscaling policy for the payments service?"
+    intent: abstain
+    tags: ["abstention", "adversarial"]
+  - id: A03
+    query: "Who is the on-call owner for the iOS release train?"
+    intent: abstain
+    tags: ["abstention"]
+  - id: A04
+    query: "How do we rotate the Terraform state bucket encryption key?"
+    intent: abstain
+    tags: ["abstention", "adversarial"]
+  - id: A05
+    query: "Which font does the marketing website use for headings?"
+    intent: abstain
+    tags: ["abstention"]
+  - id: A06
+    query: "What did the design review decide about Rust for the CLI rewrite?"
+    intent: abstain
+    tags: ["abstention", "adversarial"]
+  - id: A07
+    query: "What is the SLA for the analytics data warehouse refresh?"
+    intent: abstain
+    tags: ["abstention"]
+  - id: A08
+    query: "Which Android minimum SDK version do we target?"
+    intent: abstain
+    tags: ["abstention"]

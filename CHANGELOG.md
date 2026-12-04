@@ -7,6 +7,9 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- **Abstention benchmark**: the eval pack gains 8 unanswerable `intent: abstain`
+  turns; `run_eval(min_coverage=...)` reports `abstention_rate`, and the
+  benchmark scorecard prints a `--min-coverage` sweep (reported, not gated).
 - **Search abstention**: `memory search --min-coverage X` and `memory_search(min_coverage=X)`
   drop results covering less than fraction `X` (0-1) of the query's terms and
   entities (`abstention.py`), so an empty result is an explicit "nothing

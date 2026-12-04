@@ -212,7 +212,10 @@ def test_eval_dataset_end_to_end_meets_quality_targets(tmp_path: Path):
     turns = metrics["pack_suite"]["turns"]
     assert turns, "pack suite must expose per-turn rankings for MRR"
     reciprocal = []
-    for turn in turns:
+    sweep = {row["min_coverage"]: row for row in metrics["abstention_sweep"]}
+    assert sweep[None]["abstention_rate"] == 0.0
+    assert sweep[0.5]["abstention_rate"] >= 0.75 and sweep[0.5]["recall_at_5_mean"] >= 0.9
+    for turn in (t for t in turns if t["intent"] != "abstain"):
         ranks = [1 + turn["top_ids"].index(rid) for rid in turn["top_ids"]]
         best = ranks[0]
         reciprocal.append(1.0 / best if best <= 5 else 0.0)

@@ -187,7 +187,43 @@ def evaluate(
         }
     )
     metrics["passed"] = passes_targets(metrics)
+    metrics["abstention_sweep"] = abstention_sweep(path, tmp)
     return metrics
+
+
+ABSTENTION_THRESHOLDS = (None, 0.4, 0.5, 0.6, 0.7)
+
+
+def abstention_sweep(fixtures_path: Path, tmp_root: Path | None) -> list[dict[str, Any]]:
+    """Measure ``--min-coverage`` on the pack: recall/precision cost vs. abstention rate.
+
+    Reported only; it never gates ``passed`` (the roadmap's measure-first rule).
+    """
+    rows: list[dict[str, Any]] = []
+    for threshold in ABSTENTION_THRESHOLDS:
+        result = run_eval(
+            fixtures_path=fixtures_path,
+            stores=_pack_stores(fixtures_path, tmp_root),
+            min_coverage=threshold,
+        )
+        rows.append(
+            {
+                "min_coverage": threshold,
+                "recall_at_5_mean": round(
+                    (
+                        result["recall_at_5_semantic"]
+                        + result["recall_at_5_episodic"]
+                        + result["recall_at_5_procedural"]
+                    )
+                    / 3,
+                    4,
+                ),
+                "precision_at_5": result["precision_at_5"],
+                "abstention_rate": result["abstention_rate"],
+                "num_abstain": result["num_abstain"],
+            }
+        )
+    return rows
 
 
 def passes_targets(metrics: dict[str, Any]) -> bool:
@@ -227,6 +263,23 @@ def format_markdown(metrics: dict[str, Any]) -> str:
         f"- default suite passed: {metrics['default_suite']['passed']}; "
         f"pack suite passed: {str(metrics['pack_suite']['passed']).lower()}"
     )
+    sweep = metrics.get("abstention_sweep") or []
+    if sweep:
+        lines += [
+            "",
+            "## Abstention sweep (pack, reported only)",
+            "",
+            "| --min-coverage | Mean Recall@5 | Precision@5 | Abstained on unanswerable |",
+            "|---|---|---|---|",
+        ]
+        for row in sweep:
+            label = "off" if row["min_coverage"] is None else f"{row['min_coverage']:g}"
+            rate = row["abstention_rate"]
+            rate_text = "n/a" if rate is None else f"{rate:.2f} of {row['num_abstain']}"
+            lines.append(
+                f"| {label} | {row['recall_at_5_mean']:.2f} | "
+                f"{row['precision_at_5']:.2f} | {rate_text} |"
+            )
     return "\n".join(lines) + "\n"
 
 
