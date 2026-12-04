@@ -174,6 +174,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 include_archived=args.include_archived,
                 filters=filters,
                 category=args.category,
+                min_coverage=args.min_coverage,
             )
         except ValueError as exc:
             print(json.dumps({"error": str(exc)}, indent=2), file=sys.stderr)

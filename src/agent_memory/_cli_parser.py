@@ -47,6 +47,15 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
         ),
     )
     p_search.add_argument(
+        "--min-coverage",
+        type=float,
+        default=None,
+        help=(
+            "Abstain: drop results covering less than this fraction (0-1) of the "
+            "query's terms; an empty result means nothing relevant"
+        ),
+    )
+    p_search.add_argument(
         "--include-archived",
         action="store_true",
         help="Include superseded and archived records",

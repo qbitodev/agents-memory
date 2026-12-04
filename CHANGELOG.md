@@ -6,6 +6,12 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Added
+- **Search abstention**: `memory search --min-coverage X` and `memory_search(min_coverage=X)`
+  drop results covering less than fraction `X` (0-1) of the query's terms and
+  entities (`abstention.py`), so an empty result is an explicit "nothing
+  relevant" answer. Omitting it keeps ranking and output unchanged.
+
 ### Fixed
 - Structured transcript redaction no longer replaces ordinary sentences with
   `[REDACTED]`; only whitespace-free opaque values and `Bearer`/`Basic`

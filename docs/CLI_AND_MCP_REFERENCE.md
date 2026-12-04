@@ -32,7 +32,7 @@ arguments are described in the subcommand help (`memory <command> --help`).
 | `memory recall` | Recall all memories for an entity | `--limit`, `--tier` |
 | `memory remote-sync` | Git-based multi-machine sync for canonical Markdown memories + SQLite rebuild | `--scope`, `--remote`, `--branch`, `--remote-url`, `--init`, `-m/--message`, `--no-pull`, `--no-push` |
 | `memory review` | List, approve, or reject pending staging items | `--action`, `--id`, `--core/--promote-to-core`, `--scope` |
-| `memory search` | Hybrid retrieval across project and global memories | `--type`, `--scope`, `--limit`, `--as-of`, `--filter`, `--category`, `--include-archived`, `--tier` |
+| `memory search` | Hybrid retrieval across project and global memories | `--type`, `--scope`, `--limit`, `--as-of`, `--filter`, `--category`, `--min-coverage`, `--include-archived`, `--tier` |
 | `memory session-start` | Generate stratified session-start memory bundle | `--file`, `--task`, `--budget` |
 | `memory snapshot` | Create, list, diff and safely restore scoped canonical snapshots | — |
 | `memory snapshot create` | Publish an immutable canonical snapshot | `--scope`, `--reason` |
@@ -61,5 +61,5 @@ start the same stdio server.
 | `memory_promote` | Move or copy a memory record between project and global scopes. | `copy`, `id`*, `to_scope` |
 | `memory_recall` | Retrieve active memories for an entity, or explicitly slice one memory's content, or drill into raw L0 transcript turns. | `context_turns`, `drill_down_id`, `end_line`, `entity`, `limit`, `memory_content`, `scope`, `start_line`, `tier` |
 | `memory_review` | List, approve, or reject pending candidate memories in staging/ or pending same-ID amendment proposals. | `action`, `id`, `promote_to_core`, `scope` |
-| `memory_search` | Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). ``category`` scopes the search to one category subtree (``auth`` covers ``auth/oauth``) and is resolved before ranking; an unknown path matches nothing. | `as_of`, `category`, `filters`, `include_archived`, `limit`, `query`*, `scope`, `tier`, `type` |
+| `memory_search` | Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). ``category`` scopes the search to one category subtree (``auth`` covers ``auth/oauth``) and is resolved before ranking; an unknown path matches nothing. ``min_coverage`` (0-1) abstains from results covering less than that fraction of the query's terms. | `as_of`, `category`, `filters`, `include_archived`, `limit`, `min_coverage`, `query`*, `scope`, `tier`, `type` |
 | `memory_search_replace` | Find and replace a literal pattern inside the body of one memory record. | `actor`, `agent`, `reason`, `replace_text`*, `scope`, `search_pattern`*, `session_id`, `target`*, `trust` |

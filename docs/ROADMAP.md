@@ -326,7 +326,7 @@ benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
   `tests/invariants.py` each step. Test-only change.
 - **A1 Erasure receipt on `memory forget`**: auditable receipt in the scope's
   canonical tree; must not contain deleted content.
-- **Abstention policy**: the benchmarks show 0.0 hit on adversarial/abstention
+- **Abstention policy** (shipped: `--min-coverage` / `min_coverage`, query-term coverage rather than RRF score): the benchmarks show 0.0 hit on adversarial/abstention
   categories and no engine returns "nothing relevant". Add a score-threshold
   or margin-based abstain option for `search`/`recall` (opt-in, default
   unchanged), measured on the LoCoMo/LongMemEval-protocol fixtures.
