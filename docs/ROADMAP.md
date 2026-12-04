@@ -320,34 +320,34 @@ benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
   reference.
 - Refreshed `benchmarks/results/quality-metrics.md` and JSONL history.
 
-### Phase 1 — Trust and test quality
-- **A5 Stateful invariant testing**: Hypothesis state machine applying
-  arbitrary add/edit/delete/sync sequences, asserting the seven laws in
-  `tests/invariants.py` each step. Test-only change.
-- **A1 Erasure receipt on `memory forget`**: auditable receipt in the scope's
-  canonical tree; must not contain deleted content.
-- **Abstention policy**: the benchmarks show 0.0 hit on adversarial/abstention
-  categories and no engine returns "nothing relevant". Add a score-threshold
-  or margin-based abstain option for `search`/`recall` (opt-in, default
-  unchanged), measured on the LoCoMo/LongMemEval-protocol fixtures.
+### Phase 1 — Trust and test quality — shipped
+- **A5 Stateful invariant testing**: `tests/test_stateful_machine.py`, a
+  Hypothesis state machine applying arbitrary add/correct/dispute/forget/
+  hand-edit/hand-delete/gc/export-import sequences and asserting the laws in
+  `tests/invariants.py` after every step.
+- **A1 Erasure receipt on `memory forget`**: content-free JSONL receipts.
+- **Abstention policy**: opt-in `--min-coverage` query-coverage filter for
+  `search`/`recall` (CLI + MCP); default unchanged.
 
 ### Phase 2 — Retrieval quality (measure first)
-- **A3 Query-length-aware lexical/dense weighting** inside RRF.
+- **A3 Query-length-aware lexical/dense weighting** inside RRF — shipped
+  (`query_channel_weights`).
 - **M5 Adaptive RRF k** and **M4 rerank leg** as benchmark experiments.
-- Grow the fixture corpus beyond 40 records/24 queries so deltas are
-  statistically meaningful; track per-category metrics in the eval gate.
+- Grow the fixture corpus beyond 51 fixtures so deltas are statistically
+  meaningful (current scorecard is saturated at Recall@5 = 1.00); track
+  per-category metrics in the eval gate.
 - Exit: any retrieval change must improve or hold per-category metrics and
   stay under the p95 latency target (75 ms).
 
 ### Phase 3 — Disclosure and drill-down
-- **A2 `outline` disclosure tier** between `l0` and `l2`.
+- **A2 `outline` disclosure tier** between `l0` and `l2` — shipped.
 - **A4 Transcript anchors**: confirm what `memory drill-down` already covers,
   then close the remaining gap (anchors in consolidated Markdown that restore
   exact tool calls). Treat the anchor format as a compatibility surface.
 
 ### Phase 4 — Write-path policy (decide with data)
-- **M1 Duplicate collapse on add** (exact-hash collapse shipped; semantic probe
-  still open): measure near-duplicate rate in real
+- **M1 Duplicate collapse on add** (exact-hash collapse shipped in
+  `memory add` / `memory_add`; semantic probe still open): measure near-duplicate rate in real
   sessions; choose exact-hash collapse vs semantic probe.
 - **M2 Perspective-indexed memory (`observed_by`)**: prototype only.
 - **M3 Cascade erase**: revisit only if vectors/graph gain independent
