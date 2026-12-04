@@ -144,3 +144,13 @@ def test_export_syncs_sanitizes_expiry_and_skills_stage(pair, tmp_path: Path) ->
     with pytest.raises(ValueError):
         bare.import_bundle(header, scope="project")
     bare.global_store.close()
+
+
+def test_unreadable_file_does_not_block_export(pair) -> None:
+    source, _ = pair
+    source.add("Keep exporting")
+    bad = source.project_store.scope_dir / "memories" / "semantic" / "broken.md"
+    bad.write_bytes(b"---\nid: \xff\xfe\n---\n")
+    assert "Keep exporting" in source.export_bundle()
+    bad.unlink()
+    source.project_store.sync()
