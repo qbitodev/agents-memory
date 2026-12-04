@@ -134,6 +134,7 @@ DEP002 = [
     "pytest",
     "pytest-cov",
     "pytest-rerunfailures",
+    "hypothesis",
     "ruff",
     "mypy",
     "types-PyYAML",
