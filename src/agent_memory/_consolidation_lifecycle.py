@@ -427,7 +427,9 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int
             by_type.setdefault(record.type, []).append(record)
     for group in by_type.values():
         group.sort(key=lambda item: item.id)
-        group.sort(key=lambda item: item.created_at or "")
+        group.sort(
+            key=lambda item: _iso_to_datetime(item.created_at) or datetime.min.replace(tzinfo=UTC)
+        )
         group.sort(key=lambda item: (item.recall_count, item.version), reverse=True)
         for index, record in enumerate(group):
             for other in group[index + 1 :]:
