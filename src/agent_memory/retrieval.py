@@ -623,10 +623,10 @@ def hybrid_search(
 
     ``category`` is a namespace *scope*, not a filter: it resolves the subtree
     from the derived ``memory_categories`` index and removes out-of-scope
-    candidates before ranking and before link-expansion seeds are chosen, so a
-    scoped search never spends RRF rank on records it will discard. Matching is
-    exact on materialized ancestor paths, so ``auth`` covers ``auth/oauth`` and
-    an unknown path scopes to nothing rather than silently matching everything.
+    candidates before RRF fusion and before link-expansion seeds are chosen.
+    Matching is exact on materialized ancestor paths, so ``auth`` covers
+    ``auth/oauth`` and an unknown path scopes to nothing rather than silently
+    matching everything.
 
     With ``as_of`` the search is historical: each record's revision valid at
     that instant is selected through its half-open activation interval and
@@ -659,8 +659,6 @@ def hybrid_search(
     track_invalidation = as_of_dt is None and not include_archived
     invalidated_ids: set[str] = set()
     category_prefix = category_key(category) if category else ""
-    # Union across stores; ``None`` means "no scope was requested".
-    category_allowed: set[str] | None = set() if category_prefix else None
 
     for store in stores or []:
         if store is None:
@@ -668,8 +666,7 @@ def hybrid_search(
         _safe_call(store.sync, default={"added": 0, "updated": 0, "removed": 0})
         if track_invalidation:
             invalidated_ids |= _invalidated_ids(store)
-        if category_allowed is not None:
-            category_allowed |= category_subtree_ids(store, category_prefix)
+        category_allowed = category_subtree_ids(store, category_prefix) if category_prefix else None
 
         boost = 1.0
         scope = getattr(store, "scope", None)
@@ -693,6 +690,8 @@ def hybrid_search(
                     candidate_limit=candidate_limit,
                 )
             ):
+                if category_allowed is not None and rec.id not in category_allowed:
+                    continue
                 for ch in historical_channels:
                     rrf_scores[rec.id] += boost / (cfg.rrf_k + rank + 1)
                     channels[rec.id].add(ch)
@@ -712,6 +711,8 @@ def hybrid_search(
             if parsed is None:
                 continue
             record = parsed[0]
+            if category_allowed is not None and record.id not in category_allowed:
+                continue
             if not _eligible_temporal(record, include_archived):
                 continue
             store_candidates[record.id] = record
@@ -734,6 +735,8 @@ def hybrid_search(
                     record, include_archived
                 ):
                     continue
+                if category_allowed is not None and record.id not in category_allowed:
+                    continue
                 store_candidates[record.id] = record
                 store_scores[record.id] += 1.0 / (cfg.rrf_k + rank + 1)
                 rrf_scores[record.id] += boost / (cfg.rrf_k + rank + 1)
@@ -754,6 +757,8 @@ def hybrid_search(
                 if parsed is None:
                     continue
                 record = parsed[0]
+                if category_allowed is not None and record.id not in category_allowed:
+                    continue
                 if not _eligible_temporal(record, include_archived):
                     continue
                 store_candidates[record.id] = record
@@ -783,6 +788,8 @@ def hybrid_search(
             expanded_lower = {e.lower() for e in expanded}
             for rec in all_records or []:
                 if not isinstance(rec, MemoryRecord):
+                    continue
+                if category_allowed is not None and rec.id not in category_allowed:
                     continue
                 if type_filter is not None and rec.type != type_filter:
                     continue
@@ -823,15 +830,6 @@ def hybrid_search(
                     records[rec.id] = rec
                     channels[rec.id].add(ch)
 
-        # Category scope is applied here, after every channel for this store
-        # has contributed and before ranking or link seeds, so an out-of-scope
-        # record can neither earn RRF rank nor drag its neighbors along.
-        if category_allowed is not None:
-            for memory_id in list(store_candidates):
-                if memory_id not in category_allowed:
-                    del store_candidates[memory_id]
-                    store_scores.pop(memory_id, None)
-
         # One bounded memory-link hop. Seeds are the scope's direct candidates
         # in deterministic rank order; expansion never recurses, duplicates a
         # target or reuses an ineligible endpoint (rechecked by the helper).
@@ -857,6 +855,8 @@ def hybrid_search(
         )
         for rank, item in enumerate(link_expansion or []):
             record = item.record
+            if category_allowed is not None and record.id not in category_allowed:
+                continue
             rrf_scores[record.id] += boost / (cfg.rrf_k + LINK_SEED_LIMIT + rank + 1)
             records[record.id] = record
             channels[record.id].add("link")
@@ -876,8 +876,6 @@ def hybrid_search(
     if not include_archived:
         results = _dedupe_results(results)
 
-    if category_allowed is not None:
-        results = [r for r in results if r.record.id in category_allowed]
     if invalidated_ids:
         results = [r for r in results if r.record.id not in invalidated_ids]
     if filters is not None:

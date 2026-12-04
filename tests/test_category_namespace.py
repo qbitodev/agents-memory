@@ -203,6 +203,38 @@ def test_subtree_scoping_resolves_before_ranking(tmp_path: Path) -> None:
     _close(engine)
 
 
+def test_category_search_distinguishes_same_id_scope_copies(tmp_path: Path) -> None:
+    config, _, _ = _config(tmp_path)
+    engine = _engine(config)
+    text = "OAuth tokens rotate every 30 days"
+    project = engine.add(text, scope="project", categories=["auth"], confidence="verified")
+    promoted = engine.promote(project.id, to_scope="global", copy=True)
+    assert promoted["ok"] and promoted["id"] == project.id
+    amended = engine.correct(project.id, text, scope="global", categories=["billing"])
+    assert amended["ok"] and amended["pending"]
+    assert engine.review("approve", project.id, scope="global")["ok"]
+    assert_memory_invariants(engine)
+
+    project_auth = engine.search(text, scope="project", category="auth")
+    assert [(hit.record.id, hit.record.scope, hit.record.categories) for hit in project_auth] == [
+        (project.id, "project", ["auth"])
+    ]
+    assert engine.search(text, scope="global", category="auth") == []
+    all_auth = engine.search(text, scope="all", category="auth")
+    assert [(hit.record.id, hit.record.scope, hit.record.categories) for hit in all_auth] == [
+        (project.id, "project", ["auth"])
+    ]
+    assert all_auth[0].rrf_score == project_auth[0].rrf_score
+
+    global_billing = engine.search(text, scope="global", category="billing")
+    all_billing = engine.search(text, scope="all", category="billing")
+    assert [(hit.record.id, hit.record.scope, hit.record.categories) for hit in all_billing] == [
+        (project.id, "global", ["billing"])
+    ]
+    assert all_billing[0].rrf_score == global_billing[0].rrf_score
+    _close(engine)
+
+
 def test_subtree_scoping_is_case_insensitive_and_survives_rebuild(tmp_path: Path) -> None:
     config, _, _ = _config(tmp_path)
     engine = _engine(config)
