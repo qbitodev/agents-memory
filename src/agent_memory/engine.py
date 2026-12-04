@@ -3,14 +3,23 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import shutil
 import subprocess
 from collections.abc import Sequence
 from dataclasses import replace as dataclass_replace
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
 from agent_memory.category_index import category_namespace
-from agent_memory.config import DEFAULT_GITIGNORE, MemoryConfig, load_config, resolve_project_root
+from agent_memory.config import (
+    DEFAULT_GITIGNORE,
+    MemoryConfig,
+    ensure_scope_layout,
+    load_config,
+    resolve_project_root,
+)
 from agent_memory.consolidate import (
     compute_record_heat,
     dispute_memory,
@@ -141,13 +150,16 @@ class MemoryEngine:
         if not gitignore.exists():
             gitignore.write_text(DEFAULT_GITIGNORE, encoding="utf-8")
 
-        def _git(*args: str, cwd: Path = scope_dir) -> subprocess.CompletedProcess[str]:
+        def _git(
+            *args: str, cwd: Path = scope_dir, env: dict[str, str] | None = None
+        ) -> subprocess.CompletedProcess[str]:
             return subprocess.run(
                 ["git", "-C", str(cwd), *args],
                 capture_output=True,
                 text=True,
                 check=False,
                 timeout=30,
+                env=env,
             )
 
         initialized = False
@@ -199,6 +211,141 @@ class MemoryEngine:
             )
 
         has_head = _git("rev-parse", "--verify", "HEAD", cwd=repo_root).returncode == 0
+        stage_paths = [
+            str(p)
+            for p in (scope_dir / "memories", scope_dir / "config.yaml", scope_dir / ".gitignore")
+            if p.exists()
+        ]
+
+        def _git_error(error: str, detail: str) -> dict[str, Any]:
+            return {
+                "ok": False,
+                "scope": store.scope,
+                "scope_dir": str(scope_dir),
+                "error": error,
+                "detail": detail.strip(),
+            }
+
+        def _first_checkout(target_branch: str) -> dict[str, Any] | None:
+            index_proc = _git("rev-parse", "--git-path", "index", cwd=repo_root)
+            if index_proc.returncode != 0:
+                return _git_error("pull_failed", index_proc.stderr)
+            index_path = repo_root / index_proc.stdout.rstrip("\n")
+            index_lock = index_path.with_name(index_path.name + ".lock")
+            try:
+                index_lock.touch(exist_ok=False)
+            except OSError as exc:
+                return _git_error("stage_failed", str(exc))
+            try:
+                with TemporaryDirectory(dir=index_path.parent) as temp_dir:
+                    temp_index = Path(temp_dir) / "index"
+                    if index_path.exists():
+                        shutil.copyfile(index_path, temp_index)
+                    env = {**os.environ, "GIT_INDEX_FILE": str(temp_index)}
+
+                    def _first_git(*args: str) -> subprocess.CompletedProcess[str]:
+                        return _git(*args, cwd=repo_root, env=env)
+
+                    if stage_paths:
+                        unstaged = _first_git("diff", "--name-only", "--", *stage_paths)
+                        if unstaged.returncode != 0 or unstaged.stdout:
+                            return _git_error(
+                                "pull_conflict",
+                                unstaged.stderr
+                                or f"Local files differ from their staged versions:\n{unstaged.stdout.strip()}",
+                            )
+                        add_proc = _first_git("add", "--", *stage_paths)
+                        if add_proc.returncode != 0:
+                            return _git_error("stage_failed", add_proc.stderr)
+
+                    defaults = ensure_scope_layout(Path(temp_dir) / "defaults", is_project=True)
+                    pristine = []
+                    for rel_path in ("memories/core.md", "config.yaml", ".gitignore"):
+                        path = scope_dir / rel_path
+                        if (
+                            path.is_file()
+                            and not path.is_symlink()
+                            and not path.stat().st_mode & 0o111
+                            and path.read_bytes() == (defaults / rel_path).read_bytes()
+                        ):
+                            repo_path = path.relative_to(repo_root).as_posix()
+                            entry = _first_git("ls-tree", "FETCH_HEAD", "--", repo_path)
+                            if entry.stdout.startswith("100644 blob "):
+                                pristine.append(repo_path)
+
+                    if pristine:
+                        # Accept remote versions of generated placeholders in the index,
+                        # but update the files only after checkout has checked for conflicts.
+                        restore_proc = _first_git(
+                            "restore", "--source=FETCH_HEAD", "--staged", "--", *pristine
+                        )
+                        if restore_proc.returncode != 0:
+                            return _git_error("pull_failed", restore_proc.stderr)
+
+                    co_proc = _first_git(
+                        "checkout",
+                        "--no-overwrite-ignore",
+                        "-b",
+                        target_branch,
+                        "FETCH_HEAD",
+                    )
+                    checkout_failed = co_proc.returncode != 0
+                    if (
+                        checkout_failed
+                        and _first_git("rev-parse", "--verify", "--quiet", "HEAD").returncode != 0
+                    ):
+                        return _git_error("pull_conflict", co_proc.stderr)
+                    # A post-checkout hook can fail after Git has moved HEAD.
+                    # Finish installing the matching index before surfacing that error.
+                    if pristine:
+                        restore_proc = _first_git("restore", "--worktree", "--", *pristine)
+                        if restore_proc.returncode != 0:
+                            return _git_error("pull_failed", restore_proc.stderr)
+                    ignored = _first_git(
+                        "ls-files",
+                        "--cached",
+                        "--ignored",
+                        "--exclude-standard",
+                        "-z",
+                        "--",
+                        *stage_paths,
+                    )
+                    if ignored.returncode != 0:
+                        return _git_error("stage_failed", ignored.stderr)
+                    if ignored.stdout:
+                        additions = _first_git(
+                            "diff",
+                            "--cached",
+                            "--name-only",
+                            "--diff-filter=A",
+                            "-z",
+                            "--",
+                            *stage_paths,
+                        )
+                        excluded = sorted(
+                            set(ignored.stdout.rstrip("\0").split("\0"))
+                            & set(additions.stdout.rstrip("\0").split("\0"))
+                        )
+                        unstaged_ignored = (
+                            _first_git(
+                                "--literal-pathspecs",
+                                "restore",
+                                "--staged",
+                                "--",
+                                *excluded,
+                            )
+                            if additions.returncode == 0 and excluded
+                            else additions
+                        )
+                        if unstaged_ignored.returncode != 0:
+                            return _git_error("stage_failed", unstaged_ignored.stderr)
+                    temp_index.replace(index_path)
+                    if checkout_failed:
+                        return _git_error("pull_failed", co_proc.stderr)
+            finally:
+                index_lock.unlink()
+            return None
+
         pulled = False
         if pull and has_remote and not has_head:
             ls_proc = _git("ls-remote", "--heads", remote, branch_name, cwd=repo_root)
@@ -220,34 +367,19 @@ class MemoryEngine:
                         "error": "pull_failed",
                         "detail": fetch_proc.stderr.strip(),
                     }
-                co_proc = _git("checkout", "-B", branch_name, "-f", "FETCH_HEAD", cwd=repo_root)
-                if co_proc.returncode != 0:
-                    return {
-                        "ok": False,
-                        "scope": store.scope,
-                        "scope_dir": str(scope_dir),
-                        "error": "pull_failed",
-                        "detail": co_proc.stderr.strip(),
-                    }
+                checkout_error = _first_checkout(branch_name)
+                if checkout_error is not None:
+                    return checkout_error
                 has_head = True
                 pulled = True
 
-        stage_paths = [
-            str(p)
-            for p in (scope_dir / "memories", scope_dir / "config.yaml", scope_dir / ".gitignore")
-            if p.exists()
-        ]
-        committed = False
-        if stage_paths:
+        if stage_paths and not pulled:
             add_proc = _git("add", "--", *stage_paths, cwd=repo_root)
             if add_proc.returncode != 0:
-                return {
-                    "ok": False,
-                    "scope": store.scope,
-                    "scope_dir": str(scope_dir),
-                    "error": "stage_failed",
-                    "detail": add_proc.stderr.strip(),
-                }
+                return _git_error("stage_failed", add_proc.stderr)
+
+        committed = False
+        if stage_paths:
             diff_proc = _git("diff", "--cached", "--quiet", "--", *stage_paths, cwd=repo_root)
             if diff_proc.returncode == 1:
                 commit_msg = message or f"chore(memory): sync {store.scope} memories"
