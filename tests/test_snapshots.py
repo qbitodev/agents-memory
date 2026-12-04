@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.symlink_support import requires_symlinks
 
 from agent_memory import _snapshot_restore, _snapshot_state, cli, snapshots
 from agent_memory.config import MemoryConfig
@@ -245,6 +246,7 @@ def test_create_captures_config_absence(tmp_path: Path) -> None:
     assert "config.yaml" not in {entry["path"] for entry in manifest["files"]}
 
 
+@requires_symlinks
 def test_create_refuses_symlinked_canonical_content(tmp_path: Path) -> None:
     config, _project, scope_dir = _config(tmp_path)
     _seed_scope(scope_dir, config_text="embedding: {enabled: false}\n")
@@ -672,7 +674,7 @@ def _assert_restore_rejects(
         ("hash-mismatch", "payload_hash_mismatch"),
         ("size-mismatch", "payload_size_mismatch"),
         ("extra-payload", "unexpected_payload_file"),
-        ("symlink-payload", "payload_not_regular_file"),
+        pytest.param("symlink-payload", "payload_not_regular_file", marks=requires_symlinks),
         ("scope-mismatch", "scope_mismatch"),
         ("id-mismatch", "manifest_id_mismatch"),
     ],
@@ -736,6 +738,7 @@ def test_restore_rejects_invalid_manifests_and_payloads(
     _assert_restore_rejects(tmp_path, config, scope_dir, snapshot_id, expected_error)
 
 
+@requires_symlinks
 def test_restore_rejects_symlink_ancestry_without_touching_outside(
     tmp_path: Path,
 ) -> None:

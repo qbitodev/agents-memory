@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.symlink_support import requires_symlinks
 
 from agent_memory.consolidate import _stage_l3_candidate, review_staging
 from agent_memory.engine import MemoryEngine
@@ -339,6 +340,7 @@ def test_sidecar_modification_detected_by_rebuild(tmp_path: Path) -> None:
     assert not (skill_dir / "SKILL.md").exists()
 
 
+@requires_symlinks
 def test_sidecar_symlink_escape_is_refused(tmp_path: Path) -> None:
     store = _store(tmp_path)
     record = create_skill(
@@ -687,6 +689,7 @@ def test_approval_refuses_destination_sidecar_outside_reviewed_bundle(tmp_path: 
     assert not (_active_skill_dir(store, staged) / "check.sh").exists()
 
 
+@requires_symlinks
 def test_recreated_skill_quarantines_escaping_destination_sidecar(tmp_path: Path) -> None:
     store = _store(tmp_path)
     original = create_skill(
