@@ -55,6 +55,7 @@ def find_exact_duplicate(
             and is_eligible(record)
             and record.expires_at is None
             and record.ttl_policy == "permanent"
+            and (store.scope_dir / (record.rel_path or store.target_rel_path(record))).is_file()
         ):
             return record
     return None
