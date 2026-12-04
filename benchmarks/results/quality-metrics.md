@@ -1,12 +1,12 @@
 # Code Quality Metrics
 
-Generated: 2026-12-01T22:40:33+00:00
+Generated: 2026-12-04T03:41:02+00:00
 
 ## Tests
-- passed: 680, failed: 0, errors: 0, duration: 223.48s
+- passed: 697, failed: 0, errors: 0, duration: 222.76s
 
 ## Coverage
-- total: 83.0% (gate >= 65%: OK)
+- total: 84.0% (gate >= 65%: OK)
 
 ## Static checks (exit codes; 0 = pass)
 - ruff_check: exit 0
@@ -17,11 +17,11 @@ Generated: 2026-12-01T22:40:33+00:00
 - deptry: exit 0
 
 ## Security review
-- exit: 0, counts: {'INFO': 7}
+- exit: 0, counts: {'INFO': 8}
 
 ## Feature flags
 - flags: 5, dead: []
 
 ## Size profile
-- python files: 122, lines: 47482
-- largest: src/agent_memory/skills.py (1174 lines)
+- python files: 126, lines: 48089
+- largest: src\agent_memory\skills.py (1174 lines)

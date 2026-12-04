@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import datetime
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -26,7 +27,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 RESULTS_DIR = REPO_ROOT / "benchmarks" / "results"
 JSONL_PATH = RESULTS_DIR / "quality-metrics.jsonl"
 MD_PATH = RESULTS_DIR / "quality-metrics.md"
-BIN = REPO_ROOT / ".venv" / "bin"
+BIN = REPO_ROOT / ".venv" / ("Scripts" if os.name == "nt" else "bin")
 
 MAX_HISTORY_LINES = 200
 
