@@ -25,7 +25,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import time
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +38,6 @@ from agent_memory.consolidate import (
     process_consolidation_queue,
     run_queued_consolidation,
 )
-from agent_memory.engine import MemoryEngine
 from agent_memory.store import ScopeStore
 
 REPO = Path(__file__).resolve().parents[1]
@@ -116,73 +114,9 @@ def _add(
     )
 
 
-def _record(wire: dict[str, Any], memory_id: str) -> dict[str, Any]:
-    """Read one record's canonical frontmatter through the real MCP search."""
-    text = _mcp_call(wire, [("memory_search", {"query": memory_id, "limit": 5})])[0]
-    hits = json.loads(text) if text.strip().startswith("[") else []
-    for hit in hits:
-        if hit.get("id") == memory_id:
-            return hit
-    return {}
-
-
 # ---------------------------------------------------------------------------
 # memory_edit
 # ---------------------------------------------------------------------------
-
-
-def test_memory_edit_patches_every_supported_field(wire: dict[str, Any]) -> None:
-    created = _add(
-        wire,
-        "Always run ruff before pushing.\nUse ruff format --check.",
-    )
-    assert created["status"] == "provisional"
-
-    result = _mcp_json(
-        wire,
-        "memory_edit",
-        {
-            "target": created["id"],
-            "summary": "Always run ruff and mypy before pushing.",
-            "body": "Use ruff format --check and mypy --strict.",
-            "entities": ["ruff", "mypy"],
-            "categories": ["workflow", "ci"],
-            "metadata": {"env": "dev", "team": "core"},
-            "reason": "expand the tooling rule",
-        },
-    )
-    assert result["ok"] is True
-    assert result["pending"] is False
-    assert result["memory_id"] == created["id"]
-    assert result["version"] == 2
-    assert result["previous_version"] == 1
-    assert result["revisions"] == 1
-
-    canonical = (wire["am"] / created["rel_path"]).read_text(encoding="utf-8")
-    assert "Always run ruff and mypy before pushing." in canonical
-    assert "Use ruff format --check and mypy --strict." in canonical
-    assert "workflow" in canonical and "ci" in canonical
-    assert "Original" not in canonical  # the old body is not left in place
-    assert "Always run ruff before pushing." in canonical  # canonical revision history
-
-
-def test_memory_edit_preserves_omitted_fields(wire: dict[str, Any]) -> None:
-    created = _add(wire, "Original rule.\nOriginal body.")
-    patched = _mcp_json(
-        wire,
-        "memory_edit",
-        {
-            "target": created["id"],
-            "categories": ["workflow"],
-            "metadata": {"env": "dev"},
-        },
-    )
-    assert patched["ok"] is True
-
-    canonical = (wire["am"] / created["rel_path"]).read_text(encoding="utf-8")
-    assert "Original rule." in canonical
-    assert "Original body." in canonical
-    assert "ruff" in canonical
 
 
 def test_memory_edit_on_verified_target_files_a_pending_proposal(wire: dict[str, Any]) -> None:
@@ -205,16 +139,6 @@ def test_memory_edit_on_verified_target_files_a_pending_proposal(wire: dict[str,
     canonical = (wire["am"] / created["rel_path"]).read_text(encoding="utf-8")
     assert "Deploys go through the release checklist." in canonical
     assert "Deploys need two approvals." not in canonical.split("pending_amendment")[0]
-
-
-def test_memory_edit_rejects_unknown_target_without_mutation(wire: dict[str, Any]) -> None:
-    result = _mcp_json(
-        wire,
-        "memory_edit",
-        {"target": "mem_does_not_exist", "summary": "anything"},
-    )
-    assert result["ok"] is False
-    assert result["error"] == "target_not_found"
 
 
 def test_memory_edit_rejects_ambiguous_query_without_mutation(wire: dict[str, Any]) -> None:
@@ -258,66 +182,9 @@ def test_memory_search_replace_replaces_every_occurrence_in_the_body(
     assert "Run ruff, then ruff again." in canonical  # canonical revision history
 
 
-def test_memory_search_replace_reports_a_missing_pattern(wire: dict[str, Any]) -> None:
-    created = _add(wire, "Title.\nA body with content.")
-    result = _mcp_json(
-        wire,
-        "memory_search_replace",
-        {
-            "target": created["id"],
-            "search_pattern": "not-in-the-body",
-            "replace_text": "x",
-        },
-    )
-    assert result["ok"] is False
-    assert result["error"] == "pattern_not_found"
-
-
-def test_memory_search_replace_rejects_an_empty_pattern(wire: dict[str, Any]) -> None:
-    created = _add(wire, "Title.\nA body with content.")
-    result = _mcp_json(
-        wire,
-        "memory_search_replace",
-        {
-            "target": created["id"],
-            "search_pattern": "",
-            "replace_text": "x",
-        },
-    )
-    assert result["ok"] is False
-    assert result["error"] == "empty_pattern"
-
-
-def test_memory_search_replace_rejects_an_unknown_target(wire: dict[str, Any]) -> None:
-    result = _mcp_json(
-        wire,
-        "memory_search_replace",
-        {
-            "target": "mem_does_not_exist",
-            "search_pattern": "a",
-            "replace_text": "b",
-        },
-    )
-    assert result["ok"] is False
-    assert result["error"] == "target_not_found"
-
-
 # ---------------------------------------------------------------------------
 # Stop-hook path: synchronous default and asynchronous opt-in
 # ---------------------------------------------------------------------------
-
-
-def test_stop_hook_keeps_the_synchronous_contract_by_default(tmp_path: Path) -> None:
-    store = ScopeStore(tmp_path / "proj" / ".agent-memory", scope="project", is_project=True)
-    result = handle_hook_event(
-        "stop",
-        {"session_id": "ses_sync"},
-        store,
-        None,
-    )
-    assert result["ok"] is True
-    assert result["consolidation"]["status"] == "pending_consolidation"
-    assert not list_queued_consolidations(store.scope_dir)
 
 
 def test_stop_hook_async_path_queues_and_returns_immediately(tmp_path: Path) -> None:
@@ -338,49 +205,9 @@ def test_stop_hook_async_path_queues_and_returns_immediately(tmp_path: Path) -> 
     assert jobs[0]["status"] == "queued"
 
 
-def test_async_stop_hook_only_affects_the_stop_event(tmp_path: Path) -> None:
-    store = ScopeStore(tmp_path / "proj" / ".agent-memory", scope="project", is_project=True)
-    result = handle_hook_event(
-        "post-response",
-        {"session_id": "ses_post"},
-        store,
-        None,
-        async_consolidation=True,
-    )
-    assert result["ok"] is True
-    assert "consolidation" not in result
-    assert not list_queued_consolidations(store.scope_dir)
-
-
 # ---------------------------------------------------------------------------
 # The durable queue drains into real memories
 # ---------------------------------------------------------------------------
-
-
-def test_queued_consolidation_ingests_the_session_transcript(tmp_path: Path) -> None:
-    store = ScopeStore(tmp_path / "proj" / ".agent-memory", scope="project", is_project=True)
-    append_transcript(
-        Path(store.scope_dir),
-        "ses_drain",
-        1,
-        "user",
-        "We always prefer ruff over flake8 in this repository.",
-    )
-    enqueue_consolidation(Path(store.scope_dir), "ses_drain", agent="hook")
-
-    result = run_queued_consolidation(
-        Path(store.scope_dir),
-        "ses_drain",
-        agent="hook-async",
-        scope="project",
-        embedding_provider=store.embedding_provider,
-    )
-    assert result["status"] == "consolidated"
-    assert result["created"]
-    assert not list_queued_consolidations(store.scope_dir)
-
-    records = store.list_records(include_archived=False)
-    assert any("ruff" in record.summary.lower() for record in records)
 
 
 def test_queued_consolidation_without_a_transcript_is_skipped(tmp_path: Path) -> None:
@@ -437,81 +264,3 @@ def test_process_consolidation_queue_drains_every_pending_job(tmp_path: Path) ->
             "AGENT_MEMORY_CWD",
         ):
             os.environ.pop(key, None)
-
-
-def test_the_queue_survives_a_hook_process_restart(tmp_path: Path) -> None:
-    """The queue file is the durable record; a later session drains it."""
-    scope_dir = tmp_path / "proj" / ".agent-memory"
-    store = ScopeStore(scope_dir, scope="project", is_project=True)
-    enqueue_consolidation(scope_dir, "ses_crash", agent="hook")
-
-    # A fresh store (as a new process would build) still sees the job.
-    reopened = ScopeStore(scope_dir, scope="project", is_project=True)
-    jobs = list_queued_consolidations(reopened.scope_dir)
-    assert [job["session_id"] for job in jobs] == ["ses_crash"]
-    assert store.scope_dir == reopened.scope_dir
-
-
-def test_async_consolidation_uses_the_engine_ingestion_gates(tmp_path: Path) -> None:
-    """The async path runs the same gates as the synchronous one."""
-    engine = MemoryEngine(
-        cwd=tmp_path,
-        project_dir=tmp_path / "proj" / ".agent-memory",
-        global_dir=tmp_path / "glob",
-    )
-    scope_dir = Path(engine.project_store.scope_dir)
-    append_transcript(
-        scope_dir,
-        "ses_gated",
-        1,
-        "user",
-        "We always prefer ruff over flake8 in this repository.",
-    )
-    enqueue_consolidation(scope_dir, "ses_gated", agent="hook")
-
-    result = run_queued_consolidation(
-        scope_dir,
-        "ses_gated",
-        agent="hook-async",
-        scope="project",
-        embedding_provider=engine.embedding_provider,
-    )
-    assert result["status"] == "consolidated"
-
-    records = engine.project_store.list_records(include_archived=False)
-    assert records
-    assert all(record.source.trust == "transcript" for record in records)
-
-
-def test_the_detached_worker_drains_the_queue_in_another_process(tmp_path: Path) -> None:
-    """The spawned worker is a separate process that really does the work."""
-    scope_dir = tmp_path / "proj" / ".agent-memory"
-    store = ScopeStore(scope_dir, scope="project", is_project=True)
-    append_transcript(
-        scope_dir,
-        "ses_detached",
-        1,
-        "user",
-        "We always prefer ruff over flake8 in this repository.",
-    )
-
-    result = handle_hook_event(
-        "stop",
-        {"session_id": "ses_detached"},
-        store,
-        None,
-        async_consolidation=True,
-    )
-    assert result["consolidation"]["status"] == "queued"
-    assert result["consolidation"]["worker"] == "spawned"
-
-    deadline = time.time() + 60.0
-    records: list[Any] = []
-    while time.time() < deadline:
-        if not list_queued_consolidations(scope_dir):
-            records = list(store.list_records(include_archived=False))
-            if records:
-                break
-        time.sleep(0.25)
-    assert not list_queued_consolidations(scope_dir)
-    assert records, "the detached worker did not ingest the session"

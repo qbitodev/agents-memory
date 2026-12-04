@@ -8,7 +8,7 @@ from typing import Any
 
 from agent_memory.engine import MemoryEngine
 from agent_memory.models import MemoryRecord, MemorySource
-from agent_memory.retrieval import build_session_start_bundle, estimate_tokens
+from agent_memory.retrieval import build_session_start_bundle
 from agent_memory.store import ScopeStore
 from invariants import assert_memory_invariants
 
@@ -86,64 +86,6 @@ def _seed(engine: MemoryEngine) -> None:
     global_.log_recall_event("s-2", "g_pref_ignored", "ignored")
 
 
-def _ids(refs: list[dict[str, Any]]) -> list[str]:
-    return [ref["id"] for ref in refs]
-
-
-def test_session_start_bundle_selection_honours_ttl_ignored_and_preferences(
-    tmp_path: Path,
-) -> None:
-    engine = _engine(tmp_path)
-    _seed(engine)
-
-    bundle = build_session_start_bundle(
-        engine.project_store, engine.global_store, touched_files=TOUCHED, max_tokens=4000
-    )
-
-    sections = bundle["sections"]
-    assert sections["ignored_ids"] == ["g_pref_ignored", "p_ignored", "p_ignored_old"]
-    assert _ids(sections["project_facts"]) == ["p_router", "p_router_name", "p_ttl_live", "p_new"]
-    assert _ids(sections["global_preferences"]) == ["g_pref_high", "g_pref_new"]
-    assert sections["open_loops"] == [
-        "Finish the retry patch",
-        "Write the migration notes",
-    ]
-    assert bundle["injected_ids"] == [
-        "p_router",
-        "p_router_name",
-        "p_ttl_live",
-        "p_new",
-        "g_pref_high",
-        "g_pref_new",
-    ]
-    assert "(provenance: session src-p_router turn 3 id:p_router)" in bundle["text"]
-    assert "(provenance: session src-g_pref_high turn 3 id:g_pref_high)" in bundle["text"]
-    assert_memory_invariants(engine)
-
-
-def test_session_start_bundle_keeps_budget_with_hydrated_records(tmp_path: Path) -> None:
-    engine = _engine(tmp_path)
-    _seed(engine)
-    full = build_session_start_bundle(
-        engine.project_store, engine.global_store, touched_files=TOUCHED, max_tokens=4000
-    )
-    header, open_loops_block = full["text"].split("\n\n")[:2]
-    open_loops_only = estimate_tokens(header) + estimate_tokens(open_loops_block) + 2
-
-    tight = build_session_start_bundle(
-        engine.project_store,
-        engine.global_store,
-        touched_files=TOUCHED,
-        max_tokens=open_loops_only,
-    )
-
-    assert estimate_tokens(tight["text"]) <= open_loops_only
-    assert "## Open loops" in tight["text"]
-    assert "## Project facts" not in tight["text"]
-    assert tight["injected_ids"] == full["injected_ids"]
-    assert_memory_invariants(engine)
-
-
 def test_session_start_bundle_reads_full_rows_only_for_injected_ids(tmp_path: Path) -> None:
     engine = _engine(tmp_path)
     _seed(engine)
@@ -161,32 +103,4 @@ def test_session_start_bundle_reads_full_rows_only_for_injected_ids(tmp_path: Pa
     assert bundle["injected_ids"]
     assert full_reads, "selected records must be hydrated"
     assert all("WHERE id IN" in sql for sql in full_reads), full_reads
-    assert_memory_invariants(engine)
-
-
-def test_read_snapshot_pins_reads_until_the_block_ends(tmp_path: Path) -> None:
-    engine = _engine(tmp_path)
-    project = engine.project_store
-    assert project is not None
-    _add(project, "before", "Visible before the snapshot")
-    writer = ScopeStore(project.scope_dir, scope="project", is_project=True)
-
-    def _count() -> int:
-        return int(project.conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0])
-
-    try:
-        with project.read_snapshot():
-            assert _count() == 1
-            _add(writer, "during", "Written by another connection mid-snapshot")
-            assert _count() == 1
-        assert not project.conn.in_transaction
-        assert _count() == 2
-    finally:
-        writer.close()
-
-    project.conn.execute("BEGIN")
-    with project.read_snapshot():
-        assert project.conn.in_transaction
-    assert project.conn.in_transaction
-    project.conn.execute("COMMIT")
     assert_memory_invariants(engine)

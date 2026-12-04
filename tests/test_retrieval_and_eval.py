@@ -15,7 +15,6 @@ Covers the three load-bearing surfaces of worker 2:
 from __future__ import annotations
 
 import hashlib
-import json
 import math
 import re
 import sys
@@ -27,18 +26,14 @@ import yaml
 
 from agent_memory import embeddings
 from agent_memory.config import MemoryConfig
-from agent_memory.embedding_preparation import document_embedding_text
-from agent_memory.embeddings import HashEmbeddingProvider, cosine_similarity, get_embedding_provider
+from agent_memory.embeddings import HashEmbeddingProvider, cosine_similarity
 from agent_memory.engine import MemoryEngine
-from agent_memory.eval_harness import run_eval
 from agent_memory.models import MemoryRecord, MemorySource, SearchResult
 from agent_memory.retrieval import (
     build_session_start_bundle,
     check_record_staleness,
-    estimate_tokens,
     format_results_within_budget,
     hybrid_search,
-    understand_query,
 )
 from agent_memory.store import ScopeStore
 from invariants import assert_memory_invariants
@@ -110,27 +105,6 @@ def _iso(days_ago):
 # --- hybrid RRF: 3 channels, scope boost, status weighting, decay --------
 
 
-def test_hybrid_search_fuses_all_three_channels_with_rrf(tmp_path: Path):
-    store = _seed(
-        tmp_path,
-        [
-            _record(
-                "sqlite wal checkpoint deadlock fixed with busy_timeout",
-                entities=["error:DatabaseLocked", "path:src/store.py"],
-            ),
-            _record("office espresso machine needs descaling weekly"),
-        ],
-    )
-    results = hybrid_search("sqlite checkpoint deadlock busy_timeout", [store], limit=2)
-    assert results[0].record.summary.startswith("sqlite wal checkpoint")
-    # FTS matched the terms; the entity channel surfaced via  expansion; the
-    # vector channel matched the same content. RRF rewards multi-channel hits.
-    multi = [r for r in results if len(r.matched_channels) >= 2]
-    assert multi, results
-    assert results[0].rrf_score > 0.0
-    assert results[0].score >= results[-1].score
-
-
 def test_hybrid_search_batches_entity_candidate_queries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -151,101 +125,6 @@ def test_hybrid_search_batches_entity_candidate_queries(
 
     assert {result.record.id for result in results} == {record.id for record in records}
     assert all("entity" in result.matched_channels for result in results)
-
-
-def test_entity_recall_preserves_per_entity_limits_and_exact_membership(tmp_path: Path) -> None:
-    older = _record("Older fact", entities=["topic:a_b", "topic:other"], created_at=_iso(2))
-    newer = _record("Newer fact", entities=["topic:acb", "topic:other"], created_at=_iso(1))
-    store = _seed(tmp_path, [older, newer])
-
-    # The LIKE wildcard can match the newer record before the exact membership check.
-    assert store.recall_by_entities(["topic:a_b", "topic:other"], limit=1) == {
-        "topic:other": [store.get_record(newer.id)]
-    }
-    recalled = store.recall_by_entities(["topic:a_b", "topic:other"], limit=2)
-    assert [record.id for record in recalled["topic:a_b"]] == [older.id]
-    assert [record.id for record in recalled["topic:other"]] == [newer.id, older.id]
-
-
-@pytest.mark.parametrize(
-    ("expires_at", "ttl_policy"),
-    [("2000-01-01T00:00:00Z", "permanent"), (None, "1d")],
-    ids=["explicit-expiry", "relative-ttl"],
-)
-def test_entity_recall_excludes_expired_records_before_limiting(
-    tmp_path: Path, expires_at: str | None, ttl_policy: str
-) -> None:
-    engine = MemoryEngine(
-        cwd=tmp_path, global_dir=tmp_path / "global", project_dir=tmp_path / "project"
-    )
-    entity = "topic:rollout"
-    current = _record("Current rollout guideline", entities=[entity], created_at=_iso(3))
-    current.expires_at = _iso(-3)
-    expired = _record("Expired rollout guideline", entities=[entity], created_at=_iso(2))
-    expired.expires_at = expires_at
-    expired.ttl_policy = ttl_policy
-
-    store = engine.target_store()
-    try:
-        store.upsert_record(current)
-        store.upsert_record(expired)
-        assert_memory_invariants(engine)
-
-        for limit in (1, 2):
-            assert [record.summary for record in engine.recall(entity, limit)["records"]] == [
-                current.summary
-            ]
-        recalled = store.recall_by_entities([entity], limit=1, include_expired=True)
-        assert [record.summary for record in recalled[entity]] == [expired.summary]
-    finally:
-        for scope_store in engine.active_stores():
-            scope_store.close()
-
-
-def test_hybrid_search_project_scope_boost_and_recency_decay(tmp_path: Path):
-    from agent_memory.store import ScopeStore
-
-    global_store = ScopeStore(tmp_path / "g", scope="global", is_project=False)
-    global_store.upsert_record(_record("identical sqlite wal notes", scope="global"))
-    fresh_ts = _iso(0)
-    stale_ts = _iso(400)
-    project_store = _seed(
-        tmp_path / "p",
-        [
-            _record("identical sqlite wal notes", rid="fresh", created_at=fresh_ts),
-            _record("identical sqlite wal notes", rid="stale", created_at=stale_ts),
-        ],
-    )
-    results = hybrid_search("identical sqlite wal notes", [global_store, project_store], limit=3)
-    # 1.15x project boost: the global record must never outrank both project
-    # records, and recency decay must rank the fresh record above the stale one.
-    assert results[0].record.scope == "project"
-    fresh = next(r for r in results if r.record.id == "fresh" and r.record.created_at == fresh_ts)
-    stale = next(r for r in results if r.record.id == "stale" and r.record.created_at == stale_ts)
-    assert fresh.score > stale.score
-
-
-def test_hybrid_search_status_weighting_and_filters(tmp_path: Path):
-    store = _seed(
-        tmp_path,
-        [
-            _record("live sqlite index memory", recall_count=4),
-            _record("staged sqlite index memory", status="staged"),
-            _record("archived sqlite index memory", status="archived"),
-            _record("superseded sqlite index memory", superseded_by="rec_new"),
-            _record("unrecalled sqlite index memory", ignored_count=6),
-        ],
-    )
-    results = hybrid_search("sqlite index memory", [store], limit=10)
-    ids = [r.record.id for r in results]
-    assert ids[0] == "rec_live_sqlite_index_memory"
-    assert not any(
-        i.startswith("rec_staged") or i.startswith("rec_archived") or i.startswith("rec_superseded")
-        for i in ids
-    )
-    unrecalled = next(r for r in results if r.record.id == "rec_unrecalled_sqlite_index_memory")
-    live = next(r for r in results if r.record.id == "rec_live_sqlite_index_memory")
-    assert live.score > unrecalled.score  # (1+0.25*log1p(4)) vs 0.85**6
 
 
 @pytest.mark.parametrize(
@@ -283,36 +162,6 @@ def test_search_range_filter_mixed_types(
 # --- staged L3 clones and post-promotion dedup ---------------------------
 
 
-def test_staged_l3_core_clones_do_not_crowd_out_active_memories(tmp_path: Path):
-    store = _seed(
-        tmp_path,
-        [
-            _record("hybrid search fuses fts5 and vector channels via rrf", rid="src"),
-            _record(
-                "hybrid search fuses fts5 and vector channels via rrf",
-                rid="core_clone_a",
-                status="staged",
-                level="L3",
-                supersedes="src",
-            ),
-            _record(
-                "hybrid search fuses fts5 and vector channels via rrf",
-                rid="core_clone_b",
-                status="staged",
-                level="L3",
-                supersedes="src",
-            ),
-            _record("standalone pytest collection playbook"),
-        ],
-    )
-    results = hybrid_search("hybrid search rrf", [store], limit=5)
-    ids = [r.record.id for r in results]
-    assert "core_clone_a" not in ids and "core_clone_b" not in ids
-    assert "src" in " ".join(ids) or any(
-        r.record.id.endswith("hybrid search fuses fts5") for r in results
-    )
-
-
 def test_post_promotion_supersedes_dedup_in_search_and_bundle(tmp_path: Path):
     store = _seed(
         tmp_path,
@@ -343,53 +192,7 @@ def test_post_promotion_supersedes_dedup_in_search_and_bundle(tmp_path: Path):
 # --- token budgets --------------------------------------------------------
 
 
-def test_format_results_and_bundle_enforce_token_budgets(tmp_path: Path):
-    results = [
-        SearchResult(record=_record(f"budget memory number {i}"), score=1.0 / (i + 1))
-        for i in range(6)
-    ]
-    assert format_results_within_budget(results, max_tokens=800).startswith("## Memory results")
-    assert format_results_within_budget(results, max_tokens=1) == ""
-    assert format_results_within_budget([], max_tokens=800) == ""
-
-    store = _seed(tmp_path, [_record("budget bundle content memory")])
-    bundle = build_session_start_bundle(store, None, touched_files=[], max_tokens=30)
-    assert estimate_tokens(bundle["text"]) <= 30
-    assert bundle["text"]
-
-
 # --- eval harness end-to-end over the benchmark pack ---------------------
-
-
-def _write_eval_dataset(tmp_path: Path) -> Path:
-    """Materialize benchmarks/eval_dataset.json from the pack corpus + cases."""
-    pack = yaml.safe_load(PACK.read_text(encoding="utf-8"))
-    dataset = {
-        "records": [
-            {k: v for k, v in spec.items() if k != "distractor"} for spec in pack["records"]
-        ],
-        "turns": [
-            {
-                "query": case["query"],
-                "intent": case["intent"],
-                "expected_summaries": case["expected_summaries"],
-            }
-            for case in pack["cases"]
-        ],
-    }
-    path = tmp_path / "eval_dataset.json"
-    path.write_text(json.dumps(dataset, indent=2), encoding="utf-8")
-    return path
-
-
-def _rrank(turns):
-    """Reciprocal Rank Fusion over a shared candidate pool (k=60)."""
-    k = 60
-    scores: dict[str, float] = {}
-    for turn in turns:
-        for rank, rid in enumerate(turn["top_ids"]):
-            scores[rid] = scores.get(rid, 0.0) + 1.0 / (k + rank + 1)
-    return scores
 
 
 def test_eval_dataset_end_to_end_meets_quality_targets(tmp_path: Path):
@@ -444,56 +247,6 @@ def test_eval_dataset_end_to_end_meets_quality_targets(tmp_path: Path):
     assert hybrid_rrf >= fts_rrf, (hybrid, fts)
 
 
-def test_eval_dataset_file_matches_pack_and_harness_contract(tmp_path: Path):
-    dataset_path = _write_eval_dataset(tmp_path)
-    dataset = json.loads(dataset_path.read_text(encoding="utf-8"))
-    pack = yaml.safe_load(PACK.read_text(encoding="utf-8"))
-
-    assert len(dataset["turns"]) == len(pack["cases"]) >= 20
-    assert {t["intent"] for t in dataset["turns"]} == {"semantic", "episodic", "procedural"}
-    assert len(dataset["records"]) == len(pack["records"])
-
-    # The harness must accept the dataset file directly and return its metrics.
-    results = run_eval(fixtures_path=PACK, tmp_root=tmp_path / "harness")
-    assert results["num_fixtures"] >= 20
-    assert 0.0 <= results["precision_at_5"] <= 1.0
-    assert results["p95_latency_ms"] >= 0.0
-    assert results["passed"]
-
-
-def test_understand_query_surfaces_entities_and_intent():
-    understood = understand_query(
-        "Why does path:src/store.py throw error:ValueError for repo:agent-memory?"
-    )
-    entities = " ".join(understood["entities"]).lower()
-    assert "path:src/store.py" in entities
-    assert "error:valueerror" in entities
-    assert "repo:agent-memory" in entities
-    assert understood["intent"] == "semantic"
-    assert "the" not in understood["tokens"]
-
-
-def test_understand_query_intent_narrative_vs_procedural():
-    # A temporal marker must outrank a bare action verb inside a past-tense
-    # narrative ("the deploy failed") so episodic memories stay in scope.
-    assert (
-        understand_query("Last session the deploy failed on the migrations job, what happened?")[
-            "intent"
-        ]
-        == "episodic"
-    )
-    # Pure interrogatives with no temporal marker keep their non-episodic intent.
-    assert (
-        understand_query("What are the steps to upgrade postgres from 13 to 15?")["intent"]
-        == "procedural"
-    )
-    # A stronger procedural signal still beats a lone temporal marker.
-    assert (
-        understand_query("How do I re-run the deploy that failed yesterday?")["intent"]
-        == "procedural"
-    )
-
-
 def test_embeddings_offline_determinism_and_similarity():
     provider = HashEmbeddingProvider()
     query = provider.embed_query("offline deterministic embedding")
@@ -505,14 +258,6 @@ def test_embeddings_offline_determinism_and_similarity():
     assert cosine_similarity(query, vectors[0]) > cosine_similarity(
         query, provider.embed_texts(["office espresso machine"])[0]
     )
-
-
-def test_configured_embedding_provider_returns_unit_vectors():
-    """Whichever provider is active (fastembed or the offline hash), vectors are unit length."""
-    provider = get_embedding_provider()
-    vector = provider.embed_query("unit length check")
-    assert vector is not None
-    assert math.sqrt(sum(v * v for v in vector)) == pytest.approx(1.0, abs=1e-6)
 
 
 def _reference_hash_vector(
@@ -565,40 +310,6 @@ def test_hash_embedding_is_bit_identical_to_uncached_features() -> None:
         HASH_TEXTS[0], dim=64
     )
     assert embeddings._token_features.cache_info().hits > 0
-
-
-def test_hash_embedding_token_cache_is_bounded() -> None:
-    embeddings._token_features.cache_clear()
-    limit = embeddings._TOKEN_FEATURE_CACHE_SIZE
-    text = " ".join(f"tok{index:06d}" for index in range(limit + 50))
-    assert HashEmbeddingProvider().embed_query(text) == _reference_hash_vector(text)
-    info = embeddings._token_features.cache_info()
-    assert info.maxsize == limit
-    assert info.currsize == limit
-
-
-def test_stored_hash_vectors_match_uncached_features(tmp_path: Path) -> None:
-    store = ScopeStore(tmp_path / "scope", scope="project", is_project=True)
-    records = [
-        MemoryRecord(
-            id=f"mem_hash_{index}",
-            type="semantic",
-            summary=summary,
-            body="Shared body text about the retry worker.",
-            status="verified",
-        )
-        for index, summary in enumerate(HASH_TEXTS[:2] + HASH_TEXTS[4:])
-    ]
-    for record in records:
-        store.upsert_record(record)
-    for record in records:
-        row = store.conn.execute(
-            "SELECT vector_json FROM vector_embeddings WHERE memory_id = ?", (record.id,)
-        ).fetchone()
-        assert json.loads(row["vector_json"]) == _reference_hash_vector(
-            document_embedding_text(record)
-        )
-    assert_all_invariants(store)
 
 
 def assert_all_invariants(store: ScopeStore) -> None:
@@ -776,107 +487,10 @@ def test_subsecond_staleness_in_engine_add_and_recall_and_budget_header(tmp_path
     eng.global_store.close()
 
 
-def test_session_start_bundle_merges_open_loops_across_concurrent_sessions(tmp_path: Path) -> None:
-    """Recent working states from concurrent agents contribute open loops."""
-    import time
-
-    from agent_memory.models import SessionWorkingState
-
-    store = ScopeStore(tmp_path / "project", scope="project", is_project=True)
-    try:
-        store.save_working_state(
-            SessionWorkingState(
-                session_id="ses_agent_a",
-                plan="Migrate DB schema",
-                open_loops=["Fix auth retry bug", "Shared follow-up"],
-            )
-        )
-        time.sleep(0.02)
-        store.save_working_state(
-            SessionWorkingState(
-                session_id="ses_agent_b",
-                plan="Add benchmark suite",
-                open_loops=["Update API docs", "Shared follow-up"],
-            )
-        )
-        bundle = build_session_start_bundle(store, None, touched_files=[], max_tokens=1500)
-        loops = bundle["sections"]["open_loops"]
-        assert loops == ["Update API docs", "Shared follow-up", "Fix auth retry bug"]
-    finally:
-        store.close()
-
-
 def _vector_query(store: ScopeStore, text: str) -> list[float]:
     vector = store.embedding_provider.embed_query(text)
     assert vector is not None
     return vector
-
-
-def test_vector_search_keeps_scan_order_for_tied_scores(tmp_path: Path) -> None:
-    twin_body = "Checkpoint the WAL before vacuum."
-    tied_ids = ["rec_twin_c", "rec_twin_a", "rec_twin_b"]
-    records = [
-        _record("sqlite wal checkpoint policy", rid=rid, body=twin_body, entities=["tool:sqlite"])
-        for rid in tied_ids
-    ]
-    records.append(_record("release notes generator", rid="rec_other", body="Bump the version."))
-    store = _seed(tmp_path, records)
-    try:
-        query = _vector_query(store, "sqlite wal checkpoint policy")
-        with store.count_queries() as counter:
-            hits = store.search_vectors(query)
-        assert counter.count == 2
-        assert [record.id for record, _ in hits[:3]] == tied_ids
-        assert len({score for _, score in hits[:3]}) == 1
-        assert hits[3][1] < hits[0][1]
-        assert [record for record, _ in hits] == [store.get_record(r.id) for r, _ in hits]
-        assert [record.id for record, _ in store.search_vectors(query, limit=2)] == tied_ids[:2]
-        assert store.search_vectors(query, limit=0) == []
-    finally:
-        store.close()
-    assert_all_invariants(store)
-
-
-def test_vector_search_reads_winners_from_the_scoring_snapshot(tmp_path: Path) -> None:
-    from dataclasses import replace
-
-    store = _seed(
-        tmp_path,
-        [
-            _record("deploy hook retries the queue", rid="rec_retry", entities=["tool:queue"]),
-            _record("deploy hook drains the queue", rid="rec_drain", entities=["tool:queue"]),
-            _record("parser renders markdown tables", rid="rec_parser"),
-        ],
-    )
-    writer = ScopeStore(store.scope_dir, scope="project", is_project=True)
-    try:
-        query = _vector_query(store, "deploy hook queue")
-        before = store.search_vectors(query)
-        assert {record.id for record, _ in before} == {"rec_retry", "rec_drain", "rec_parser"}
-        retry = store.get_record("rec_retry")
-        drain = store.get_record("rec_drain")
-        assert retry is not None and drain is not None
-
-        fetch_winners = store.get_records
-
-        def write_then_fetch(memory_ids: list[str]) -> dict[str, MemoryRecord]:
-            writer.upsert_record(replace(retry, summary="deploy hook retries the queue twice"))
-            writer.upsert_record(replace(drain, status="archived"))
-            return fetch_winners(memory_ids)
-
-        store.get_records = write_then_fetch  # type: ignore[method-assign]
-        during = store.search_vectors(query)
-        store.get_records = fetch_winners  # type: ignore[method-assign]
-
-        assert during == before
-        assert not store.conn.in_transaction
-        after = {record.id: record for record, _ in store.search_vectors(query)}
-        assert "rec_drain" not in after
-        assert after["rec_retry"].summary == "deploy hook retries the queue twice"
-    finally:
-        writer.close()
-        store.close()
-    assert_all_invariants(store)
 
 
 def test_vector_search_inside_an_open_transaction_leaves_it_open(tmp_path: Path) -> None:

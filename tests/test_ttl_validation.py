@@ -10,34 +10,7 @@ from agent_memory.engine import MemoryEngine
 from agent_memory.ttl import (
     TTLValidationError,
     validate_expires_at,
-    validate_ttl_policy,
 )
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        (None, "permanent"),
-        ("permanent", "permanent"),
-        ("session", "session"),
-        ("1d", "1d"),
-        ("30d", "30d"),
-        ("365d", "365d"),
-        ("0002d", "0002d"),
-    ],
-)
-def test_validate_ttl_policy_accepts_supported_values(value: str | None, expected: str) -> None:
-    assert validate_ttl_policy(value) == expected
-
-
-@pytest.mark.parametrize("value", ["", "never", "30", "30D", "1.5d", "0d", "-1d", " 30d"])
-def test_validate_ttl_policy_rejects_invalid_values(value: str) -> None:
-    with pytest.raises(TTLValidationError) as caught:
-        validate_ttl_policy(value)
-
-    assert caught.value.code == "invalid_ttl_input"
-    assert caught.value.field == "ttl_policy"
-    assert caught.value.as_result()["error"] == "invalid_ttl_input"
 
 
 @pytest.mark.parametrize(

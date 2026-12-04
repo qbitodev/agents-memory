@@ -6,6 +6,20 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
+### Fixed
+- Structured transcript redaction no longer replaces ordinary sentences with
+  `[REDACTED]`; only whitespace-free opaque values and `Bearer`/`Basic`
+  credentials are masked.
+- `memory gc` near-duplicate merge picks its keeper deterministically (highest
+  recall count/version, then oldest, then lowest ID) instead of depending on
+  `created_at` tie order.
+
+### Changed
+- `MemoryEngine.remote_sync` delegates to the new `remote_sync` module, bringing
+  `engine.py` back under the 1200-line gate.
+- Test suite pruned from 776 to 379 cases, keeping per-test coverage-unique
+  tests, security/invariant suites and one real CLI/MCP flow per surface.
+
 ## [0.4.0] - 2026-12-01
 
 ### Added

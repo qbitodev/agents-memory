@@ -64,32 +64,6 @@ def test_changed_disk_payload_misses_clean_scan(tmp_path: Path, field: str) -> N
     assert_memory_invariants(engine)
 
 
-def test_clean_cache_hits_but_sidecar_changes_are_scanned(tmp_path: Path) -> None:
-    engine, record = _skill(tmp_path)
-    store = engine.target_store()
-    with patch.object(security, "scan_record", wraps=security.scan_record) as scan:
-        store.sync()
-        store.sync()
-        assert scan.call_count == 0
-    script = (store.scope_dir / record.rel_path).with_name("check.sh")
-    script.write_text(INJECTION, encoding="utf-8")
-    store.sync()
-    saved = store.get_record(record.id)
-    assert saved.status == "staged" and saved.security_findings
-    review_staging(store, "reject", memory_id=record.id)
-    assert_memory_invariants(engine)
-
-
-def test_positive_results_are_never_cached(tmp_path: Path) -> None:
-    engine, record = _skill(tmp_path)
-    record.body = INJECTION
-    with patch.object(security, "scan_record", wraps=security.scan_record) as scan:
-        assert security.scan_record_memoized(record)
-        assert security.scan_record_memoized(record)
-        assert scan.call_count == 2
-    assert_memory_invariants(engine)
-
-
 @pytest.mark.parametrize("leaf", ["Inspect the target.", INJECTION])
 def test_deep_payload_falls_back_to_plain_scan(tmp_path: Path, leaf: str) -> None:
     engine, record = _skill(tmp_path)

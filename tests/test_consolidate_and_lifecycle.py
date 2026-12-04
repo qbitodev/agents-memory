@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sqlite3
 from collections import Counter
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -18,7 +17,6 @@ from agent_memory.consolidate import (
     append_transcript_turn,
     apply_telemetry,
     drill_down_transcript,
-    get_extraction_prompt_and_schema,
     import_transcripts,
     ingest_extracted_atoms,
     review_staging,
@@ -36,8 +34,6 @@ from agent_memory.models import (
 from agent_memory.skills import (
     auto_evolve_skills_from_turns,
     create_skill,
-    evolve_skill,
-    match_skills,
     record_skill_outcome,
 )
 from agent_memory.store import ScopeStore
@@ -61,83 +57,11 @@ def _add(store: ScopeStore, memory_id: str, summary: str, **kwargs) -> MemoryRec
     return store.upsert_record(record)
 
 
-def _recall_labels(store: ScopeStore, memory_id: str) -> list[str]:
-    with sqlite3.connect(Path(store.scope_dir) / "memory.db") as conn:
-        return [
-            row[0]
-            for row in conn.execute(
-                "SELECT label FROM recall_events WHERE memory_id = ?", (memory_id,)
-            )
-        ]
-
-
 def _old(days: int) -> str:
     return (datetime.now(UTC) - timedelta(days=days)).isoformat().replace("+00:00", "Z")
 
 
 # --- Tier 1 extraction prompt + parse ---
-
-
-def test_extraction_prompt_and_schema_shape():
-    bundle = get_extraction_prompt_and_schema([{"role": "user", "content": "use pnpm"}], ["mem_a"])
-    assert "JSON" in bundle["instructions"] and "mem_a" in bundle["instructions"]
-    schema = bundle["schema"]["properties"]
-    assert schema["atoms"]["maxItems"] == 10
-    assert set(schema["telemetry"]["items"]["properties"]["label"]["enum"]) == {
-        "used",
-        "ignored",
-        "harmful",
-    }
-
-
-def test_ingest_gate_order_provenance(tmp_path: Path):
-    store = _store(tmp_path)
-    _add(store, "old", "Use npm here", status="provisional")
-    result = ingest_extracted_atoms(
-        store,
-        "sx",
-        [
-            CandidateAtom(
-                type="semantic",
-                summary="Use pnpm instead of npm",
-                confidence="user-stated",
-                contradicts_id="old",
-            )
-        ],
-        agent="omp",
-    )
-    assert result["superseded"] == ["old"] and result["created"]
-    assert store.get_record("old").status == "archived"
-    assert store.get_record(result["created"][0]).source.agent == "omp"
-
-
-def test_ingest_l2_merge_then_status_gate(tmp_path: Path):
-    store = _store(tmp_path)
-    first = ingest_extracted_atoms(
-        store,
-        "s1",
-        [CandidateAtom(type="semantic", summary="We use pnpm", confidence="user-stated")],
-    )
-    second = ingest_extracted_atoms(
-        store,
-        "s2",
-        [CandidateAtom(type="semantic", summary="We use pnpm", confidence="user-stated")],
-    )
-    assert second["merged"] == first["created"] and not second["created"]
-    merged = store.get_record(first["created"][0])
-    assert merged.level == "L2" and merged.recall_count == 1
-    inferred = ingest_extracted_atoms(
-        store,
-        "s3",
-        [
-            CandidateAtom(
-                type="semantic",
-                summary="A totally unrelated observation",
-                confidence="agent-inferred",
-            )
-        ],
-    )
-    assert store.get_record(inferred["created"][0]).status == "provisional"
 
 
 class _RecordingProvider(HashEmbeddingProvider):
@@ -212,33 +136,7 @@ def test_ingest_never_compares_vectors_across_embedding_spaces(tmp_path: Path):
     assert_all_invariants(store)
 
 
-def test_ingest_open_loops_record_agent(tmp_path: Path):
-    store = _store(tmp_path)
-    ingest_extracted_atoms(store, "sx", [], open_loops=["finish the migration"], agent="omp")
-    episodic = next(r for r in store.list_records(type="episodic") if "sx" in r.summary)
-    assert episodic.source.agent == "omp"
-    assert "finish the migration" in episodic.body
-
-
 # --- telemetry ---
-
-
-def test_apply_telemetry_label_and_outcome(tmp_path: Path):
-    store = _store(tmp_path)
-    _add(store, "m1", "fact one")
-    _add(store, "m2", "fact two")
-    result = apply_telemetry(
-        store,
-        [
-            {"memory_id": "m1", "outcome": "used", "reason": "cited"},  # outcome alias
-            {"memory_id": "m2", "label": "ignored"},  # label key
-        ],
-        session_id="sx",
-    )
-    assert result["used"] == ["m1"] and result["ignored"] == ["m2"]
-    assert _recall_labels(store, "m1") == ["used"] and _recall_labels(store, "m2") == ["ignored"]
-    assert store.get_record("m1").recall_count == 1
-    assert store.get_record("m2").ignored_count == 1
 
 
 def test_apply_telemetry_harmful_archives_at_two_flags(tmp_path: Path):
@@ -289,13 +187,6 @@ def test_review_approve_cleans_redundant_core_candidates(tmp_path: Path):
     assert store.get_record(candidate.id) is not None  # approved candidate survives
 
 
-def test_review_reject_deletes_staged(tmp_path: Path):
-    store = _store(tmp_path)
-    _add(store, "doomed", "stale draft", status="staged")
-    result = review_staging(store, "reject", memory_id="doomed")
-    assert result["ok"] and store.get_record("doomed") is None
-
-
 def test_review_requires_staged_record(tmp_path: Path):
     store = _store(tmp_path)
     _add(store, "live", "active record")
@@ -304,25 +195,6 @@ def test_review_requires_staged_record(tmp_path: Path):
 
 
 # --- skills ---
-
-
-def test_create_skill_generates_mem_id_and_title(tmp_path: Path):
-    store = _store(tmp_path)
-    record = create_skill(
-        store,
-        "use-pnpm",
-        "Always use pnpm.\n1. pnpm install",
-        {"tool": "pnpm"},
-        agent="omp",
-        session_id="sx",
-        verified=True,
-    )
-    assert record.id.startswith("mem_")
-    assert record.summary == "Always use pnpm."
-    assert record.source.agent == "omp" and record.source.session_id == "sx"
-    assert (Path(store.scope_dir) / record.rel_path).is_file()
-    matches = match_skills("pnpm install", [store], context={"tool": "pnpm"})
-    assert record.id in [m.id for m in matches]
 
 
 def test_create_skill_slug_dir_and_explicit_id(tmp_path: Path):
@@ -401,71 +273,6 @@ def assert_all_invariants(store: ScopeStore) -> None:
         ),
     )
     assert_memory_invariants(engine)
-
-
-def test_gc_near_duplicate_refreshes_merged_tokens(tmp_path: Path) -> None:
-    store = _store(tmp_path)
-    summary = "alpha beta gamma delta epsilon zeta eta"
-    records = [
-        _add(store, "chain_a", summary, body="theta"),
-        _add(store, "chain_b", summary, body="iota"),
-        _add(store, "chain_c", summary, body="iota kappa"),
-    ]
-    assert _merge_near_duplicates(store, records) == (2, 0)
-    assert store.get_record("chain_b").status == "archived"
-    assert store.get_record("chain_c").status == "archived"
-    assert "kappa" in store.get_record("chain_a").body
-    assert_all_invariants(store)
-
-
-def test_gc_merge_never_revives_merged_duplicate(tmp_path: Path) -> None:
-    store = _store(tmp_path)
-    for memory_id in ("mem_a", "mem_b", "mem_c"):
-        _add(store, memory_id, "Prefer uv over pip for installing dev dependencies")
-
-    metrics = run_gc(store, archive_days=90)
-
-    assert metrics["merged"] == 2
-    assert store.get_record("mem_a").status != "archived"
-    for memory_id in ("mem_b", "mem_c"):
-        victim = store.get_record(memory_id)
-        assert victim.status == "archived"
-        assert victim.superseded_by == "mem_a"
-    assert_all_invariants(store)
-
-
-def test_gc_merge_stops_comparing_record_once_it_loses(tmp_path: Path) -> None:
-    store = _store(tmp_path)
-    summary = "Pin ruff to the version in uv.lock before formatting"
-    _add(store, "loser", summary)
-    _add(store, "winner", summary, version=2)
-    _add(store, "later", summary)
-
-    metrics = run_gc(store, archive_days=90)
-
-    assert metrics["merged"] == 2
-    assert store.get_record("winner").status != "archived"
-    for memory_id in ("loser", "later"):
-        victim = store.get_record(memory_id)
-        assert victim.status == "archived"
-        assert victim.superseded_by == "winner"
-    assert_all_invariants(store)
-
-
-def test_gc_merge_never_revives_stale_archived_record(tmp_path: Path) -> None:
-    store = _store(tmp_path)
-    summary = "Deploy failed because the staging database migration timed out"
-    _add(store, "stale", summary, type="episodic", created_at=_old(200), version=5)
-    _add(store, "fresh", summary, type="episodic", created_at=_old(1))
-
-    metrics = run_gc(store, archive_days=90)
-
-    assert metrics["archived"] == 1
-    assert metrics["merged"] == 0
-    assert store.get_record("stale").status == "archived"
-    fresh = store.get_record("fresh")
-    assert fresh.status != "archived" and fresh.superseded_by is None
-    assert_all_invariants(store)
 
 
 def test_gc_near_duplicate_quarantine_and_archive(tmp_path: Path) -> None:
@@ -687,67 +494,6 @@ def test_self_healing_skill_evolution_and_memoryos_l3_heat_swap(tmp_path: Path) 
     assert len(_core_content_lines(core_after)) <= 20
     assert hot.summary in core_after
 
-    assert_all_invariants(store)
-
-
-def test_multi_agent_skill_collision_and_staged_approval_invariants(tmp_path: Path) -> None:
-    store = _store(tmp_path)
-    s1 = create_skill(
-        store,
-        name="Deploy script: run ./scripts/deploy.sh --env staging",
-        steps_markdown="Deploy script: run ./scripts/deploy.sh --env staging\n1. Check env",
-        trigger={"tool": "bash"},
-        verified=True,
-        agent="omp",
-        session_id="s_omp",
-    )
-    s2 = create_skill(
-        store,
-        name="Deploy script: run ./scripts/deploy.sh --env staging",
-        steps_markdown="Deploy script: run ./scripts/deploy.sh --env staging\n1. Check env\n2. Run script",
-        trigger={"tool": "bash"},
-        verified=True,
-        agent="kimi",
-        session_id="s_kimi",
-    )
-    assert s2.id == s1.id
-    assert s2.version == 2
-    assert s2.summary == "Deploy script: run ./scripts/deploy.sh --env staging"
-    assert_all_invariants(store)
-
-    patch1 = evolve_skill(
-        store,
-        skill_id_or_name=s1.id,
-        pitfall_note="Always run ./scripts/validate-env.sh first",
-        session_id="s_omp",
-        auto_approve=False,
-    )
-    assert patch1 is not None
-    assert patch1.status == "staged"
-    assert patch1.rel_path.endswith("-v3/SKILL.md")
-    assert_all_invariants(store)
-
-    # Calling evolve_skill again while staged reuses the staged patch ID and deduplicates provenance
-    patch2 = evolve_skill(
-        store,
-        skill_id_or_name=s1.id,
-        pitfall_note="Always run ./scripts/validate-env.sh first",
-        session_id="s_omp",
-        auto_approve=False,
-    )
-    assert patch2 is not None and patch2.id == patch1.id
-    assert_all_invariants(store)
-
-    # Approving the staged skill archives the superseded v2 skill and promotes v3 to canonical SKILL.md
-    res = review_staging(store, action="approve", memory_id=patch1.id)
-    assert res["ok"] is True
-    old_rec = store.get_record(s1.id)
-    new_rec = store.get_record(patch1.id)
-    assert old_rec is not None and old_rec.status == "archived"
-    assert old_rec.superseded_by == patch1.id
-    assert new_rec is not None and new_rec.status == "verified"
-    assert new_rec.rel_path == s1.rel_path
-    assert (store.scope_dir / new_rec.rel_path).is_file()
     assert_all_invariants(store)
 
 

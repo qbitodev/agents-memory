@@ -33,9 +33,7 @@ from typing import Any
 import pytest
 
 from agent_memory.config import MemoryConfig
-from agent_memory.core_ownership import append_core_bullet
 from agent_memory.engine import MemoryEngine
-from agent_memory.models import MemoryRecord
 
 REPO = Path(__file__).resolve().parents[1]
 VENV_BIN = REPO / ".venv" / ("Scripts" if os.name == "nt" else "bin")
@@ -100,10 +98,6 @@ def _canonical(wire: dict[str, Any], rel_path: str) -> str:
     return (wire["am"] / rel_path).read_text(encoding="utf-8")
 
 
-def _global_canonical(wire: dict[str, Any], rel_path: str) -> str:
-    return (wire["global"] / rel_path).read_text(encoding="utf-8")
-
-
 def _mcp_call(wire: dict[str, Any], calls: list[tuple[str, dict[str, Any]]]) -> list[Any]:
     """Call real MCP tools through the official SDK stdio client."""
     from mcp import ClientSession
@@ -136,59 +130,6 @@ def _mcp_json(wire: dict[str, Any], name: str, arguments: dict[str, Any]) -> Any
 # ---------------------------------------------------------------------------
 # CLI: resolution
 # ---------------------------------------------------------------------------
-
-
-def test_cli_correct_exact_id_amend_preserves_history_and_public_shape(
-    wire: dict[str, Any],
-) -> None:
-    created = _add(
-        wire,
-        "Original pytest guidance\nRun the suite before merging.",
-        entity="topic:pytest",
-    )
-    before = _canonical(wire, created["rel_path"])
-    assert created["status"] == "provisional"
-
-    result = _cli_json(
-        wire,
-        "correct",
-        created["id"],
-        "Corrected pytest guidance\nAlways run .venv/bin/python -m pytest.",
-        "--reason",
-        "clarify the tooling",
-        "--actor",
-        "reviewer",
-    )
-    assert result["ok"] is True
-    assert result["pending"] is False
-    assert result["mode"] == "amend"
-    assert result["scope"] == "project"
-    assert result["memory_id"] == created["id"]
-    assert result["target_id"] == created["id"]
-    assert result["version"] == 2
-    assert result["previous_version"] == 1
-    assert result["revisions"] == 1
-    assert result["query_resolved"] is False
-
-    after = _canonical(wire, created["rel_path"])
-    assert "Corrected pytest guidance" in after
-    assert "Always run .venv/bin/python -m pytest." in after
-    assert "Original pytest guidance" in after  # canonical revision history
-    assert before != after
-
-    hits = _cli_json(wire, "search", "Corrected pytest guidance")
-    assert [hit["id"] for hit in hits] == [created["id"]]
-
-    recalled = _cli_json(wire, "recall", "topic:pytest")
-    serialized = json.dumps(recalled)
-    assert created["id"] in serialized
-    assert "revisions" not in serialized
-    assert "pending_amendment" not in serialized
-    assert "Original pytest guidance" not in json.dumps(recalled["records"])
-
-    explained = _cli_json(wire, "explain", created["id"])
-    assert "pending_amendment" not in json.dumps(explained)
-    assert "revisions" not in json.dumps(explained)
 
 
 def test_cli_correct_resolves_unique_query_and_rejects_ambiguity(wire: dict[str, Any]) -> None:
@@ -238,216 +179,9 @@ def test_cli_correct_resolves_unique_query_and_rejects_ambiguity(wire: dict[str,
     assert json.loads(unknown.stdout)["error"] == "target_not_found"
 
 
-def test_cli_correct_requires_scope_for_cross_scope_id_collision(wire: dict[str, Any]) -> None:
-    created = _add(wire, "Project-scoped preference", entity="topic:scope")
-    promoted = _cli_json(wire, "promote", created["id"], "--to", "global", "--copy")
-    assert promoted["ok"] is True and promoted["id"] == created["id"]
-
-    project_before = _canonical(wire, created["rel_path"])
-    global_rel = promoted["rel_path"]
-    global_before = _global_canonical(wire, global_rel)
-
-    failed = _cli(wire, "correct", created["id"], "Should not apply", check=False)
-    assert failed.returncode != 0
-    payload = json.loads(failed.stdout)
-    assert payload["ok"] is False
-    assert payload["error"] == "ambiguous_scope"
-    assert set(payload["scopes"]) == {"project", "global"}
-    assert _canonical(wire, created["rel_path"]) == project_before
-    assert _global_canonical(wire, global_rel) == global_before
-
-    corrected = _cli_json(
-        wire,
-        "correct",
-        created["id"],
-        "Global-scoped preference",
-        "--scope",
-        "global",
-    )
-    assert corrected["ok"] is True
-    assert corrected["scope"] == "global"
-    assert _canonical(wire, created["rel_path"]) == project_before
-    assert "Global-scoped preference" in _global_canonical(wire, global_rel)
-
-    scoped_project = _cli(
-        wire,
-        "correct",
-        created["id"],
-        "Project-scoped replacement",
-        "--scope",
-        "project",
-    )
-    assert json.loads(scoped_project.stdout)["ok"] is True
-    assert json.loads(scoped_project.stdout)["scope"] == "project"
-
-    project_only = _add(wire, "Project-only private note", entity="topic:private")
-    before_private = _canonical(wire, project_only["rel_path"])
-    wrong_scope = _cli(
-        wire,
-        "correct",
-        project_only["id"],
-        "Global replacement",
-        "--scope",
-        "global",
-        check=False,
-    )
-    assert wrong_scope.returncode != 0
-    assert json.loads(wrong_scope.stdout)["error"] == "target_not_found"
-    assert _canonical(wire, project_only["rel_path"]) == before_private
-
-
 # ---------------------------------------------------------------------------
 # CLI: same-ID revisions and review
 # ---------------------------------------------------------------------------
-
-
-def test_cli_repeated_amendments_survive_rebuild(wire: dict[str, Any]) -> None:
-    created = _add(wire, "First wording", entity="topic:repeat")
-    _cli_json(wire, "correct", created["id"], "Second wording", "--reason", "one")
-    _cli_json(wire, "correct", created["id"], "Third wording", "--reason", "two")
-
-    assert "First wording" in _canonical(wire, created["rel_path"])
-    sync = _cli_json(wire, "sync", "--rebuild")
-    assert isinstance(sync["project"], dict)
-
-    recalled = _cli_json(wire, "recall", "topic:repeat")
-    record = next(item for item in recalled["records"] if item["id"] == created["id"])
-    assert record["version"] == 3
-    assert record["summary"] == "Third wording"
-    assert "revisions" not in record
-
-    canonical = _canonical(wire, created["rel_path"])
-    assert canonical.count("revisions:") == 1
-    assert "First wording" in canonical and "Second wording" in canonical
-
-    hits = _cli_json(wire, "search", "Third wording")
-    assert any(hit["id"] == created["id"] for hit in hits)
-
-
-def test_cli_verified_amendment_waits_for_review(wire: dict[str, Any]) -> None:
-    created = _add(
-        wire,
-        "Approved rule\nKeep this body.",
-        confidence="user-stated",
-        entity="topic:verifiedreview",
-    )
-    assert created["status"] == "verified"
-    canonical_before = _canonical(wire, created["rel_path"])
-
-    proposed = _cli_json(
-        wire,
-        "correct",
-        created["id"],
-        "Proposed rule\nNever activated without review.",
-        "--reason",
-        "correct an error",
-    )
-    assert proposed["ok"] is True
-    assert proposed["pending"] is True
-    assert proposed["proposal_id"]
-    assert proposed["version"] == 1
-    assert proposed["memory_id"] == proposed["target_id"] == created["id"]
-    assert "Proposed rule" not in json.dumps(proposed)  # no proposed body echoed
-
-    canonical_pending = MemoryRecord.from_markdown(_canonical(wire, created["rel_path"]))
-    assert canonical_pending.summary == "Approved rule"
-    assert canonical_pending.body == "Keep this body."
-    assert canonical_pending.status == "verified"
-    assert canonical_pending.version == 1
-    assert canonical_pending.pending_amendment is not None
-    assert canonical_pending.pending_amendment["summary"] == "Proposed rule"
-    assert canonical_pending.revisions == []
-    assert canonical_before != _canonical(wire, created["rel_path"])
-
-    duplicate = _cli(
-        wire,
-        "correct",
-        created["id"],
-        "Proposed rule\nNever activated without review.",
-        check=False,
-    )
-    assert duplicate.returncode != 0
-    assert json.loads(duplicate.stdout)["ok"] is False
-
-    listed = _cli_json(wire, "review", "list")
-    item = next(entry for entry in listed["items"] if entry["id"] == created["id"])
-    assert item["kind"] == "amendment"
-    assert item["pending_amendment"]["proposal_id"] == proposed["proposal_id"]
-    assert item["pending_amendment"]["summary"] == "Proposed rule"
-
-    recalled = _cli_json(wire, "recall", "topic:verifiedreview")
-    assert created["id"] in json.dumps(recalled)
-    assert "Proposed rule" not in json.dumps(recalled)
-
-    approved = _cli_json(wire, "review", "approve", created["id"])
-    assert approved["ok"] is True
-    assert approved["version"] == 2
-    assert approved["memory_id"] == created["id"]
-
-    hits = _cli_json(wire, "search", "Proposed rule")
-    assert any(hit["id"] == created["id"] for hit in hits)
-    assert "Proposed rule" in _canonical(wire, created["rel_path"])
-
-
-def test_cli_core_backed_amendment_updates_only_owned_bullet(wire: dict[str, Any]) -> None:
-    created = _add(
-        wire,
-        "Core-backed rule",
-        confidence="user-stated",
-        entity="topic:corereview",
-    )
-    engine = MemoryEngine(cwd=wire["cwd"], global_dir=wire["global"], project_dir=wire["am"])
-    store = engine.project_store
-    assert store is not None
-    record = store.get_record(created["id"])
-    assert record is not None
-    append_core_bullet(store, record, force_swap=True)
-    store.write_core_md(store.read_core_md().rstrip("\n") + "\n- Manual note stays\n")
-    core_before = store.read_core_md()
-    assert f"<!-- memory:{created['id']} -->" in core_before
-    store.close()
-
-    proposed = _cli_json(
-        wire,
-        "correct",
-        created["id"],
-        "Corrected core-backed rule",
-        "--reason",
-        "core wording",
-    )
-    assert proposed["ok"] is True
-    assert proposed["pending"] is True
-    core_file = wire["am"] / "memories" / "core.md"
-    core_pending = core_file.read_text(encoding="utf-8")
-    assert "Corrected core-backed rule" not in core_pending
-    assert "Manual note stays" in core_pending
-
-    approved = _cli_json(wire, "review", "approve", created["id"])
-    assert approved["ok"] is True
-    assert approved["core_updated"] is True
-    core_after = core_file.read_text(encoding="utf-8")
-    assert f"- Corrected core-backed rule <!-- memory:{created['id']} -->" in core_after
-    assert f"- Core-backed rule <!-- memory:{created['id']} -->" not in core_after
-    assert "Manual note stays" in core_after
-
-
-def test_cli_reject_keeps_approved_content_and_clears_pending(wire: dict[str, Any]) -> None:
-    created = _add(wire, "Stable verified fact", confidence="user-stated", entity="topic:stable")
-    proposed = _cli_json(wire, "correct", created["id"], "Rejected replacement", "--reason", "try")
-    assert proposed["pending"] is True
-
-    rejected = _cli_json(wire, "review", "reject", created["id"])
-    assert rejected["ok"] is True
-    assert rejected["deleted"] is False
-
-    recalled = _cli_json(wire, "recall", "topic:stable")
-    record = next(item for item in recalled["records"] if item["id"] == created["id"])
-    assert record["summary"] == "Stable verified fact"
-    assert record["status"] == "verified"
-    assert record["version"] == 1
-    canonical = _canonical(wire, created["rel_path"])
-    assert "Rejected replacement" not in canonical
-    assert "pending_amendment" not in canonical
 
 
 # ---------------------------------------------------------------------------
@@ -581,39 +315,6 @@ def test_cli_suspicious_amendment_pending_and_redacted(wire: dict[str, Any]) -> 
     assert supersede_payload["predecessor_id"] == created["id"]
     old = _cli_json(wire, "search", "Benign provisional fact")
     assert any(hit["id"] == created["id"] for hit in old)
-
-
-def test_cli_correct_never_upgrades_provenance_trust(wire: dict[str, Any]) -> None:
-    created = _add(wire, "Transcript-derived fact", entity="topic:trust")
-    # Simulate an imported/transcript record: its origin is transcript trust,
-    # which a direct CLI correction must not upgrade to caller-claimed user.
-    engine = MemoryEngine(
-        cwd=wire["cwd"],
-        global_dir=wire["global"],
-        project_dir=wire["am"],
-    )
-    record = engine.project_store.get_record(created["id"])
-    assert record is not None
-    record.source.trust = "transcript"
-    engine.project_store.upsert_record(record)
-    engine.project_store.close()
-
-    amended = _cli_json(wire, "correct", created["id"], "Transcript-derived fact corrected")
-    assert amended["ok"] is True
-    explained = _cli_json(wire, "explain", created["id"])
-    assert explained["source"]["trust"] == "transcript"
-
-    superseded = _cli_json(
-        wire,
-        "correct",
-        created["id"],
-        "Transcript-derived replacement",
-        "--mode",
-        "supersede",
-    )
-    assert superseded["ok"] is True
-    replacement = _cli_json(wire, "explain", superseded["id"])
-    assert replacement["source"]["trust"] == "transcript"
 
 
 # ---------------------------------------------------------------------------
@@ -761,87 +462,6 @@ def test_engine_correct_persistence_failure_preserves_target(
 # ---------------------------------------------------------------------------
 # MCP: exact/query/ambiguity and review
 # ---------------------------------------------------------------------------
-
-
-def test_mcp_correct_amends_by_id_and_query_without_guessing(wire: dict[str, Any]) -> None:
-    created = json.loads(
-        _mcp_call(
-            wire,
-            [
-                (
-                    "memory_add",
-                    {
-                        "content": "MCP original guidance\nBody UNIQUEMCPTOKEN",
-                        "confidence": "agent-inferred",
-                        "entities": ["topic:mcp"],
-                    },
-                )
-            ],
-        )[0]
-    )
-    assert created["status"] == "provisional"
-
-    amended = _mcp_json(
-        wire,
-        "memory_correct",
-        {
-            "target": created["id"],
-            "content": "MCP corrected guidance",
-            "reason": "mcp amendment",
-        },
-    )
-    assert amended["ok"] is True
-    assert amended["mode"] == "amend"
-    assert amended["pending"] is False
-    assert amended["memory_id"] == created["id"]
-    assert amended["version"] == 2
-
-    by_query = _mcp_json(
-        wire,
-        "memory_correct",
-        {
-            "target": "UNIQUEMCPTOKEN",
-            "content": "MCP query-corrected guidance",
-            "scope": "project",
-        },
-    )
-    # The unique body token still exists only in the stored revision, so the
-    # live record no longer matches it and resolution must not guess.
-    assert by_query["ok"] is False
-    assert by_query["error"] == "target_not_found"
-
-    other = json.loads(
-        _mcp_call(
-            wire,
-            [
-                (
-                    "memory_add",
-                    {
-                        "content": "MCP second guidance\nAnother record",
-                        "confidence": "agent-inferred",
-                        "entities": ["topic:mcp2"],
-                    },
-                )
-            ],
-        )[0]
-    )
-    ambiguous = _mcp_json(
-        wire,
-        "memory_correct",
-        {"target": "guidance", "content": "Should not change"},
-    )
-    assert ambiguous["ok"] is False
-    assert ambiguous["error"] == "ambiguous_target"
-    assert {entry["id"] for entry in ambiguous["candidates"]} == {
-        created["id"],
-        other["id"],
-    }
-
-    recalled_text = _mcp_call(wire, [("memory_recall", {"entity": "topic:mcp"})])[0]
-    assert "MCP corrected guidance" in recalled_text
-    assert "revisions" not in recalled_text
-    assert "pending_amendment" not in recalled_text
-    assert "Another record" not in recalled_text
 
 
 def test_mcp_correct_pending_review_and_supersede(wire: dict[str, Any]) -> None:

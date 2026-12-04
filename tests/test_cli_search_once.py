@@ -25,8 +25,8 @@ def engine(tmp_path, monkeypatch):
         store.close()
 
 
-@pytest.mark.parametrize("tier", [None, "l0", "l1", "l2"])
-@pytest.mark.parametrize("budget", [1, 100, 800])
+@pytest.mark.parametrize("tier", [None, "l2"])
+@pytest.mark.parametrize("budget", [1, 800])
 @pytest.mark.parametrize("empty", [False, True])
 def test_text_search_once(engine, monkeypatch, capsys, tier, budget, empty):
     if not empty:

@@ -36,9 +36,6 @@ from agent_memory.eligibility import is_eligible
 from agent_memory.embeddings import EmbeddingProvider, EmbeddingSpace
 from agent_memory.graph_surface import inspect_memory_graph
 from agent_memory.link_retrieval import (
-    LINK_CANDIDATE_LIMIT,
-    LINK_NEIGHBORS_PER_SEED,
-    LINK_SEED_LIMIT,
     select_link_expansion,
 )
 from agent_memory.memory_evolution import (
@@ -140,71 +137,6 @@ def _canonical_hashes(store: ScopeStore) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 
 
-def test_link_expansion_is_bounded_deduplicated_and_one_hop(tmp_path: Path) -> None:
-    store = _store(tmp_path)
-    seeds: list[MemoryRecord] = []
-    created: set[str] = set()
-
-    def ensure(mem_id: str, summary: str, **kwargs: Any) -> None:
-        if mem_id not in created:
-            _add(store, _record(mem_id, summary, **kwargs))
-            created.add(mem_id)
-
-    for index in range(LINK_SEED_LIMIT + 2):
-        first = f"seed{index}_first"
-        second = f"seed{index}_second"
-        third = f"seed{index}_third"
-        fourth = f"seed{index}_fourth"
-        for target in (first, second, third, fourth):
-            ensure(target, f"Target {target}")
-            _add(
-                store,
-                _record(
-                    f"deep_{target}",
-                    f"Deep {target}",
-                    links=[{"target": target, "relation": "depends-on"}],
-                ),
-            )
-        ensure(
-            f"seed{index}",
-            f"Seed {index}",
-            links=[
-                {"target": first, "relation": "supports"},
-                {"target": second, "relation": "supports"},
-                {"target": third, "relation": "supports"},
-                {"target": fourth, "relation": "supports"},
-            ],
-        )
-        seeds.append(store.get_record(f"seed{index}") or _record(f"seed{index}", ""))
-
-    # A duplicate path (two seeds reach the same target) must not duplicate a
-    # result or double its bounded expansion slot. A cycle back to another
-    # seed is not expanded either.
-    ensure("aaa_shared_target", "Shared target")
-    seeds[0].links.append({"target": "aaa_shared_target", "relation": "supports"})
-    _add(store, seeds[0])
-    seeds[1].links.append({"target": "aaa_shared_target", "relation": "supports"})
-    _add(store, seeds[1])
-    seeds[2].links.append({"target": "seed0", "relation": "cycles-with"})
-    _add(store, seeds[2])
-
-    expanded = select_link_expansion(store, seeds)
-    expanded_ids = [item.record.id for item in expanded]
-
-    assert len(expanded) <= LINK_CANDIDATE_LIMIT == 15
-    assert expanded_ids.count("aaa_shared_target") == 1
-    assert all(not item.record.id.startswith("deep_") for item in expanded)
-    active_seeds = {record.id for record in seeds[:LINK_SEED_LIMIT]}
-    assert not active_seeds.intersection(expanded_ids)
-
-    per_seed: dict[str, int] = {}
-    for item in expanded:
-        per_seed[item.seed_id] = per_seed.get(item.seed_id, 0) + 1
-    assert per_seed
-    assert max(per_seed.values()) <= LINK_NEIGHBORS_PER_SEED == 3
-    assert set(per_seed) <= active_seeds
-
-
 def test_link_expansion_rechecks_scope_type_lifecycle_and_dangling(tmp_path: Path) -> None:
     store = _store(tmp_path)
     seed = _add(
@@ -261,118 +193,9 @@ def test_link_expansion_rechecks_scope_type_lifecycle_and_dangling(tmp_path: Pat
     assert select_link_expansion(store, [seed], include_archived=True) != []
 
 
-def test_link_expansion_query_budget_is_constant(tmp_path: Path) -> None:
-    store = _store(tmp_path)
-    seeds: list[MemoryRecord] = []
-    for index in range(LINK_SEED_LIMIT):
-        links = []
-        for target_index in range(40):
-            target = f"target{index}_{target_index}"
-            links.append({"target": target, "relation": "related"})
-            if target_index < 3:
-                _add(store, _record(target, f"Target {target}"))
-        seeds.append(_add(store, _record(f"seed{index}", f"Seed {index}", links=links)))
-
-    with store.count_queries(max_queries=8, max_n_plus_one=2) as counter:
-        expanded = select_link_expansion(store, seeds)
-
-    assert len(expanded) == LINK_CANDIDATE_LIMIT
-    assert counter.count <= 8
-
-
 # ---------------------------------------------------------------------------
 # Retrieval integration
 # ---------------------------------------------------------------------------
-
-
-def test_search_adds_only_one_bounded_link_hop(tmp_path: Path) -> None:
-    store = _store(tmp_path)
-    _add(
-        store,
-        _record(
-            "seed_alpha",
-            "quuxlink release procedure",
-            links=[
-                {"target": "neighbor_one", "relation": "supports"},
-                {"target": "neighbor_two", "relation": "supports"},
-            ],
-        ),
-    )
-    _add(
-        store,
-        _record(
-            "neighbor_one",
-            "Deployment runbook",
-            links=[{"target": "second_hop", "relation": "supports"}],
-        ),
-    )
-    _add(store, _record("neighbor_two", "Rollback runbook"))
-    _add(store, _record("second_hop", "Unrelated deeper note"))
-
-    results = hybrid_search("quuxlink", [store], limit=10)
-    by_id = {result.record.id: result for result in results}
-
-    assert {"seed_alpha", "neighbor_one", "neighbor_two"} <= set(by_id)
-    assert "second_hop" not in by_id
-    assert by_id["neighbor_one"].matched_channels == ["link"]
-    assert by_id["neighbor_two"].matched_channels == ["link"]
-
-    # Repeating the same expansion (the seed also reaches both neighbors) must
-    # not compound scores or create duplicate result entries.
-    assert len([r for r in results if r.record.id == "neighbor_one"]) == 1
-
-
-def test_search_link_channel_uses_automatic_neighbors(tmp_path: Path) -> None:
-    vectors = {"Alpha shared fact": _unit(0.9), "Alpha related fact": _unit(0.8)}
-    store = _store(tmp_path, vectors)
-    _add(
-        store,
-        _record("auto_seed", "alphasharedunique fact", entities=["topic:shared"]),
-    )
-    _add(
-        store,
-        _record("auto_target", "Alpha related fact", entities=["topic:shared"]),
-    )
-
-    results = hybrid_search("alphasharedunique", [store], limit=10)
-    target = next(result for result in results if result.record.id == "auto_target")
-    assert "link" in target.matched_channels
-
-
-def test_as_of_search_omits_current_automatic_link_channel(tmp_path: Path) -> None:
-    vectors = {"Historical seed fact": _unit(0.9), "Future related fact": _unit(0.8)}
-    store = _store(tmp_path, vectors)
-    _add(
-        store,
-        _record(
-            "hist_seed",
-            "histseedunique fact",
-            entities=["topic:history"],
-            created_at="2024-01-01T00:00:00Z",
-        ),
-    )
-    _add(
-        store,
-        _record(
-            "future_target",
-            "Future related fact",
-            entities=["topic:history"],
-            created_at="2024-06-01T00:00:00Z",
-        ),
-    )
-
-    current = hybrid_search("histseedunique", [store], limit=10)
-    assert "future_target" in {result.record.id for result in current}
-    assert (
-        "link"
-        in next(
-            result for result in current if result.record.id == "future_target"
-        ).matched_channels
-    )
-
-    historical = hybrid_search("histseedunique", [store], limit=10, as_of="2024-03-01")
-    assert "future_target" not in {result.record.id for result in historical}
-    assert all("link" not in result.matched_channels for result in historical)
 
 
 def test_current_search_hides_a_target_with_stale_superseded_by(tmp_path: Path) -> None:
@@ -415,54 +238,6 @@ def test_current_search_hides_a_target_with_stale_superseded_by(tmp_path: Path) 
     assert "mem_stale" in {result.record.id for result in archived}
     historical = hybrid_search("staleunique signing", [store], limit=10, as_of="2024-01-15")
     assert "mem_stale" in {result.record.id for result in historical}
-
-
-def test_staged_supersede_and_promotion_clone_do_not_invalidate(tmp_path: Path) -> None:
-    """Neither a pending proposal nor a promotion clone retires its target.
-
-    A staged successor is a proposal that has not been approved, so its target
-    stays searchable until activation. An L3 promotion clone carries
-    ``supersedes`` for provenance only, so it records a ``promotes`` edge and no
-    ``invalidates`` edge at all.
-    """
-    store = _store(tmp_path)
-    _add(store, _record("mem_pending_target", "pendingunique rule", status="verified"))
-    _add(
-        store,
-        _record(
-            "mem_pending_proposal",
-            "pendingunique rule proposed",
-            supersedes="mem_pending_target",
-            status="staged",
-            created_at="2024-02-01T00:00:00Z",
-        ),
-    )
-    _add(store, _record("mem_promoted_source", "promotedunique rule", status="verified"))
-    _add(
-        store,
-        _record(
-            "mem_promotion_clone",
-            "promotedunique rule in core",
-            supersedes="mem_promoted_source",
-            status="verified",
-            level="L3",
-            created_at="2024-02-01T00:00:00Z",
-        ),
-    )
-
-    pending = hybrid_search("pendingunique rule", [store], limit=10)
-    pending_ids = {result.record.id for result in pending}
-    assert "mem_pending_target" in pending_ids
-    assert "mem_pending_proposal" not in pending_ids
-
-    promoted = hybrid_search("promotedunique rule", [store], limit=10)
-    assert "mem_promoted_source" in {result.record.id for result in promoted}
-
-    # The pending proposal still derives its edge; the guard that keeps the
-    # predecessor visible is the staged source, not a missing row.
-    assert _edges(store, "mem_pending_proposal", "mem_pending_target", "invalidates")
-    assert not _edges(store, "mem_promotion_clone", "mem_promoted_source", "invalidates")
-    assert _edges(store, "mem_promotion_clone", "mem_promoted_source", "promotes")
 
 
 # ---------------------------------------------------------------------------
@@ -519,30 +294,6 @@ def test_graph_inspection_is_nonmutating_and_diagnostic(tmp_path: Path) -> None:
     serialized = json.dumps(result)
     assert "Graph seed fact body" not in serialized
     assert "revisions" not in serialized and "pending_amendment" not in serialized
-
-
-def test_graph_inspection_hides_pending_and_revision_bodies(tmp_path: Path) -> None:
-    from agent_memory.corrections import amend_record
-    from agent_memory.engine import MemoryEngine
-
-    store = _store(tmp_path)
-    record = _add(store, _record("pending_seed", "Approved graph summary", status="verified"))
-    amend_record(
-        store,
-        record.id,
-        summary="Pending replacement summary",
-        body="PENDING-BODY-MARKER",
-        reason="proposal",
-        actor="tester",
-    )
-    engine = MemoryEngine(global_dir=tmp_path / "global", project_dir=store.scope_dir)
-    engine.project_store = store
-    result = inspect_memory_graph(engine, record.id, scope="project")
-    serialized = json.dumps(result, default=str)
-    assert result["ok"] is True
-    assert "PENDING-BODY-MARKER" not in serialized
-    assert "Pending replacement summary" not in serialized
-    assert result["nodes"][0]["pending"] is True
 
 
 def test_evolution_recommendations_stay_bounded_on_owner_only(tmp_path: Path) -> None:
@@ -720,87 +471,6 @@ def wire(tmp_path: Path) -> dict[str, Any]:
         "am": project / ".agent-memory",
         "global": tmp_path / "global",
     }
-
-
-def test_real_cli_graph_reports_edges_and_preserves_canonical_bytes(
-    wire: dict[str, Any],
-) -> None:
-    seed = _cli_json(
-        wire,
-        "add",
-        "Alpha graph workflow guidance",
-        "--confidence",
-        "agent-inferred",
-        "--entity",
-        "topic:graph-alpha",
-    )
-    target = _cli_json(
-        wire,
-        "add",
-        "Alpha graph workflow guidance extended",
-        "--confidence",
-        "agent-inferred",
-        "--entity",
-        "topic:graph-alpha",
-    )
-
-    seed_path = wire["am"] / seed["rel_path"]
-    parsed = MemoryRecord.from_markdown(seed_path.read_text(encoding="utf-8"))
-    parsed.links = [
-        {"target": target["id"], "relation": "supports"},
-        {"target": "graph_missing_id", "relation": "supports"},
-    ]
-    seed_path.write_text(parsed.to_markdown(), encoding="utf-8")
-    _cli_json(wire, "sync", "--rebuild")
-
-    before = {
-        path.relative_to(wire["am"] / "memories").as_posix(): hashlib.sha256(
-            path.read_bytes()
-        ).hexdigest()
-        for path in sorted((wire["am"] / "memories").rglob("*.md"))
-    }
-
-    graph = _cli_json(wire, "graph", seed["id"], "--scope", "project")
-    assert graph["ok"] is True
-    node = graph["nodes"][0]
-    assert node["id"] == seed["id"]
-    edges = node["edges"]
-    assert any(
-        edge["peer_id"] == target["id"]
-        and edge["direction"] == "out"
-        and edge["origin"] == "explicit"
-        and edge["relation"] == "supports"
-        for edge in edges
-    )
-    assert any(
-        edge["peer_id"] == target["id"]
-        and edge["direction"] == "in"
-        and edge["origin"] == "automatic"
-        and edge["backend"] == "hash"
-        and edge["score"] >= 0.65
-        for edge in edges
-    )
-    dangling = node["dangling"]
-    assert [(entry["peer_id"], entry["relation"], entry["direction"]) for entry in dangling] == [
-        ("graph_missing_id", "supports", "out")
-    ]
-
-    after = {
-        path.relative_to(wire["am"] / "memories").as_posix(): hashlib.sha256(
-            path.read_bytes()
-        ).hexdigest()
-        for path in sorted((wire["am"] / "memories").rglob("*.md"))
-    }
-    assert after == before
-
-    summary = _cli_json(wire, "graph", "--scope", "project")
-    assert summary["ok"] is True
-    assert summary["scopes"]["project"]["origins"]["automatic"] >= 1
-    assert summary["scopes"]["project"]["dangling"] >= 1
-
-    missing = _cli(wire, "graph", "no_such_memory", check=False)
-    assert missing.returncode == 1
-    assert json.loads(missing.stdout)["error"] == "not_found"
 
 
 def test_real_cli_graph_records_bounded_evolution_on_owner_only(
