@@ -237,7 +237,13 @@ def _main_impl(argv: list[str] | None = None) -> int:
         duplicate = (
             None
             if args.allow_duplicate
-            else eng.find_duplicate(args.content, type=args.type, scope=args.scope)
+            else eng.find_duplicate(
+                args.content,
+                type=args.type,
+                scope=args.scope,
+                expires_at=args.expires_at,
+                ttl_policy=args.ttl,
+            )
         )
         try:
             rec = duplicate or eng.add(

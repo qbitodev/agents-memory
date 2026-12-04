@@ -465,10 +465,20 @@ class MemoryEngine:
         return saved if isinstance(saved, MemoryRecord) else rec
 
     def find_duplicate(
-        self, content: str, type: MemoryType = "semantic", scope: MemoryScope = "project"
+        self,
+        content: str,
+        type: MemoryType = "semantic",
+        scope: MemoryScope = "project",
+        *,
+        expires_at: str | None = None,
+        ttl_policy: str | None = None,
     ) -> MemoryRecord | None:
-        """Return an eligible exact duplicate of ``content`` in ``scope`` (skills never match)."""
-        if type == "procedural":
+        """Return an eligible exact duplicate of ``content`` in ``scope``.
+
+        Only permanent writes collapse onto permanent records; skills and
+        TTL-bound writes never match.
+        """
+        if type == "procedural" or expires_at or (ttl_policy or "permanent") != "permanent":
             return None
         summary, body = split_content(content)
         return find_exact_duplicate(self.target_store(scope), type, summary, body)
