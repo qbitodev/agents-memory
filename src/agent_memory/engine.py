@@ -494,6 +494,8 @@ class MemoryEngine:
         """Return read-only counts, health and recall telemetry per active scope."""
         if stale_days < 1:
             raise ValueError("stale_days must be >= 1")
+        if scope == "project" and self.project_store is None:
+            raise ValueError("project scope unavailable")
         scopes = [scope_stats(s, stale_days=stale_days) for s in self.active_stores(scope)]
         return {
             "ok": True,
