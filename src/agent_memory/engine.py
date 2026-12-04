@@ -490,7 +490,11 @@ class MemoryEngine:
             raise ValueError("project scope unavailable")
         records: list[MemoryRecord] = []
         for store in self.active_stores(scope):
-            store.sync()
+            try:
+                store.sync()
+            except (OSError, UnicodeDecodeError):
+                # One unreadable file must not block exporting the indexed rest.
+                pass
             records.extend(store.list_records())
         records.sort(key=lambda r: (r.created_at, r.id))
         return "\n".join(export_lines(records)) + "\n"
