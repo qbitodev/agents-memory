@@ -9,9 +9,10 @@ or above that fraction; an empty list is the explicit "nothing relevant" answer.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 
-from agent_memory._store_queries import tokenize_entities_and_terms
+from agent_memory._store_queries import _STOP_WORDS, tokenize_entities_and_terms
 from agent_memory.models import MemoryRecord, SearchResult
 
 PREFIX_CHARS = 5
@@ -26,6 +27,13 @@ def _keys(values: Iterable[str]) -> set[str]:
     return {_key(value) for value in values if value}
 
 
+def _text_keys(text: str) -> set[str]:
+    """Entities plus every non-stopword alphanumeric token (short ones like ``CI`` included)."""
+    entities, _ = tokenize_entities_and_terms(text)
+    words = (w.lower() for w in re.findall(r"[A-Za-z0-9_]+", text))
+    return {e.lower() for e in entities} | _keys(w for w in words if w not in _STOP_WORDS)
+
+
 def validate_min_coverage(min_coverage: float | None) -> float | None:
     """Return ``min_coverage`` unchanged, or raise ``ValueError`` outside ``[0, 1]``."""
     if min_coverage is None:
@@ -38,12 +46,11 @@ def validate_min_coverage(min_coverage: float | None) -> float | None:
 
 def query_coverage(query: str, record: MemoryRecord) -> float:
     """Fraction of the query's terms and entities found in ``record`` (1.0 for empty queries)."""
-    entities, terms = tokenize_entities_and_terms(query)
-    wanted = _keys(terms) | _keys(entities)
+    wanted = _text_keys(query)
     if not wanted:
         return 1.0
-    rec_entities, rec_terms = tokenize_entities_and_terms(record.content)
-    have = _keys(rec_terms) | _keys(rec_entities) | _keys(record.entities)
+    have = _text_keys(record.content) | _text_keys(" ".join(record.entities))
+    have |= {entity.lower() for entity in record.entities}
     return len(wanted & have) / len(wanted)
 
 

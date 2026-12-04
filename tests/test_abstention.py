@@ -38,6 +38,9 @@ def test_query_coverage_counts_terms_entities_and_prefixes() -> None:
     assert query_coverage("install dependency uv", record) == 1.0
     assert query_coverage("capital of France", record) == 0.0
     assert query_coverage("the", record) == 1.0
+    assert query_coverage("CI uv", record) < query_coverage("uv", record)
+    by_entity = MemoryRecord(id="p", type="semantic", summary="Auth", entities=["path:src/auth.py"])
+    assert query_coverage("path:src/auth.py", by_entity) == 1.0
 
 
 def test_min_coverage_abstains_on_unrelated_queries_and_defaults_unchanged(engine) -> None:
@@ -45,6 +48,16 @@ def test_min_coverage_abstains_on_unrelated_queries_and_defaults_unchanged(engin
     assert len(engine.search(unrelated)) == len(engine.search(unrelated, min_coverage=0.0))
     assert engine.search(unrelated, min_coverage=0.5) == []
     hits = engine.search("install dependencies with uv", min_coverage=0.5)
+    assert [hit.record.summary for hit in hits] == [
+        "Prefer uv over pip for installing dev dependencies"
+    ]
+
+
+def test_min_coverage_looks_past_the_result_limit(engine) -> None:
+    for index in range(5):
+        engine.add(f"Release checklist step {index} for signed release tags")
+    assert engine.search("uv release", limit=1)[0].record.summary.startswith("Release")
+    hits = engine.search("uv release", limit=1, min_coverage=0.6)
     assert [hit.record.summary for hit in hits] == [
         "Prefer uv over pip for installing dev dependencies"
     ]
