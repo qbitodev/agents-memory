@@ -571,3 +571,14 @@ def test_gc_merge_keeps_victim_line_that_is_only_a_substring(tmp_path: Path) -> 
     assert run_gc(store, archive_days=90)["merged"] == 1
     keeper = next(r for r in store.list_records() if r.status != "archived")
     assert {line.strip() for line in keeper.body.splitlines()} >= {"port 8080", "port 80"}
+
+
+def test_gc_merge_keeps_instruction_repeated_under_a_different_heading(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    summary = "Release checklist for the signed package publishing workflow"
+    _add(store, "mem_a", summary, body="## Staging\nRun the smoke tests\n## Production\nTag it")
+    _add(store, "mem_b", summary, body="## Production\nRun the smoke tests")
+
+    assert run_gc(store, archive_days=90)["merged"] == 1
+    keeper = next(r for r in store.list_records() if r.status != "archived")
+    assert "## Production\nRun the smoke tests" in keeper.body
