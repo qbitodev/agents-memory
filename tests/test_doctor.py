@@ -464,6 +464,140 @@ def test_doctor_reports_stale_explicit_anchor_range(tmp_path: Path) -> None:
     assert _by_code(report, "anchors.range_exceeds_source")[0]["detail"] == "max_turn=2"
 
 
+@pytest.mark.parametrize(
+    ("contents", "read_error", "code", "detail"),
+    [
+        (b'{"turn": 2}\n{"turn": 1}\n', False, "range_exceeds_source", "max_turn=2"),
+        (b'bad json\n{"turn": 3.5}\n[]\n', False, "range_exceeds_source", "max_turn=3"),
+        (b'bad json\n{"turn": "9"}\n', False, "range_exceeds_source", "max_turn=0"),
+        (b'{"turn": -2}\n', False, "range_exceeds_source", "max_turn=-2"),
+        (b"\xff", False, "source_unreadable", "session=ses_shared"),
+        (b'{"turn": 9}\n', True, "source_unreadable", "session=ses_shared"),
+    ],
+)
+def test_doctor_caches_transcript_parses_with_identical_reports(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    contents: bytes,
+    read_error: bool,
+    code: str,
+    detail: str,
+) -> None:
+    config, _, scope_dir, _ = _config(tmp_path)
+    relative_path = "transcripts/ses_shared.jsonl"
+    transcript = _write(scope_dir, relative_path, "")
+    transcript.write_bytes(contents)
+    archive = _write(scope_dir, "transcripts/archive/ses_shared.jsonl", '{"turn": 9}\n')
+    for index, path in enumerate((relative_path, None, str(archive))):
+        memory_id = f"mem_anchor_{index}"
+        _write_record(
+            scope_dir,
+            f"memories/semantic/{memory_id}.md",
+            _record(
+                memory_id,
+                f"Anchor {index}",
+                source=MemorySource(
+                    agent="test",
+                    session_id="ses_shared",
+                    transcript_anchor="turns 5-8",
+                    transcript_path=path,
+                    trust="transcript",
+                ),
+            ),
+        )
+    engine = _engine(config)
+    try:
+        engine.sync(rebuild=True)
+        original_read = Path.read_text
+        transcript_reads: list[Path] = []
+
+        def read_text(path: Path, *args: Any, **kwargs: Any) -> str:
+            if path in (transcript, archive):
+                transcript_reads.append(path)
+                if path == transcript and read_error:
+                    raise PermissionError("cannot read transcript")
+            return original_read(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+        report = doctor.run_doctor(config=config)
+        assert transcript_reads == [transcript, archive]
+        transcript_reads.clear()
+        with monkeypatch.context() as uncached:
+            uncached.setattr(doctor, "cache", lambda func: func)
+            assert doctor.run_doctor(config=config) == report
+        assert transcript_reads == [transcript, transcript, archive]
+        assert _codes(report) == [f"anchors.{code}"] * 2
+        assert [(item["subject"], item["detail"]) for item in report["findings"]] == [
+            ("mem_anchor_0", detail),
+            ("mem_anchor_1", detail),
+        ]
+        monkeypatch.setattr(Path, "read_text", original_read)
+        transcript.write_text('{"turn": 9}\n', encoding="utf-8")
+        assert _codes(doctor.run_doctor(config=config)) == []
+        assert_memory_invariants(engine)
+    finally:
+        _close(engine)
+
+
+def test_doctor_distinguishes_transcript_paths_that_differ_only_in_case(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config, _, scope_dir, _ = _config(tmp_path)
+    upper = "transcripts/Session.jsonl"
+    lower = "transcripts/session.jsonl"
+    _write(scope_dir, upper, '{"turn": 2}\n')
+    if (scope_dir / lower).exists():
+        pytest.skip("requires a case-sensitive filesystem")
+    _write(scope_dir, lower, '{"turn": 3}\n')
+    for index, path in enumerate((upper, lower)):
+        memory_id = f"mem_anchor_{index}"
+        _write_record(
+            scope_dir,
+            f"memories/semantic/{memory_id}.md",
+            _record(
+                memory_id,
+                f"Anchor {index}",
+                source=MemorySource(
+                    agent="test",
+                    transcript_anchor="turn 5",
+                    transcript_path=path,
+                    trust="transcript",
+                ),
+            ),
+        )
+
+    class CaseInsensitivePath(type(scope_dir)):
+        def __eq__(self, other: object) -> bool:
+            if not isinstance(other, CaseInsensitivePath):
+                return NotImplemented
+            return str(self).lower() == str(other).lower()
+
+        def __hash__(self) -> int:
+            return hash(str(self).lower())
+
+    resolve = doctor._resolve_transcript_path
+
+    def resolve_case_insensitive_path(
+        scope_dir: Path, session_id: str, transcript_path: str | None
+    ) -> Path | None:
+        path = resolve(scope_dir, session_id, transcript_path)
+        return CaseInsensitivePath(path) if path is not None else None
+
+    engine = _engine(config)
+    try:
+        engine.sync(rebuild=True)
+        monkeypatch.setattr(doctor, "_resolve_transcript_path", resolve_case_insensitive_path)
+        report = doctor.run_doctor(config=config)
+        assert _codes(report) == ["anchors.range_exceeds_source"] * 2
+        assert [(item["subject"], item["detail"]) for item in report["findings"]] == [
+            ("mem_anchor_0", "max_turn=2"),
+            ("mem_anchor_1", "max_turn=3"),
+        ]
+        assert_memory_invariants(engine)
+    finally:
+        _close(engine)
+
+
 def test_doctor_uses_configured_core_token_budget(tmp_path: Path) -> None:
     config, project, scope_dir, global_dir = _config(tmp_path)
     engine, _, _ = _seed_clean(config)

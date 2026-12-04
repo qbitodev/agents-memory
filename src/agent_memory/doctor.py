@@ -33,6 +33,7 @@ import re
 import sqlite3
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -327,11 +328,11 @@ def _check_links(records: list[MemoryRecord]) -> list[Finding]:
     return findings
 
 
-def _transcript_turns(
+def _resolve_transcript_path(
     scope_dir: Path,
     session_id: str,
     transcript_path: str | None,
-) -> tuple[list[int] | None, str]:
+) -> Path | None:
     candidates: list[Path] = []
     if transcript_path:
         raw = Path(str(transcript_path))
@@ -340,29 +341,34 @@ def _transcript_turns(
         candidates.append(scope_dir / "transcripts" / f"{session_id}.jsonl")
         candidates.append(scope_dir / "transcripts" / "archive" / f"{session_id}.jsonl")
     for path in candidates:
-        if not path.is_file():
+        if path.is_file():
+            return path
+    return None
+
+
+def _read_transcript_max_turn(path: str) -> int | None:
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    max_turn: int | None = None
+    for line in text.splitlines():
+        if not line.strip():
             continue
-        turns: list[int] = []
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            return None, "unreadable"
-        for line in text.splitlines():
-            if not line.strip():
-                continue
-            try:
-                item = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(item, dict) and isinstance(item.get("turn"), (int, float)):
-                turns.append(int(item["turn"]))
-        return turns, "ok"
-    return None, "missing"
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(item, dict) and isinstance(item.get("turn"), (int, float)):
+            turn = int(item["turn"])
+            max_turn = turn if max_turn is None else max(max_turn, turn)
+    return max_turn if max_turn is not None else 0
 
 
 def _check_anchors(scope_dir: Path, records: list[MemoryRecord]) -> list[Finding]:
     findings: list[Finding] = []
     seen: set[tuple[str, str, str]] = set()
+    read_max_turn = cache(_read_transcript_max_turn)
     for record in sorted(records, key=lambda item: (item.rel_path or "", item.id)):
         anchors: list[tuple[str, str, str | None]] = []
         source = record.source
@@ -392,13 +398,10 @@ def _check_anchors(scope_dir: Path, records: list[MemoryRecord]) -> list[Finding
             if key in seen:
                 continue
             seen.add(key)
-            turns, reason = _transcript_turns(scope_dir, session_id, transcript_path)
-            if turns is None:
-                code = (
-                    "anchors.source_unreadable"
-                    if reason == "unreadable"
-                    else "anchors.source_missing"
-                )
+            path = _resolve_transcript_path(scope_dir, session_id, transcript_path)
+            max_turn = read_max_turn(str(path)) if path is not None else None
+            if max_turn is None:
+                code = "anchors.source_missing" if path is None else "anchors.source_unreadable"
                 findings.append(
                     Finding("anchors", code, "warning", record.id, f"session={session_id}")
                 )
@@ -415,7 +418,6 @@ def _check_anchors(scope_dir: Path, records: list[MemoryRecord]) -> list[Finding
                     )
                 )
                 continue
-            max_turn = max(turns, default=0)
             if max(numbers) > max_turn:
                 findings.append(
                     Finding(
