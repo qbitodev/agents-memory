@@ -33,7 +33,7 @@ def _redact_obj(value: Any) -> Any:
         # provider-specific token shape. Redact standalone opaque values while
         # preserving readable text, spaces, and ordinary punctuation.
         stripped = value.strip()
-        if re.fullmatch(r"(?i)(?:bearer|basic)\s+\S+", stripped):
+        if re.match(r"(?i)(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}", stripped):
             return "[REDACTED]"
         if len(stripped) >= 24 and re.fullmatch(r"[A-Za-z0-9_+/=.-]+", stripped):
             return "[REDACTED]"
