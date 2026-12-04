@@ -12,6 +12,7 @@ from typing import Any, Final
 
 from agent_memory.eligibility import expiry_has_elapsed
 from agent_memory.history import parse_timestamp
+from agent_memory.retrieval import _invalidated_ids
 from agent_memory.store import ScopeStore
 
 DEFAULT_STALE_DAYS: Final = 90
@@ -34,11 +35,12 @@ def scope_stats(
     store.sync()
     expired = stale = active = 0
     rows = store.conn.execute(
-        "SELECT status, superseded_by, expires_at, ttl_policy, created_at, last_recalled_at "
+        "SELECT id, status, superseded_by, expires_at, ttl_policy, created_at, last_recalled_at "
         "FROM memories"
     ).fetchall()
-    for status, superseded_by, expires_at, ttl_policy, created_at, last_recalled_at in rows:
-        if status in _INACTIVE or superseded_by:
+    invalidated = _invalidated_ids(store)
+    for mem_id, status, superseded_by, expires_at, ttl_policy, created_at, last_recalled_at in rows:
+        if status in _INACTIVE or superseded_by or mem_id in invalidated:
             continue
         if expiry_has_elapsed(expires_at, ttl_policy, created_at, current):
             expired += 1

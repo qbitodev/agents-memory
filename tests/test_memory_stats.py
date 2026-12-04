@@ -77,3 +77,18 @@ def test_cli_and_mcp_surfaces(engine, capsys) -> None:
     assert cli.main(["stats", "--stale-days", "0"]) == 2
     assert json.loads(mcp_server.memory_stats(scope="global"))["total"] == 1
     assert json.loads(mcp_server.memory_stats(stale_days=-1))["error"] == "invalid_input"
+
+
+def test_successor_invalidated_and_deleted_records_are_not_counted(
+    engine: MemoryEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_memory import stats
+
+    kept = engine.add("Predecessor fact", categories=["ops"])
+    gone = engine.add("Deleted fact", categories=["infra"])
+    path = engine.project_store.scope_dir / gone.rel_path
+    path.unlink()
+    monkeypatch.setattr(stats, "_invalidated_ids", lambda store: {kept.id})
+    project = engine.stats("project")["scopes"][0]
+    assert project["active"] == 0
+    assert "infra" not in project["by_category"]

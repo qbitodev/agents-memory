@@ -134,6 +134,7 @@ def sync(self: ScopeStore, rebuild: bool = False) -> dict[str, Any]:
                 self.conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
                 self.conn.execute("DELETE FROM memories_fts WHERE id = ?", (memory_id,))
                 self.conn.execute("DELETE FROM vector_embeddings WHERE memory_id = ?", (memory_id,))
+                self.conn.execute("DELETE FROM memory_categories WHERE memory_id = ?", (memory_id,))
                 removed += 1
             self.conn.execute("DELETE FROM file_index WHERE rel_path = ?", (rel,))
         self._stat_hash_cache.pop(rel, None)
