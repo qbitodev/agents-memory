@@ -304,7 +304,7 @@ def memory_forget(id: str) -> str:
 
 @mcp.tool()
 def memory_stats(scope: Literal["project", "global", "all"] = "all", stale_days: int = 90) -> str:
-    """Read-only vault statistics per scope: counts by type/level/status/top-level category, expired/stale/staged health counts, and recall telemetry (used/ignored/harmful, used_rate)."""
+    """Read-only vault statistics per scope: counts by type/level/status/top-level category, expired/stale/staged health counts, near_duplicates (active pairs at the L2 merge Jaccard threshold), and recall telemetry (used/ignored/harmful, used_rate)."""
     try:
         return json.dumps(_engine().stats(scope, stale_days=stale_days), indent=2)
     except ValueError as exc:

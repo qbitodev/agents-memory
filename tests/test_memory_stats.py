@@ -53,7 +53,13 @@ def test_stats_counts_health_and_recall(engine) -> None:
     assert project["by_type"] == {"episodic": 1, "semantic": 4}
     assert project["by_status"].get("staged") == 1
     assert project["by_category"] == {"ops": 1, "tooling": 1}
-    assert project["health"] == {"expired": 1, "stale": 1, "stale_days": 90, "staged": 1}
+    assert project["health"] == {
+        "expired": 1,
+        "stale": 1,
+        "stale_days": 90,
+        "staged": 1,
+        "near_duplicates": 0,
+    }
     assert project["recall"] == {"used": 2, "ignored": 1, "harmful": 0, "used_rate": 0.667}
     assert engine.stats("global")["total"] == 1
     assert engine.stats("project", stale_days=365)["scopes"][0]["health"]["stale"] == 0
@@ -92,3 +98,14 @@ def test_successor_invalidated_and_deleted_records_are_not_counted(
     project = engine.stats("project")["scopes"][0]
     assert project["active"] == 0
     assert "infra" not in project["by_category"]
+
+
+def test_stats_counts_active_near_duplicate_pairs(engine) -> None:
+    """Roadmap M1 data: near-duplicates that exact-hash collapse lets through are counted."""
+    engine.add("Always run uv sync before pytest in this repository")
+    engine.add("Always run uv sync before pytest in this repository please")
+    engine.add("Deploy the payments service with a canary rollout")
+    retired = engine.add("Always run uv sync before pytest in the repository")
+    engine.forget(retired.id)
+    health = engine.stats("project")["scopes"][0]["health"]
+    assert health["near_duplicates"] == 1
