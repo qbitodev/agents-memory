@@ -130,12 +130,14 @@ def _coerce_status(record: MemoryRecord, raw: object) -> MemoryStatus:
 
 def _project(record: MemoryRecord, snapshot: Mapping[str, Any]) -> MemoryRecord:
     """Build the record view for one historical snapshot (history stripped)."""
+    metadata = snapshot.get("metadata")
     return replace(
         record,
         type=_coerce_type(record, snapshot.get("type")),
         summary=redact_secrets(str(snapshot.get("summary") or "")),
         body=redact_secrets(str(snapshot.get("body") or "")),
         entities=[str(entity) for entity in (snapshot.get("entities") or [])],
+        metadata=dict(metadata) if isinstance(metadata, dict) else {},
         level=_coerce_level(record, snapshot.get("level")),
         status=_coerce_status(record, snapshot.get("status")),
         version=max(1, int(snapshot.get("revision") or record.version)),

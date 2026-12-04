@@ -391,6 +391,7 @@ def revision_snapshot(
         "summary": redact_secrets(record.summary),
         "body": redact_secrets(record.body),
         "entities": list(dict.fromkeys(record.entities)),
+        "metadata": copy.deepcopy(record.metadata),
         "type": record.type,
         "level": record.level,
         "status": record.status,

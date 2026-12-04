@@ -192,6 +192,43 @@ def test_historical_search_matches_old_content_after_current_changes(tmp_path: P
     _assert_invariants(store)
 
 
+@pytest.mark.parametrize("legacy", [False, True], ids=["captured", "legacy"])
+def test_as_of_search_metadata_filters(tmp_path: Path, legacy: bool) -> None:
+    store = _store(tmp_path)
+    record = _add(store, "Bluegreen deploy notes", metadata={"env": "dev"})
+    activation = "2024-02-01T00:00:00Z"
+    corrected = amend_record(
+        store,
+        record.id,
+        summary="Canary deploy notes",
+        metadata={"env": "prod"},
+        now=activation,
+    )
+    assert corrected["ok"] is True and corrected["pending"] is False
+    if legacy:
+        saved = store.get_record(record.id)
+        assert saved is not None
+        saved.revisions[0].pop("metadata", None)
+        store.upsert_record(saved)
+
+    store.sync(rebuild=True)
+    _assert_invariants(store)
+
+    before = "2024-01-31T00:00:00Z"
+    old_hit = [(record.id, "Bluegreen deploy notes")]
+    assert _hits(store, "bluegreen", before) == old_hit
+
+    def filtered_hits(query: str, env: str, as_of: str | None) -> list[tuple[str, str]]:
+        results = hybrid_search(query, [store], as_of=as_of, filters={"metadata.env": env})
+        return [(hit.record.id, hit.record.summary) for hit in results]
+
+    assert filtered_hits("bluegreen", "dev", before) == ([] if legacy else old_hit)
+    assert filtered_hits("bluegreen", "prod", before) == []
+    for as_of in (activation, None):
+        assert filtered_hits("canary", "prod", as_of) == [(record.id, "Canary deploy notes")]
+        assert filtered_hits("canary", "dev", as_of) == []
+
+
 def test_historical_search_entity_terms_use_selected_revision(tmp_path: Path) -> None:
     store = _store(tmp_path)
     record = _add(
