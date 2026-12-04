@@ -25,6 +25,7 @@ BODY = """Intro prose that must stay hidden.
 Run uv sync before anything else.
 
 ```bash
+```not-a-close
 # not a heading inside a fence
 ```
 
