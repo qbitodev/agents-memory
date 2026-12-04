@@ -559,6 +559,34 @@ def test_l0_transcript_drill_down_and_cold_start_import_transcripts(tmp_path: Pa
     assert_all_invariants(store)
 
 
+def test_import_transcripts_keeps_same_filename_sources_separate(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    a = tmp_path / "a" / "session.jsonl"
+    b = tmp_path / "b" / "session.jsonl"
+    text_a = "Always use uv lock before committing dependency changes."
+    text_b = "Never squash signed release commits."
+    for path, content in ((a, text_a), (b, text_b)):
+        path.parent.mkdir()
+        path.write_text(
+            json.dumps({"turn": 1, "role": "user", "content": content}) + "\n", encoding="utf-8"
+        )
+
+    alias_a = a.parent / ".." / "a" / a.name
+    imported = import_transcripts(store, source_paths=[a, b, alias_a])
+    assert imported["sessions_imported"] == 2
+    assert imported["created"] == 2
+
+    records = {record.summary: record for record in store.list_records()}
+    for content in (text_a, text_b):
+        record = records[f"user: {content}"]
+        drilled = drill_down_transcript(store, record.id, context_turns=0)
+        assert drilled is not None
+        assert [turn["content"] for turn in drilled["turns"]] == [content]
+
+    assert len(set(imported["session_ids"])) == 2
+    assert_all_invariants(store)
+
+
 def test_self_healing_skill_evolution_and_memoryos_l3_heat_swap(tmp_path: Path) -> None:
     store = _store(tmp_path)
     skill = create_skill(

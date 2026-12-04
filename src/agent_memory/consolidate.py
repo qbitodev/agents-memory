@@ -282,8 +282,13 @@ def import_transcripts(
             turns.extend(_normalize_transcript_line(entry, len(turns) + 1))
         if not turns:
             continue
-        in_l0 = fpath.resolve().parent == l0_dir
-        sid = fpath.stem if in_l0 else f"import_{fpath.stem}"
+        resolved_path = fpath.resolve()
+        in_l0 = resolved_path.parent == l0_dir
+        sid = (
+            fpath.stem
+            if in_l0
+            else f"import_{hashlib.sha256(os.fsencode(resolved_path)).hexdigest()[:32]}"
+        )
         if not in_l0:
             for idx, t in enumerate(turns, start=1):
                 append_transcript_turn(
