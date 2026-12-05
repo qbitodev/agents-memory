@@ -534,3 +534,11 @@ def test_coverage_rerank_lifts_pack_mrr_and_is_off_by_default(tmp_path: Path):
     for family in ("semantic", "episodic", "procedural"):
         key = f"recall_at_5_{family}"
         assert reranked[key] >= base[key]
+
+
+def test_scaffolded_project_config_does_not_override_global_rerank_weight(tmp_path: Path):
+    """A new project's generated config must not pin coverage_rerank_weight to 0."""
+    from agent_memory.config import ensure_scope_layout
+
+    ensure_scope_layout(tmp_path / "scope")
+    assert "coverage_rerank_weight" not in (tmp_path / "scope" / "config.yaml").read_text()
