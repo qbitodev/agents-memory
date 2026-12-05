@@ -7,6 +7,9 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- **RRF k sweep**: `benchmarks/rrf_k_sweep.py` and
+  `benchmarks/results/rrf-k-sweep.md` measure the MRR@5 / Precision@5
+  trade-off of RRF `k` (default unchanged).
 - **Benchmark per-tag recall and MRR@5**: `run_eval` reports
   `recall_at_5_by_tag` and `mrr_at_5`; the scorecard prints the pack's per-tag
   table (reported, not gated).

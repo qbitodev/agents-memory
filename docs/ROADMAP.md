@@ -337,6 +337,9 @@ benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
 ### Phase 2 — Retrieval quality (measure first)
 - **A3 Query-length-aware lexical/dense weighting** inside RRF.
 - **M5 Adaptive RRF k** and **M4 rerank leg** as benchmark experiments.
+  Fixed-k sweep measured (`benchmarks/results/rrf-k-sweep.md`): lower k raises
+  MRR@5 (0.90 -> 0.95 at k = 30) but costs Precision@5 (0.82 -> 0.76); the
+  default stays 60 until an adaptive k beats both.
 - Grow the fixture corpus beyond 40 records/24 queries so deltas are
   statistically meaningful; track per-category metrics in the eval gate.
   Per-tag Recall@5 and MRR@5 are now reported by `benchmarks/run_benchmark.py`;
