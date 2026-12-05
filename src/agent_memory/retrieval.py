@@ -16,6 +16,7 @@ from ._session_start import (
     _rank_global_preferences,
     _rank_project_facts,
 )
+from .abstention import query_coverage
 from .categories import category_key
 from .category_index import category_subtree_ids
 from .config import RetrievalConfig
@@ -866,12 +867,16 @@ def hybrid_search(
             channels[record.id].add("link")
 
     results: list[SearchResult] = []
+    coverage_weight = max(0.0, float(getattr(cfg, "coverage_rerank_weight", 0.0) or 0.0))
     for record_id, rrf_score in rrf_scores.items():
         record = records[record_id]
+        score = _final_score(record, rrf_score, intent, type_filter, now)
+        if coverage_weight:
+            score *= 1.0 + coverage_weight * query_coverage(query, record)
         results.append(
             SearchResult(
                 record=record,
-                score=_final_score(record, rrf_score, intent, type_filter, now),
+                score=score,
                 rrf_score=rrf_score,
                 matched_channels=sorted(channels[record_id]),
             )

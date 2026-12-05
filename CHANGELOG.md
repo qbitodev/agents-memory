@@ -7,6 +7,9 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- **Opt-in coverage rerank**: `retrieval.coverage_rerank_weight` (default 0)
+  multiplies fused scores by `1 + w * query_coverage`. At 0.5, pack MRR@5
+  rises from 0.84 to 0.97 (see `benchmarks/results/coverage-rerank.md`).
 - **Hard benchmark cases**: 12 `hard` pack turns (terse, typo, vocabulary
   mismatch) over existing records; pack MRR@5 drops 0.90 -> 0.84 and
   procedural Recall@5 to 0.94, so retrieval experiments have headroom.

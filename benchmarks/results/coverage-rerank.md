@@ -1,0 +1,22 @@
+# Coverage rerank (roadmap M4)
+
+`retrieval.coverage_rerank_weight = w` multiplies each fused score by
+`1 + w * coverage`, where coverage is the fraction of query terms found in
+the record (the same measure as `--min-coverage`). Off by default.
+
+| w | Pack MRR@5 | Pack mean Recall@5 | Pack P@5 | Default MRR@5 | Default P@5 |
+|---|---|---|---|---|---|
+| 0 (default) | 0.842 | 0.98 | 0.796 | 1.000 | 0.927 |
+| 0.5 | 0.968 | 1.00 | 0.758 | 1.000 | 0.927 |
+| 1.0 | 0.971 | 1.00 | 0.700 | 1.000 | 0.855 |
+| 2.0 | 0.981 | 1.00 | 0.646 | 1.000 | 0.800 |
+
+At w = 0.5 the vocabulary-mismatch miss ("move session state off the cache")
+is recovered: the FTS channel ranked it first, but weak hash-embedding vector
+ranks had pushed it to 11th. Precision@5 drops 0.04 because more on-topic but
+off-type records stay in the top 5. That metric counts any same-type result as
+relevant, so the drop overstates the cost.
+
+Decision: ship opt-in. The roadmap rule says a default change must hold every
+metric, and Precision@5 does not hold. Users who care about first-hit ranking
+can set `coverage_rerank_weight: 0.5`.
