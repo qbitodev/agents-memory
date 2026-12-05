@@ -6,11 +6,6 @@ All notable changes to this project are documented here. Format follows
 
 ## [Unreleased]
 
-### Changed
-- **Per-channel candidate floor 30 -> 60** in `hybrid_search`: pack
-  Precision@5 rises from 0.76 to 0.80 with MRR@5 and recall unchanged and
-  about 5 ms more p95 (`benchmarks/results/candidate-pool.md`).
-
 ### Added
 - **Opt-in coverage rerank**: `retrieval.coverage_rerank_weight` (default 0)
   multiplies fused scores by `1 + w * query_coverage`. At 0.5, pack MRR@5
@@ -41,6 +36,9 @@ All notable changes to this project are documented here. Format follows
   `created_at` tie order.
 
 ### Changed
+- **Per-channel candidate floor 30 -> 60** in `hybrid_search`: pack
+  Precision@5 rises from 0.76 to 0.80 with MRR@5 and recall unchanged and
+  about 5 ms more p95 (`benchmarks/results/candidate-pool.md`).
 - `MemoryEngine.remote_sync` delegates to the new `remote_sync` module, bringing
   `engine.py` back under the 1200-line gate.
 - Test suite pruned from 776 to 379 cases, keeping per-test coverage-unique
