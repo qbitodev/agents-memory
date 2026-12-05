@@ -344,8 +344,10 @@ benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
 - Grow the fixture corpus beyond 40 records/24 queries so deltas are
   statistically meaningful; track per-category metrics in the eval gate.
   Per-tag Recall@5 and MRR@5 are now reported by `benchmarks/run_benchmark.py`;
-  Recall@5 is saturated at 1.00, so MRR@5 (0.90 on the pack) is the signal to
-  compare retrieval experiments against.
+  12 `hard` pack cases (terse, typo and vocabulary-mismatch phrasings) take
+  the scorecard off saturation: pack MRR@5 0.84, procedural Recall@5 0.94, and
+  one vocabulary-mismatch miss ("move session state off the cache") for M4 to
+  target.
 - Exit: any retrieval change must improve or hold per-category metrics and
   stay under the p95 latency target (75 ms).
 
