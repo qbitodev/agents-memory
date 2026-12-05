@@ -343,7 +343,7 @@ benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
   bucket, so it was not pursued. M4 shipped as opt-in
   `retrieval.coverage_rerank_weight` (`benchmarks/results/coverage-rerank.md`):
   at 0.5, pack MRR@5 rises from 0.84 to 0.97 and recall to 1.00, while
-  Precision@5 drops from 0.80 to 0.76, so the default stays off.
+  Precision@5 drops from 0.76 to 0.73, so the default stays off.
 - Grow the fixture corpus beyond 40 records/24 queries so deltas are
   statistically meaningful; track per-category metrics in the eval gate.
   Per-tag Recall@5 and MRR@5 are now reported by `benchmarks/run_benchmark.py`;
