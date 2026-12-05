@@ -18,5 +18,19 @@ more off-intent results into the top 5 (lower Precision@5). k = 10 breaks the
 0.70 Precision@5 target. k = 30 gains 0.05 MRR@5 for 0.06 Precision@5.
 
 Decision: keep k = 60. The pack has 40 records, which is too few to justify a
-default change that costs precision. An adaptive k (e.g. lower k for short,
-entity-heavy queries) is the follow-up experiment, judged by the same table.
+default change that costs precision.
+
+## Query-length adaptive k (checked, not pursued)
+
+Per query-length bucket on the pack (non-abstain turns):
+
+| Query tokens | n | k=30 MRR@5 | k=30 P@5 | k=60 MRR@5 | k=60 P@5 |
+|---|---|---|---|---|---|
+| 7-9 | 22 | 0.932 | 0.682 | 0.864 | 0.736 |
+| 10+ | 17 | 0.971 | 0.835 | 0.941 | 0.906 |
+
+The same trade-off appears in every bucket: no query length makes the lower k
+better on both metrics. Query-length-adaptive k would therefore only move the
+trade-off point, so it is not worth a config knob. A rerank leg (M4) that
+removes off-intent results from the top 5 is the more promising route to
+keep k = 30's MRR@5 without losing Precision@5.
