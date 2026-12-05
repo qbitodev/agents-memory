@@ -277,10 +277,12 @@ def format_markdown(metrics: dict[str, Any]) -> str:
     by_tag = {
         tag: row for tag, row in (pack.get("recall_at_5_by_tag") or {}).items() if row["n"] >= 3
     }
+    if pack.get("mrr_at_5") is not None:
+        lines.append(f"- pack MRR@5 (reported only): {pack['mrr_at_5']:.2f}")
     if by_tag:
         lines += [
             "",
-            f"## Pack Recall@5 by tag (n >= 3, reported only; MRR@5 {pack.get('mrr_at_5')})",
+            "## Pack Recall@5 by tag (n >= 3, reported only)",
             "",
             "| Tag | n | Recall@5 |",
             "|---|---|---|",
