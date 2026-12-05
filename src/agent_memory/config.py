@@ -178,7 +178,6 @@ def ensure_scope_layout(scope_dir: Path, is_project: bool = False) -> Path:
                 "proactive_budget_tokens": 1500,
                 "auto_recall_budget_tokens": 800,
                 "rrf_k": 60,
-                "coverage_rerank_weight": 0.0,
                 "l2_merge_cosine_threshold": 0.88,
                 "l2_merge_jaccard_threshold": 0.75,
                 "l3_promotion_recall_threshold": 3,
