@@ -131,6 +131,7 @@ _STATUS_WEIGHTS: dict[str, float] = {
 _SCOPE_BOOST: dict[str, float] = {"project": 1.15, "global": 1.00}
 
 RECENCY_LAMBDA_DAYS = 365.0
+CANDIDATE_FLOOR = 60
 STOPWORDS = frozenset(
     """a an and are as at be by for from has have in is it its of on or that the
     to was were will with this these those i me my we our you your not no do does
@@ -645,7 +646,7 @@ def hybrid_search(
     entities = understood["entities"]
     intent = understood["intent"]
     limit = max(1, int(limit))
-    candidate_limit = max(limit * 3, 30)
+    candidate_limit = max(limit * 3, CANDIDATE_FLOOR)
     now = _utc_now()
     as_of_dt = _parse_as_of(as_of)
 
