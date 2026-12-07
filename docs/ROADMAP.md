@@ -320,10 +320,11 @@ benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
   reference.
 - Refreshed `benchmarks/results/quality-metrics.md` and JSONL history.
 
-### Phase 1 — Trust and test quality
-- **A5 Stateful invariant testing**: Hypothesis state machine applying
-  arbitrary add/edit/delete/sync sequences, asserting the seven laws in
-  `tests/invariants.py` each step. Test-only change.
+### Phase 1 — Trust and test quality — shipped
+- **A5 Stateful invariant testing** (shipped: `tests/test_stateful_machine.py`):
+  Hypothesis state machine applying arbitrary add/correct/dispute/forget/
+  hand-edit/hand-delete/gc/export-import sequences, asserting the laws in
+  `tests/invariants.py` after every step. Test-only change.
 - **A1 Erasure receipt on `memory forget`** (shipped: `receipts/erasures.jsonl`,
   `memory forget --reason`): auditable receipt in the scope's
   canonical tree; must not contain deleted content.

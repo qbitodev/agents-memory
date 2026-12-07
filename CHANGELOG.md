@@ -34,6 +34,10 @@ All notable changes to this project are documented here. Format follows
   MCP `tier` argument) returns the body's Markdown heading structure — level,
   text and 1-based content line number for `memory_get` slicing — without any
   body prose. Headings inside fenced code are ignored; at most 40 are listed.
+- **Stateful invariant machine**: a Hypothesis `RuleBasedStateMachine`
+  (`tests/test_stateful_machine.py`) drives random add/correct/dispute/forget/
+  hand-edit/delete/gc/export-import sequences and checks every invariant law
+  after each step. `hypothesis` joins the `dev` extra.
 - **MCP parity**: `memory_explain`, `memory_graph` (read-only; recording
   recommendations stays CLI-only) and `memory_categories` expose the matching
   CLI commands to agents. `memory_explain` withholds the summary and
