@@ -360,7 +360,7 @@ benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
   stay under the p95 latency target (75 ms).
 
 ### Phase 3 — Disclosure and drill-down
-- **A2 `outline` disclosure tier** between `l0` and `l2`.
+- **A2 `outline` disclosure tier** between `l0` and `l2` (shipped: `--tier outline`).
 - **A4 Transcript anchors**: confirm what `memory drill-down` already covers,
   then close the remaining gap (anchors in consolidated Markdown that restore
   exact tool calls). Treat the anchor format as a compatibility surface.
