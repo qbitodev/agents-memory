@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import sys
 import tempfile
 from datetime import UTC
@@ -187,7 +188,52 @@ def evaluate(
         }
     )
     metrics["passed"] = passes_targets(metrics)
+    metrics["abstention_sweep"] = abstention_sweep(path, tmp)
     return metrics
+
+
+ABSTENTION_THRESHOLDS = (None, 0.4, 0.5, 0.6, 0.7)
+
+
+def abstention_sweep(fixtures_path: Path, tmp_root: Path | None) -> list[dict[str, Any]]:
+    """Measure ``--min-coverage`` on the pack: recall/precision cost vs. abstention rate.
+
+    Reported only; it never gates ``passed`` (the roadmap's measure-first rule).
+    """
+    rows: list[dict[str, Any]] = []
+    owned = None if tmp_root is not None else Path(tempfile.mkdtemp(prefix="agent-memory-sweep-"))
+    sweep_root = tmp_root if tmp_root is not None else owned
+    assert sweep_root is not None
+    try:
+        for index, threshold in enumerate(ABSTENTION_THRESHOLDS):
+            rows.append(_sweep_row(fixtures_path, sweep_root / f"sweep-{index}", threshold))
+    finally:
+        if owned is not None:
+            shutil.rmtree(owned, ignore_errors=True)
+    return rows
+
+
+def _sweep_row(fixtures_path: Path, root: Path, threshold: float | None) -> dict[str, Any]:
+    result = run_eval(
+        fixtures_path=fixtures_path,
+        stores=_pack_stores(fixtures_path, root),
+        min_coverage=threshold,
+    )
+    return {
+        "min_coverage": threshold,
+        "recall_at_5_mean": round(
+            (
+                result["recall_at_5_semantic"]
+                + result["recall_at_5_episodic"]
+                + result["recall_at_5_procedural"]
+            )
+            / 3,
+            4,
+        ),
+        "precision_at_5": result["precision_at_5"],
+        "abstention_rate": result["abstention_rate"],
+        "num_abstain": result["num_abstain"],
+    }
 
 
 def passes_targets(metrics: dict[str, Any]) -> bool:
@@ -227,6 +273,38 @@ def format_markdown(metrics: dict[str, Any]) -> str:
         f"- default suite passed: {metrics['default_suite']['passed']}; "
         f"pack suite passed: {str(metrics['pack_suite']['passed']).lower()}"
     )
+    pack = metrics.get("pack_suite") or {}
+    by_tag = {
+        tag: row for tag, row in (pack.get("recall_at_5_by_tag") or {}).items() if row["n"] >= 3
+    }
+    if pack.get("mrr_at_5") is not None:
+        lines.append(f"- pack MRR@5 (reported only): {pack['mrr_at_5']:.2f}")
+    if by_tag:
+        lines += [
+            "",
+            "## Pack Recall@5 by tag (n >= 3, reported only)",
+            "",
+            "| Tag | n | Recall@5 |",
+            "|---|---|---|",
+        ]
+        lines += [f"| {tag} | {row['n']} | {row['recall']:.2f} |" for tag, row in by_tag.items()]
+    sweep = metrics.get("abstention_sweep") or []
+    if sweep:
+        lines += [
+            "",
+            "## Abstention sweep (pack, reported only)",
+            "",
+            "| --min-coverage | Mean Recall@5 | Precision@5 | Abstained on unanswerable |",
+            "|---|---|---|---|",
+        ]
+        for row in sweep:
+            label = "off" if row["min_coverage"] is None else f"{row['min_coverage']:g}"
+            rate = row["abstention_rate"]
+            rate_text = "n/a" if rate is None else f"{rate:.2f} of {row['num_abstain']}"
+            lines.append(
+                f"| {label} | {row['recall_at_5_mean']:.2f} | "
+                f"{row['precision_at_5']:.2f} | {rate_text} |"
+            )
     return "\n".join(lines) + "\n"
 
 

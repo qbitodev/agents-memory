@@ -16,6 +16,7 @@ from ._session_start import (
     _rank_global_preferences,
     _rank_project_facts,
 )
+from .abstention import query_coverage
 from .categories import category_key
 from .category_index import category_subtree_ids
 from .config import RetrievalConfig
@@ -130,6 +131,7 @@ _STATUS_WEIGHTS: dict[str, float] = {
 _SCOPE_BOOST: dict[str, float] = {"project": 1.15, "global": 1.00}
 
 RECENCY_LAMBDA_DAYS = 365.0
+CANDIDATE_FLOOR = 60
 STOPWORDS = frozenset(
     """a an and are as at be by for from has have in is it its of on or that the
     to was were will with this these those i me my we our you your not no do does
@@ -644,7 +646,7 @@ def hybrid_search(
     entities = understood["entities"]
     intent = understood["intent"]
     limit = max(1, int(limit))
-    candidate_limit = max(limit * 3, 30)
+    candidate_limit = max(limit * 3, CANDIDATE_FLOOR)
     now = _utc_now()
     as_of_dt = _parse_as_of(as_of)
 
@@ -866,12 +868,16 @@ def hybrid_search(
             channels[record.id].add("link")
 
     results: list[SearchResult] = []
+    coverage_weight = max(0.0, float(getattr(cfg, "coverage_rerank_weight", 0.0) or 0.0))
     for record_id, rrf_score in rrf_scores.items():
         record = records[record_id]
+        score = _final_score(record, rrf_score, intent, type_filter, now)
+        if coverage_weight:
+            score *= 1.0 + coverage_weight * query_coverage(query, record)
         results.append(
             SearchResult(
                 record=record,
-                score=_final_score(record, rrf_score, intent, type_filter, now),
+                score=score,
                 rrf_score=rrf_score,
                 matched_channels=sorted(channels[record_id]),
             )
