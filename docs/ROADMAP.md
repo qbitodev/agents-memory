@@ -371,9 +371,12 @@ benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
   `test_drill_down_restores_exact_redacted_tool_calls`.
 
 ### Phase 4 — Write-path policy (decide with data)
-- **M1 Duplicate collapse on add** (exact-hash collapse shipped; semantic probe
-  still open): measure near-duplicate rate in real
-  sessions; choose exact-hash collapse vs semantic probe.
+- **M1 Duplicate collapse on add** (exact-hash collapse shipped in
+  `memory add` / `memory_add`; semantic probe still open): measure near-duplicate rate in real
+  sessions; choose exact-hash collapse vs semantic probe. Measurement
+  shipped: `memory stats` reports `health.near_duplicates`, the active pairs
+  at the configured L2 merge Jaccard threshold (`l2_merge_jaccard_threshold`, default 0.75) that exact-hash collapse lets
+  through. Decide the semantic probe once real vaults report this number.
 - **M2 Perspective-indexed memory (`observed_by`)**: prototype only.
 - **M3 Cascade erase**: revisit only if vectors/graph gain independent
   lifetimes.

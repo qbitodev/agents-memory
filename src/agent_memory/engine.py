@@ -518,7 +518,11 @@ class MemoryEngine:
             raise ValueError("stale_days must be >= 1")
         if scope == "project" and self.project_store is None:
             raise ValueError("project scope unavailable")
-        scopes = [scope_stats(s, stale_days=stale_days) for s in self.active_stores(scope)]
+        jaccard = self.config.retrieval.l2_merge_jaccard_threshold
+        scopes = [
+            scope_stats(s, stale_days=stale_days, near_duplicate_jaccard=jaccard)
+            for s in self.active_stores(scope)
+        ]
         return {
             "ok": True,
             "total": sum(item["total"] for item in scopes),

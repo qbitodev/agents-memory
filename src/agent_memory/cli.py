@@ -328,7 +328,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 print(f"  {label[3:]}: {counts}")
             print(
                 f"  health: expired={health['expired']} stale={health['stale']} "
-                f"(>{health['stale_days']}d) staged={health['staged']}"
+                f"(>{health['stale_days']}d) staged={health['staged']} "
+                f"near_duplicates={health['near_duplicates']}"
             )
             print(
                 f"  recall: used={recall['used']} ignored={recall['ignored']} "

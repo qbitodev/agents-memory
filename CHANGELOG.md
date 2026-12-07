@@ -34,6 +34,9 @@ All notable changes to this project are documented here. Format follows
   MCP `tier` argument) returns the body's Markdown heading structure — level,
   text and 1-based content line number for `memory_get` slicing — without any
   body prose. Headings inside fenced code are ignored; at most 40 are listed.
+- **`memory stats` near-duplicate health**: `health.near_duplicates` counts
+  active pairs at the L2 merge Jaccard threshold (null above 2000 active
+  records), giving roadmap M1 the data to choose a semantic duplicate probe.
 - **Stateful invariant machine**: a Hypothesis `RuleBasedStateMachine`
   (`tests/test_stateful_machine.py`) drives random add/correct/dispute/forget/
   hand-edit/delete/gc/export-import sequences and checks every invariant law
