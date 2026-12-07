@@ -365,6 +365,10 @@ benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
 - **A4 Transcript anchors**: confirm what `memory drill-down` already covers,
   then close the remaining gap (anchors in consolidated Markdown that restore
   exact tool calls). Treat the anchor format as a compatibility surface.
+  Confirmed covered: `transcript_anchor` is written to the memory's Markdown
+  frontmatter and `memory drill-down` returns the anchored turns with their
+  exact, redacted `tool_calls`. Pinned by
+  `test_drill_down_restores_exact_redacted_tool_calls`.
 
 ### Phase 4 — Write-path policy (decide with data)
 - **M1 Duplicate collapse on add** (exact-hash collapse shipped; semantic probe

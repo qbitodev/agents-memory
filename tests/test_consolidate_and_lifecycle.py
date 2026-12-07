@@ -582,3 +582,38 @@ def test_gc_merge_keeps_instruction_repeated_under_a_different_heading(tmp_path:
     assert run_gc(store, archive_days=90)["merged"] == 1
     keeper = next(r for r in store.list_records() if r.status != "archived")
     assert "## Production\nRun the smoke tests" in keeper.body
+
+
+def test_drill_down_restores_exact_redacted_tool_calls(tmp_path: Path) -> None:
+    """Roadmap A4: an anchored memory drills back to the exact tool calls of its turns."""
+    store = _store(tmp_path)
+    sid = "sess_tools"
+    call = {
+        "name": "bash",
+        "input": {"command": "pytest -x tests/test_wal.py", "env": "sk-secret12345678901234567890"},
+    }
+    append_transcript_turn(store.scope_dir, sid, 1, role="user", content="Why is WAL flaky?")
+    append_transcript_turn(
+        store.scope_dir, sid, 2, role="assistant", content="Running tests", tool_calls=[call]
+    )
+    append_transcript_turn(store.scope_dir, sid, 3, role="user", content="Unrelated later turn")
+
+    atom = CandidateAtom(
+        type="episodic", summary="WAL flake reproduced with pytest -x", confidence="observed"
+    )
+    atom.transcript_anchor = "turns_2_2"  # type: ignore[attr-defined]
+    rec_id = ingest_extracted_atoms(store, sid, [atom], agent="droid")["created"][0]
+
+    markdown = next(Path(store.scope_dir).rglob(f"{rec_id}.md")).read_text(encoding="utf-8")
+    assert "transcript_anchor: turns_2_2" in markdown
+
+    drilled = drill_down_transcript(store, rec_id, context_turns=0)
+    assert drilled is not None
+    assert [turn["turn"] for turn in drilled["turns"]] == [2]
+    restored = drilled["turns"][0]["tool_calls"]
+    assert restored[0]["name"] == "bash"
+    assert restored[0]["input"]["command"] == "pytest -x tests/test_wal.py"
+    assert "sk-secret12345678901234567890" not in json.dumps(drilled)
+    assert "sk-secret12345678901234567890" not in (
+        store.scope_dir / "transcripts" / f"{sid}.jsonl"
+    ).read_text(encoding="utf-8")
