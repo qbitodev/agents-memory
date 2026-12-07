@@ -4,6 +4,8 @@ Disclosure tiers are deliberately independent of the record's distillation
 level (``L0``-``L3``) and of the legacy raw-transcript drill-down:
 
 * ``l0`` — compact derived abstract plus identifying metadata; never the body.
+* ``outline`` — the body's Markdown heading structure (level, text, line
+  number) without any body prose, for orienting in long records cheaply.
 * ``l1`` — bounded deterministic overview plus entities/anchors and an
   explicit truncation marker.
 * ``l2`` — the full selected revision's redacted memory content, never the
@@ -32,9 +34,12 @@ __all__ = [
     "ENTITY_LIMIT",
     "MAX_SLICE_LINES",
     "OVERVIEW_MAX_CHARS",
+    "OUTLINE_HEADING_MAX_CHARS",
+    "OUTLINE_MAX_HEADINGS",
     "OVERVIEW_MAX_LINES",
     "derive_abstract",
     "derive_line_count",
+    "derive_outline",
     "format_memory_record",
     "memory_content_lines",
     "parse_disclosure_tier",
@@ -45,8 +50,9 @@ __all__ = [
     "validate_memory_id",
 ]
 
-DisclosureTier = Literal["l0", "l1", "l2"]
-DISCLOSURE_TIERS: Final[tuple[DisclosureTier, ...]] = ("l0", "l1", "l2")
+DisclosureTier = Literal["l0", "outline", "l1", "l2"]
+DISCLOSURE_TIERS: Final[tuple[DisclosureTier, ...]] = ("l0", "outline", "l1", "l2")
+_INVALID_TIER_DETAIL: Final = "tier must be one of l0, outline, l1, l2"
 
 # Documented finite bounds. ``MAX_SLICE_LINES`` caps one memory-content slice;
 # larger requests are clipped to this many lines and report ``truncated`` plus
@@ -57,6 +63,11 @@ OVERVIEW_MAX_CHARS: Final = 600
 ENTITY_LIMIT: Final = 20
 ANCHOR_LIMIT: Final = 20
 MAX_SLICE_LINES: Final = 200
+OUTLINE_MAX_HEADINGS: Final = 40
+OUTLINE_HEADING_MAX_CHARS: Final = 120
+
+_HEADING_RE: Final = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_FENCE_RE: Final = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 _MEMORY_ID_RE: Final = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
 
@@ -75,7 +86,7 @@ class DisclosureError(ValueError):
 
 
 def parse_disclosure_tier(value: str | None) -> DisclosureTier | None:
-    """Validate an optional ``l0``/``l1``/``l2`` tier.
+    """Validate an optional ``l0``/``outline``/``l1``/``l2`` tier.
 
     ``None`` preserves the legacy surface. Unknown values fail with
     ``invalid_tier`` rather than silently falling back.
@@ -83,15 +94,17 @@ def parse_disclosure_tier(value: str | None) -> DisclosureTier | None:
     if value is None:
         return None
     if not isinstance(value, str):
-        raise DisclosureError("invalid_tier", "tier must be one of l0, l1, l2")
+        raise DisclosureError("invalid_tier", _INVALID_TIER_DETAIL)
     normalized = value.strip().lower()
     if normalized == "l0":
         return "l0"
+    if normalized == "outline":
+        return "outline"
     if normalized == "l1":
         return "l1"
     if normalized == "l2":
         return "l2"
-    raise DisclosureError("invalid_tier", "tier must be one of l0, l1, l2")
+    raise DisclosureError("invalid_tier", _INVALID_TIER_DETAIL)
 
 
 def validate_memory_id(memory_id: Any) -> str:
@@ -139,6 +152,36 @@ def derive_abstract(record: MemoryRecord) -> tuple[str, bool]:
     if not summary:
         return record.id, False
     return _truncate_compact(summary, ABSTRACT_MAX_CHARS)
+
+
+def derive_outline(lines: list[str]) -> tuple[list[dict[str, Any]], bool]:
+    """Return ``(headings, truncated)`` for ATX headings outside fenced code.
+
+    Each heading is ``{"line", "level", "heading"}`` with a 1-based content
+    line number usable with :func:`slice_memory_content`. Line 1 (the summary)
+    is never a heading; body prose is never included.
+    """
+    headings: list[dict[str, Any]] = []
+    fence: str | None = None
+    for number, line in enumerate(lines[1:], start=2):
+        if fence is not None:
+            closing = _FENCE_RE.match(line)
+            if closing and closing.group(1).startswith(fence) and not line[closing.end() :].strip():
+                fence = None
+            continue
+        fence_match = _FENCE_RE.match(line)
+        if fence_match:
+            marker = fence_match.group(1)
+            fence = marker[0] * len(marker)
+            continue
+        match = _HEADING_RE.match(line)
+        if not match:
+            continue
+        if len(headings) >= OUTLINE_MAX_HEADINGS:
+            return headings, True
+        text, _ = _truncate_compact(match.group(2), OUTLINE_HEADING_MAX_CHARS)
+        headings.append({"line": number, "level": len(match.group(1)), "heading": text})
+    return headings, False
 
 
 def record_anchors(record: MemoryRecord) -> list[dict[str, str]]:
@@ -212,7 +255,7 @@ def _identity(record: MemoryRecord, tier: DisclosureTier) -> dict[str, Any]:
 
 
 def project_record(record: MemoryRecord, tier: DisclosureTier) -> dict[str, Any]:
-    """Project one record at ``l0``/``l1``/``l2``.
+    """Project one record at ``l0``/``outline``/``l1``/``l2``.
 
     The projection never contains ``revisions``, ``pending_amendment``,
     ``links`` or ``evolution``; ``l2`` uses the record's selected current
@@ -226,6 +269,10 @@ def project_record(record: MemoryRecord, tier: DisclosureTier) -> dict[str, Any]
     payload["abstract_truncated"] = abstract_truncated
 
     if tier == "l0":
+        return payload
+    if tier == "outline":
+        headings, truncated = derive_outline(lines)
+        payload.update({"outline": headings, "total_lines": total_lines, "truncated": truncated})
         return payload
     if tier == "l1":
         overview, overview_lines, truncated = _overview(lines)
@@ -243,7 +290,7 @@ def project_record(record: MemoryRecord, tier: DisclosureTier) -> dict[str, Any]
     if tier == "l2":
         payload["content"] = "\n".join(lines)
         return payload
-    raise DisclosureError("invalid_tier", "tier must be one of l0, l1, l2")
+    raise DisclosureError("invalid_tier", _INVALID_TIER_DETAIL)
 
 
 def project_search_results(
@@ -280,6 +327,18 @@ def format_memory_record(
 
     if tier == "l0":
         return f"{header}\n{abstract}"
+    if tier == "outline":
+        headings, truncated = derive_outline(lines)
+        blocks = [header, abstract]
+        blocks.extend(
+            f"{'  ' * (item['level'] - 1)}L{item['line']} {'#' * item['level']} {item['heading']}"
+            for item in headings
+        )
+        if not headings:
+            blocks.append("[outline: no headings]")
+        if truncated:
+            blocks.append(f"[truncated: showing {len(headings)} headings]")
+        return "\n".join(blocks)
     if tier == "l1":
         overview, overview_lines, truncated = _overview(lines)
         blocks = [header, overview]
@@ -298,7 +357,7 @@ def format_memory_record(
     if tier == "l2":
         content = "\n".join(lines)
         return f"{header}\n{content}"
-    raise DisclosureError("invalid_tier", "tier must be one of l0, l1, l2")
+    raise DisclosureError("invalid_tier", _INVALID_TIER_DETAIL)
 
 
 def _coerce_line(value: Any, field: str) -> int:
