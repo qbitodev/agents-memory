@@ -288,7 +288,7 @@ query → [1] sync check → [2] understand → [3] candidates → [4] RRF fusio
 
 1. **Sync check** (< 5 ms): stat `memories/` against `file_index` so manual edits are reflected.
 2. **Understand** (no LLM): extract entities (`path:…`, `repo:…`, `error:…`, `topic:…`, quoted phrases, error codes), normalized non-stopword tokens, and classify intent (`procedural` | `episodic` | `semantic` | `general`) by keyword rules. Expand entities 1 hop via `entity_graph`.
-3. **Candidates** (top-30 per channel per store, across project + global):
+3. **Candidates** (top-`max(3 * limit, 60)` per channel per store, across project + global):
    - **FTS5 BM25** over summary/body/entities/rel_path (always on).
    - **Entity recall** for each expanded entity (`recall_by_entity`).
    - **Bounded memory-link hop** from at most five direct seeds per scope (three eligible neighbors each, fifteen unique candidates, no recursion). Historical reads omit this channel.
