@@ -626,3 +626,109 @@ cases:
     expected_summaries:
       - "deploy the payments service with fly deploy --strategy canary"
     tags: ["workflow", "deploy", "paraphrase"]
+  # --- hard: terse, typo and vocabulary-mismatch phrasings of existing records ---
+  - id: H01
+    query: "redis econnreset"
+    intent: procedural
+    expected_summaries:
+      - "playbook: fix ECONNRESET from the redis pool with tcp keepalive and retry"
+    tags: ["hard", "terse"]
+  - id: H02
+    query: "sqlite db locked fix"
+    intent: procedural
+    expected_summaries:
+      - "playbook: resolve sqlite database is locked with wal mode and busy_timeout"
+    tags: ["hard", "terse"]
+  - id: H03
+    query: "jwt refresh rotation"
+    intent: semantic
+    expected_summaries:
+      - "the auth gateway issues short-lived jwt access tokens and rotates refresh tokens on use"
+    tags: ["hard", "terse"]
+  - id: H04
+    query: "Which incident was traced to a missing column on the orders table?"
+    intent: episodic
+    expected_summaries:
+      - "fixed the checkout 500 by adding the missing tax_rate column to the orders table"
+    tags: ["hard", "vocabulary"]
+  - id: H05
+    query: "Which ORM did we standardize on?"
+    intent: episodic
+    expected_summaries:
+      - "PR 412 rejected the custom orm in favor of sqlalchemy"
+    tags: ["hard", "vocabulary"]
+  - id: H06
+    query: "tracing vendor decision"
+    intent: episodic
+    expected_summaries:
+      - "chose opentelemetry over prometheus for tracing in the september design review"
+    tags: ["hard", "terse"]
+  - id: H07
+    query: "postgress upgrade steps from 13 to 15"
+    intent: procedural
+    expected_summaries:
+      - "migration: upgrade postgres from 13 to 15 with pg_upgrade and a verified dump"
+    tags: ["hard", "typo"]
+  - id: H08
+    query: "How do we move session state off the cache without downtime?"
+    intent: procedural
+    expected_summaries:
+      - "migration: move sessions from redis to postgres with a dual-write phase"
+    tags: ["hard", "vocabulary"]
+  - id: H09
+    query: "Root cause of duplicate webhook deliveries?"
+    intent: episodic
+    expected_summaries:
+      - "the webhook retry storm was caused by missing idempotency keys"
+    tags: ["hard", "vocabulary"]
+  - id: H10
+    query: "Can I commit straight to main?"
+    intent: semantic
+    expected_summaries:
+      - "never push commits directly to main; always open a pull request"
+    tags: ["hard", "vocabulary"]
+  - id: H11
+    query: "Is redis the source of truth?"
+    intent: semantic
+    expected_summaries:
+      - "postgres is the system of record and redis is only a cache"
+    tags: ["hard", "vocabulary"]
+  - id: H12
+    query: "Why did the mobile app crash at startup?"
+    intent: episodic
+    expected_summaries:
+      - "the mobile app crashed on launch because the flags client timed out"
+    tags: ["hard", "vocabulary"]
+  # --- abstain: unanswerable from the corpus (vocabulary partly overlaps) ---
+  - id: A01
+    query: "Which GraphQL client does the mobile app use?"
+    intent: abstain
+    tags: ["abstention"]
+  - id: A02
+    query: "What is the Kubernetes pod autoscaling policy for the payments service?"
+    intent: abstain
+    tags: ["abstention", "adversarial"]
+  - id: A03
+    query: "Who is the on-call owner for the iOS release train?"
+    intent: abstain
+    tags: ["abstention"]
+  - id: A04
+    query: "How do we rotate the Terraform state bucket encryption key?"
+    intent: abstain
+    tags: ["abstention", "adversarial"]
+  - id: A05
+    query: "Which font does the marketing website use for headings?"
+    intent: abstain
+    tags: ["abstention"]
+  - id: A06
+    query: "What did the design review decide about Rust for the CLI rewrite?"
+    intent: abstain
+    tags: ["abstention", "adversarial"]
+  - id: A07
+    query: "What is the SLA for the analytics data warehouse refresh?"
+    intent: abstain
+    tags: ["abstention"]
+  - id: A08
+    query: "Which Android minimum SDK version do we target?"
+    intent: abstain
+    tags: ["abstention"]

@@ -212,7 +212,12 @@ def test_eval_dataset_end_to_end_meets_quality_targets(tmp_path: Path):
     turns = metrics["pack_suite"]["turns"]
     assert turns, "pack suite must expose per-turn rankings for MRR"
     reciprocal = []
-    for turn in turns:
+    assert metrics["pack_suite"]["mrr_at_5"] >= 0.8, metrics["pack_suite"]["mrr_at_5"]
+    assert metrics["pack_suite"]["recall_at_5_by_tag"]["paraphrase"]["n"] >= 10
+    sweep = {row["min_coverage"]: row for row in metrics["abstention_sweep"]}
+    assert sweep[None]["abstention_rate"] == 0.0
+    assert sweep[0.5]["abstention_rate"] >= 0.75 and sweep[0.5]["recall_at_5_mean"] >= 0.9
+    for turn in (t for t in turns if t["intent"] != "abstain"):
         ranks = [1 + turn["top_ids"].index(rid) for rid in turn["top_ids"]]
         best = ranks[0]
         reciprocal.append(1.0 / best if best <= 5 else 0.0)
@@ -507,3 +512,33 @@ def test_vector_search_inside_an_open_transaction_leaves_it_open(tmp_path: Path)
     finally:
         store.close()
     assert_all_invariants(store)
+
+
+def test_coverage_rerank_lifts_pack_mrr_and_is_off_by_default(tmp_path: Path):
+    """Roadmap M4: opt-in coverage rerank improves first-hit ranking on the pack."""
+    import dataclasses
+
+    from benchmarks.run_benchmark import _pack_stores
+
+    from agent_memory.config import RetrievalConfig
+    from agent_memory.eval_harness import run_eval
+
+    assert RetrievalConfig().coverage_rerank_weight == 0.0
+    base = run_eval(fixtures_path=PACK, stores=_pack_stores(PACK, tmp_path / "a"))
+    reranked = run_eval(
+        fixtures_path=PACK,
+        stores=_pack_stores(PACK, tmp_path / "b"),
+        config=dataclasses.replace(RetrievalConfig(), coverage_rerank_weight=0.5),
+    )
+    assert reranked["mrr_at_5"] > base["mrr_at_5"] + 0.05
+    for family in ("semantic", "episodic", "procedural"):
+        key = f"recall_at_5_{family}"
+        assert reranked[key] >= base[key]
+
+
+def test_scaffolded_project_config_does_not_override_global_rerank_weight(tmp_path: Path):
+    """A new project's generated config must not pin coverage_rerank_weight to 0."""
+    from agent_memory.config import ensure_scope_layout
+
+    ensure_scope_layout(tmp_path / "scope")
+    assert "coverage_rerank_weight" not in (tmp_path / "scope" / "config.yaml").read_text()
