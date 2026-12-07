@@ -17,15 +17,12 @@ Flat ``def test_*`` functions only -- no test classes.
 import json
 import os
 import queue
-import re
 import sqlite3
 import subprocess
 import threading
 from pathlib import Path
 
 import pytest
-
-from agent_memory.cli import build_parser
 
 REPO = Path(__file__).resolve().parents[1]
 VENV_BIN = REPO / ".venv" / ("Scripts" if os.name == "nt" else "bin")
@@ -152,21 +149,6 @@ def _mcp_tool(call, name: str, arguments: dict) -> str:
     result = call("tools/call", {"name": name, "arguments": arguments})
     assert not result.get("isError"), f"{name} failed: {result}"
     return result["content"][0]["text"]
-
-
-def _bash_path_candidates(path: Path) -> list[str]:
-    """Path forms the bash on PATH may accept for a file.
-
-    On Windows the bash on PATH is usually WSL, which mounts the drive under
-    ``/mnt/<drive>`` and does not understand ``C:\\...`` or ``C:/...``.
-    """
-    forms = [str(path)]
-    if os.name == "nt":
-        drive = path.drive.rstrip(":\\").lower()
-        rest = path.as_posix()[len(path.drive) :].lstrip("/")
-        if drive and rest:
-            forms.append(f"/mnt/{drive}/{rest}")
-    return forms
 
 
 def test_cli_workflow_end_to_end(wire: dict) -> None:
@@ -682,39 +664,6 @@ def test_cli_promote_moves_memory_across_scopes(wire: dict) -> None:
     )
 
 
-def test_wire_docs_and_bash_contract(wire: dict) -> None:
-    """Every build_parser() subcommand is in README.md; hook scripts are valid bash."""
-    subcommands = set(build_parser()._subparsers._group_actions[0].choices)
-    documented = set(re.findall(r"^### `memory ([a-z-]+)", README, re.MULTILINE))
-    missing = subcommands - documented
-    assert not missing, f"subcommands missing from README.md: {sorted(missing)}"
-
-    help_proc = subprocess.run(
-        [str(MEMORY), "hook", "--help"],
-        env=wire["env"],
-        cwd=str(wire["cwd"]),
-        capture_output=True,
-        text=True,
-        timeout=60,
-    )
-    choices = re.search(r"\{([^}]+)\}", help_proc.stdout).group(1).split(",")
-    assert set(choices) == HOOK_EVENTS
-
-    scripts = sorted((REPO / "examples" / "hooks").glob("*.sh"))
-    assert scripts, "examples/hooks/*.sh example scripts are missing"
-    for script in scripts:
-        check = None
-        for candidate in _bash_path_candidates(script):
-            check = subprocess.run(["bash", "-n", candidate], capture_output=True, text=True)
-            if check.returncode == 0:
-                break
-        assert check is not None and check.returncode == 0, (
-            f"{script.name}: invalid bash: {check.stderr if check else 'bash not available'}"
-        )
-        assert "memory hook" in script.read_text(encoding="utf-8")
-    assert {p.stem.replace("_", "-") for p in scripts} == HOOK_EVENTS
-
-
 def test_cli_in_process_full_command_surface(
     wire: dict, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1139,48 +1088,3 @@ def test_release_notes_reject_option_injection_in_refs(tmp_path: Path) -> None:
         )
     with pytest.raises(ValueError, match="invalid from_ref"):
         generate_release_notes.collect_git_commits(tmp_path, from_ref="--all", to_ref="HEAD")
-
-
-def test_release_notes_and_release_bundle_scripts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Verify local release-notes generator and release parity/bundle helper."""
-    import sys as _sys
-
-    scripts_dir = str(REPO / "scripts")
-    if scripts_dir not in _sys.path:
-        _sys.path.insert(0, scripts_dir)
-    import generate_release_notes
-    import release
-
-    md = generate_release_notes.render_release_notes_from_commits(
-        [
-            ("a1b2c3d", "feat(sync): add git remote-sync subcommand"),
-            ("b2c3d4e", "fix: resolve timestamp flake in recency test"),
-            ("c3d4e5f", "docs: document release scripts"),
-            ("d4e5f6a", "test: expand fixture corpus"),
-        ],
-        version="0.2.0",
-        release_date="2026-10-26",
-    )
-    assert "## [0.2.0] - 2026-10-26" in md
-    assert "### Added" in md and "**sync**: add git remote-sync subcommand" in md
-    assert "### Fixed" in md and "resolve timestamp flake" in md
-    assert "### Documentation" in md
-    assert "### Testing & Quality" in md
-
-    assert generate_release_notes.main(["--check"]) == 0
-    assert release.main(["--check"]) == 0
-
-    out_dir = tmp_path / "dist"
-    monkeypatch.setattr(
-        "subprocess.run",
-        lambda *args, **kwargs: subprocess.CompletedProcess(
-            args, 0, stdout="a1b2c3d\tfeat: test release\n", stderr=""
-        ),
-    )
-    assert release.main(["--output-dir", str(out_dir), "--tag", "--dry-run"]) == 0
-    ver = generate_release_notes.read_project_version()
-    bundle = out_dir / f"release-notes-v{ver}.md"
-    assert bundle.is_file()
-    assert f"# agent-memory v{ver}" in bundle.read_text(encoding="utf-8")

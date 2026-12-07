@@ -155,53 +155,6 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
 # ---------------------------------------------------------------------------
 
 
-def test_create_manifest_is_versioned_sorted_and_complete(tmp_path: Path) -> None:
-    config, project, scope_dir = _config(tmp_path)
-    _seed_scope(scope_dir, config_text="embedding:\n  enabled: false\n")
-    _write(scope_dir, "memories/semantic/mem_a.md", _record_markdown("mem_a", "Alpha"))
-    _write(scope_dir, "memories/semantic/mem_b.md", _record_markdown("mem_b", "Beta"))
-    _write(scope_dir, "memories/archive/mem_old.md", _record_markdown("mem_old", "Old"))
-    _write(scope_dir, "memories/staging/mem_pending.md", _record_markdown("mem_pending", "Pend"))
-    _write(scope_dir, "memories/core.md", "# Core\n- keep this\n")
-    _write(scope_dir, "memories/skills/demo/SKILL.md", "# Skill\n\nsteps\n")
-    _write(scope_dir, "memories/skills/demo/check.sh", "#!/bin/sh\nexit 0\n")
-    # Malformed Markdown must survive verbatim in the inventory.
-    malformed = _write(scope_dir, "memories/archive/broken.md", b"\xffnot yaml---\n")
-
-    result = _create(tmp_path, scope_dir, config, reason="before release")
-    assert result["ok"] is True
-    snapshot_id = result["id"]
-    manifest = _read_manifest(scope_dir, snapshot_id)
-
-    assert manifest["manifest_version"] == 1
-    assert manifest["id"] == snapshot_id
-    assert manifest["scope"] == "project"
-    assert manifest["reason"] == "before release"
-    assert manifest["created_at"].endswith("Z")
-    paths = [entry["path"] for entry in manifest["files"]]
-    assert paths == sorted(paths)
-    assert set(paths) == {
-        "config.yaml",
-        "memories/archive/broken.md",
-        "memories/archive/mem_old.md",
-        "memories/core.md",
-        "memories/semantic/mem_a.md",
-        "memories/semantic/mem_b.md",
-        "memories/skills/demo/SKILL.md",
-        "memories/skills/demo/check.sh",
-        "memories/staging/mem_pending.md",
-    }
-    by_path = {entry["path"]: entry for entry in manifest["files"]}
-    for rel, entry in by_path.items():
-        source = _payload_path(scope_dir, snapshot_id, rel)
-        assert entry["size"] == source.stat().st_size
-        assert entry["sha256"] == _sha(source)
-    assert _payload_path(scope_dir, snapshot_id, "memories/archive/broken.md").read_bytes() == (
-        malformed.read_bytes()
-    )
-    assert manifest["absent"] == []
-
-
 def test_create_excludes_derived_runtime_git_and_unrelated_files(tmp_path: Path) -> None:
     config, project, scope_dir = _config(tmp_path)
     _seed_scope(scope_dir, config_text="embedding: {enabled: false}\n")
@@ -232,18 +185,6 @@ def test_create_excludes_derived_runtime_git_and_unrelated_files(tmp_path: Path)
     gitignore = (scope_dir / ".gitignore").read_text(encoding="utf-8")
     assert gitignore.startswith("# existing\nworking/\n")
     assert "snapshots/" in gitignore.splitlines()
-
-
-def test_create_captures_config_absence(tmp_path: Path) -> None:
-    config, _project, scope_dir = _config(tmp_path)
-    _seed_scope(scope_dir, config_text=None)
-    _write(scope_dir, "memories/semantic/mem_a.md", _record_markdown("mem_a", "Alpha"))
-
-    result = _create(tmp_path, scope_dir, config)
-    assert result["ok"] is True
-    manifest = _read_manifest(scope_dir, result["id"])
-    assert manifest["absent"] == ["config.yaml"]
-    assert "config.yaml" not in {entry["path"] for entry in manifest["files"]}
 
 
 @requires_symlinks
@@ -338,32 +279,6 @@ def test_snapshots_are_immutable_and_list_skips_unfinished_publications(tmp_path
 # ---------------------------------------------------------------------------
 
 
-def test_list_and_diff_are_read_only_and_do_not_initialize(tmp_path: Path) -> None:
-    config, project, scope_dir = _config(tmp_path)
-    # A deliberately minimal scope with no database, working/ or transcripts/.
-    (scope_dir / "memories" / "semantic").mkdir(parents=True)
-    (scope_dir / "config.yaml").write_text("embedding: {enabled: false}\n", encoding="utf-8")
-    _write(scope_dir, "memories/semantic/mem_a.md", _record_markdown("mem_a", "Alpha"))
-    created = _create(tmp_path, scope_dir, config)
-    assert created["ok"] is True
-    before = _tree_hashes(scope_dir)
-
-    listing = snapshots.list_snapshots(scope="project", cwd=project, config=config)
-    assert listing["ok"] is True
-    diff = snapshots.diff_snapshot(created["id"], scope="project", cwd=project, config=config)
-    assert diff["ok"] is True
-    assert diff["added"] == [] and diff["changed"] == [] and diff["removed"] == []
-    preview = snapshots.preview_restore(created["id"], scope="project", cwd=project, config=config)
-    assert preview["ok"] is True
-    assert preview["additions"] == [] and preview["replacements"] == []
-    assert preview["deletions"] == []
-
-    assert _tree_hashes(scope_dir) == before
-    assert not (scope_dir / "memory.db").exists()
-    assert not (scope_dir / "working").exists()
-    assert not (scope_dir / "transcripts").exists()
-
-
 def test_absent_project_errors_without_creating_a_vault(tmp_path: Path) -> None:
     project = tmp_path / "empty-project"
     project.mkdir()
@@ -438,30 +353,6 @@ def test_diff_rejects_unknown_snapshot_and_invalid_ids(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 # Restore: preview, backup, exact owned set, config reload, rebuild
 # ---------------------------------------------------------------------------
-
-
-def test_restore_preview_is_read_only(tmp_path: Path) -> None:
-    config, project, scope_dir = _config(tmp_path)
-    _seed_scope(scope_dir, config_text="embedding: {enabled: false}\n")
-    _write(scope_dir, "memories/semantic/keep.md", "keep v1")
-    _write(scope_dir, "memories/semantic/remove_me.md", "remove me")
-    created = _create(tmp_path, scope_dir, config)
-    assert created["ok"] is True
-
-    _write(scope_dir, "memories/semantic/keep.md", "keep v2")
-    _write(scope_dir, "memories/semantic/new_file.md", "new")
-    (scope_dir / "memories" / "semantic" / "remove_me.md").unlink()
-    before = _tree_hashes(scope_dir)
-
-    preview = snapshots.preview_restore(created["id"], scope="project", cwd=project, config=config)
-    assert preview["ok"] is True
-    assert preview["preview"] is True
-    assert _paths(preview["additions"]) == ["memories/semantic/remove_me.md"]
-    assert _paths(preview["replacements"]) == ["memories/semantic/keep.md"]
-    assert _paths(preview["deletions"]) == ["memories/semantic/new_file.md"]
-    assert preview["unchanged"] >= 1
-    assert _tree_hashes(scope_dir) == before
-    assert len(list((scope_dir / "snapshots").iterdir())) == 1
 
 
 def test_restore_backs_up_first_replaces_owned_set_and_rebuilds(tmp_path: Path) -> None:

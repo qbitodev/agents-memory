@@ -32,10 +32,10 @@ def _redact_obj(value: Any) -> Any:
         # Structured tool calls can contain credentials that do not match a
         # provider-specific token shape. Redact standalone opaque values while
         # preserving readable text, spaces, and ordinary punctuation.
-        compact = "".join(value.split())
-        if re.match(r"(?i)^(?:bearer|basic)", compact):
+        stripped = value.strip()
+        if re.match(r"(?i)(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}", stripped):
             return "[REDACTED]"
-        if len(compact) >= 24 and re.fullmatch(r"[A-Za-z0-9_+/=.-]+", compact):
+        if len(stripped) >= 24 and re.fullmatch(r"[A-Za-z0-9_+/=.-]+", stripped):
             return "[REDACTED]"
         return cleaned
     if isinstance(value, list):

@@ -100,7 +100,7 @@ def test_import_rejects_symlinked_transcript_source(tmp_path: Path) -> None:
     except (OSError, NotImplementedError) as exc:
         pytest.skip(f"Symlinks unavailable: {exc}")
     result = import_transcripts(store, [linked])
-    assert result["scanned"] == 0
+    assert result["sessions_scanned"] == 0
     assert not (store.scope_dir / "transcripts" / "import_linked.jsonl").exists()
 
 

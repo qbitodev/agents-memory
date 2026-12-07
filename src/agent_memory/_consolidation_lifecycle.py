@@ -391,6 +391,22 @@ def _is_stale(record: MemoryRecord, cutoff: datetime) -> bool:
     return anchor is not None and anchor < cutoff and record.recall_count == 0
 
 
+def _created_sort_key(value: str | None) -> datetime:
+    parsed = _iso_to_datetime(value)
+    if parsed is None:
+        return datetime.min.replace(tzinfo=UTC)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
+
+def _body_block_contained(victim_body: str | None, keeper_body: str | None) -> bool:
+    """True when the victim's non-blank lines appear contiguously, whole-line, in the keeper."""
+    victim = "\n".join(ln.strip() for ln in (victim_body or "").splitlines() if ln.strip())
+    if not victim:
+        return True
+    keeper = "\n".join(ln.strip() for ln in (keeper_body or "").splitlines() if ln.strip())
+    return f"\n{victim}\n" in f"\n{keeper}\n"
+
+
 def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int, int]:
     """Merge near-duplicate active records (same type, extremely high similarity).
 
@@ -426,6 +442,9 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int
         if record.status not in ("archived", "staged") and not record.superseded_by:
             by_type.setdefault(record.type, []).append(record)
     for group in by_type.values():
+        group.sort(key=lambda item: item.id)
+        group.sort(key=lambda item: _created_sort_key(item.created_at))
+        group.sort(key=lambda item: (item.recall_count, item.version), reverse=True)
         for index, record in enumerate(group):
             for other in group[index + 1 :]:
                 if _is_retired(record):
@@ -459,7 +478,7 @@ def _merge_near_duplicates(store: Any, records: list[MemoryRecord]) -> tuple[int
                     keeper.extra_provenance = list(keeper.extra_provenance) + [
                         {"merged_duplicate": victim.id, "merged_at": utc_now_iso()}
                     ]
-                    if (victim.body or "").strip() and victim.summary not in (keeper.body or ""):
+                    if not _body_block_contained(victim.body, keeper.body):
                         keeper.body = (
                             (keeper.body or "").strip() + "\n" + (victim.body or "").strip()
                         )

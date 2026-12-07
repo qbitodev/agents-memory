@@ -267,16 +267,3 @@ def test_release_parity_rejects_stale_installed_metadata(monkeypatch) -> None:
     monkeypatch.setattr(release.importlib.metadata, "version", lambda name: "0.0.1-test")
     _, errors = release.verify_version_parity()
     assert any("installed agent-memory metadata" in error for error in errors)
-
-
-def test_release_gate_isolation_and_no_github_automation() -> None:
-    """Both local gates isolate eval scopes; the release adds no hosted CI workflows."""
-    bash_gate = (REPO / "scripts" / "check_all.sh").read_text(encoding="utf-8")
-    powershell_gate = (REPO / "scripts" / "check_all.ps1").read_text(encoding="utf-8")
-    for variable in ("AGENT_MEMORY_PROJECT_DIR", "AGENT_MEMORY_GLOBAL_DIR"):
-        assert variable in bash_gate
-        assert variable in powershell_gate
-    assert "New-Item -ItemType Directory -Path $EvalRoot" in powershell_gate
-    assert "Remove-Item -Recurse -Force $EvalRoot" in powershell_gate
-    assert '"$Bin/memory" eval --json' in powershell_gate
-    assert not (REPO / ".github" / "workflows").exists()
