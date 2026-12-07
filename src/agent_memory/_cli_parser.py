@@ -47,6 +47,15 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
         ),
     )
     p_search.add_argument(
+        "--min-coverage",
+        type=float,
+        default=None,
+        help=(
+            "Abstain: drop results covering less than this fraction (0-1) of the "
+            "query's terms; an empty result means nothing relevant"
+        ),
+    )
+    p_search.add_argument(
         "--include-archived",
         action="store_true",
         help="Include superseded and archived records",
@@ -56,8 +65,9 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
         choices=list(DISCLOSURE_TIERS),
         default=None,
         help=(
-            "Progressive disclosure tier: l0 abstract, l1 bounded overview with "
-            "entities/anchors, l2 full selected content (omit for legacy output)"
+            "Progressive disclosure tier: l0 abstract, outline body headings with "
+            "line numbers, l1 bounded overview with entities/anchors, l2 full "
+            "selected content (omit for legacy output)"
         ),
     )
 
@@ -72,8 +82,9 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
         choices=list(DISCLOSURE_TIERS),
         default=None,
         help=(
-            "Progressive disclosure tier: l0 abstract, l1 bounded overview with "
-            "entities/anchors, l2 full selected content (omit for legacy output)"
+            "Progressive disclosure tier: l0 abstract, outline body headings with "
+            "line numbers, l1 bounded overview with entities/anchors, l2 full "
+            "selected content (omit for legacy output)"
         ),
     )
 
@@ -179,6 +190,12 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
     p_forget = sub.add_parser("forget", parents=[sub_common], help="Delete a memory by ID")
     p_forget.add_argument("id", nargs="?", default=None, help="Memory ID")
     p_forget.add_argument("--id", dest="flag_id", default=None, help="Memory ID")
+    p_forget.add_argument(
+        "--reason",
+        type=str,
+        default=None,
+        help="Reason recorded (redacted) in the content-free erasure receipt",
+    )
 
     # stats
     p_stats = sub.add_parser(

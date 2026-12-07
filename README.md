@@ -48,7 +48,7 @@ We reviewed eleven open-source memory projects from source and ran a shared beha
 
 | Project | Markdown truth | No provider key | Hybrid (RRF) | Reviewed corrections | Trust / quarantine | Redaction on write | Progressive disclosure | MCP |
 |---|---|---|---|---|---|---|---|---|
-| **agents-memory (this repo)** | **yes** | **yes** | **yes** | **yes** | **yes** | **yes** | **yes (l0/l1/l2)** | **yes** |
+| **agents-memory (this repo)** | **yes** | **yes** | **yes** | **yes** | **yes** | **yes** | **yes (l0/outline/l1/l2)** | **yes** |
 | [agent-memory (Tigerless)](https://github.com/tigerless-labs/agent-memory) | yes | yes | yes | — (applies immediately) | — | partial (archives/traces) | yes | yes |
 | [xerj](https://github.com/xerj-org/xerj) | — | yes | yes (rrf/linear) | — | — | n/v | — | yes |
 | [memsearch](https://github.com/zilliztech/memsearch) | yes | — | yes | — | — | n/v | yes (L1/L2/L3) | yes (plugins) |
