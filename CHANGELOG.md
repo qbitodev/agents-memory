@@ -7,6 +7,9 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- **Hard benchmark cases**: 12 `hard` pack turns (terse, typo, vocabulary
+  mismatch) over existing records; pack MRR@5 drops 0.90 -> 0.84 and
+  procedural Recall@5 to 0.94, so retrieval experiments have headroom.
 - **RRF k sweep**: `benchmarks/rrf_k_sweep.py` and
   `benchmarks/results/rrf-k-sweep.md` measure the MRR@5 / Precision@5
   trade-off of RRF `k` (default unchanged).
