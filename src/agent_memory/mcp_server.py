@@ -96,8 +96,9 @@ def memory_search(
     tier: str | None = None,
     filters: dict[str, Any] | list[Any] | str | None = None,
     category: str | None = None,
+    min_coverage: float | None = None,
 ) -> str:
-    """Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). ``category`` scopes the search to one category subtree (``auth`` covers ``auth/oauth``) and is resolved before ranking; an unknown path matches nothing."""
+    """Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). ``category`` scopes the search to one category subtree (``auth`` covers ``auth/oauth``) and is resolved before ranking; an unknown path matches nothing. ``min_coverage`` (0-1) abstains from results covering less than that fraction of the query's terms."""
     try:
         tier_value = parse_disclosure_tier(tier)
     except DisclosureError as exc:
@@ -120,10 +121,13 @@ def memory_search(
             include_archived=include_archived,
             filters=filters,
             category=category,
+            min_coverage=min_coverage,
         )
     except ValueError as exc:
         return json.dumps({"ok": False, "error": "invalid_search_input", "detail": str(exc)})
     if not results:
+        if min_coverage is not None:
+            return "No relevant memories found (abstained)."
         return "No matching memories found."
     if tier_value is not None:
         return json.dumps(project_search_results(results, tier_value), indent=2, default=str)

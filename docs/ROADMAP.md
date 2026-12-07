@@ -327,16 +327,35 @@ benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
 - **A1 Erasure receipt on `memory forget`** (shipped: `receipts/erasures.jsonl`,
   `memory forget --reason`): auditable receipt in the scope's
   canonical tree; must not contain deleted content.
-- **Abstention policy**: the benchmarks show 0.0 hit on adversarial/abstention
+- **Abstention policy** (shipped: `--min-coverage` / `min_coverage`, query-term coverage rather than RRF score): the benchmarks show 0.0 hit on adversarial/abstention
   categories and no engine returns "nothing relevant". Add a score-threshold
   or margin-based abstain option for `search`/`recall` (opt-in, default
   unchanged), measured on the LoCoMo/LongMemEval-protocol fixtures.
+  Shipped as `--min-coverage`; `benchmarks/run_benchmark.py` now reports an
+  abstention sweep over 8 unanswerable pack turns. At 0.5 it abstains on 7/8
+  while mean Recall@5 holds at 0.97 and Precision@5 rises 0.81 -> 0.89.
 
 ### Phase 2 — Retrieval quality (measure first)
 - **A3 Query-length-aware lexical/dense weighting** inside RRF.
 - **M5 Adaptive RRF k** and **M4 rerank leg** as benchmark experiments.
+  Fixed-k sweep measured (`benchmarks/results/rrf-k-sweep.md`): lower k raises
+  MRR@5 (0.90 -> 0.95 at k = 30) but costs Precision@5 (0.82 -> 0.76); the
+  default stays 60. Query-length-adaptive k shows the same trade-off in every
+  bucket, so it was not pursued. M4 shipped as opt-in
+  `retrieval.coverage_rerank_weight` (`benchmarks/results/coverage-rerank.md`):
+  at 0.5, pack MRR@5 rises from 0.84 to 0.97 and recall to 1.00, while
+  Precision@5 drops from 0.76 to 0.73, so the default stays off. Raising the
+  per-channel candidate floor from 30 to 60 (`benchmarks/results/candidate-pool.md`)
+  lifts pack Precision@5 from 0.76 to 0.80 for about 5 ms of p95. With the new
+  floor, w = 0.5 holds the old Precision@5 (0.76), which makes it a
+  default-on candidate.
 - Grow the fixture corpus beyond 40 records/24 queries so deltas are
   statistically meaningful; track per-category metrics in the eval gate.
+  Per-tag Recall@5 and MRR@5 are now reported by `benchmarks/run_benchmark.py`;
+  12 `hard` pack cases (terse, typo and vocabulary-mismatch phrasings) take
+  the scorecard off saturation: pack MRR@5 0.84, procedural Recall@5 0.94, and
+  one vocabulary-mismatch miss ("move session state off the cache") for M4 to
+  target.
 - Exit: any retrieval change must improve or hold per-category metrics and
   stay under the p95 latency target (75 ms).
 

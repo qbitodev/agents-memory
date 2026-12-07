@@ -242,6 +242,7 @@ forbidden_modules = [
     "agent_memory._store_query_budget",
     "agent_memory._store_schema",
     "agent_memory._store_sync",
+    "agent_memory.abstention",
     "agent_memory.adapters",
     "agent_memory.canonical_files",
     "agent_memory.categories",
