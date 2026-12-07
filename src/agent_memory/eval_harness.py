@@ -18,6 +18,7 @@ from typing import Any
 
 import yaml
 
+from .abstention import apply_abstention, validate_min_coverage
 from .config import RetrievalConfig
 from .embeddings import EmbeddingProvider, get_embedding_provider
 from .models import MemoryRecord, MemorySource
@@ -392,6 +393,7 @@ def run_eval(
     config: RetrievalConfig | None = None,
     embedding_provider: EmbeddingProvider | None = None,
     tmp_root: Path | str | None = None,
+    min_coverage: float | None = None,
 ) -> dict[str, Any]:
     """Run the retrieval benchmark and return quality and latency metrics.
 
@@ -401,7 +403,13 @@ def run_eval(
     ``recall_at_5_procedural``, ``precision_at_5``, ``p95_latency_ms`` and
     ``passed``. Stores created here are removed afterwards unless
     ``tmp_root`` was supplied by the caller.
+
+    Turns with ``intent: abstain`` have no answer in the corpus. They are left
+    out of recall and precision; ``abstention_rate`` is the share of them that
+    returned nothing once ``min_coverage`` abstention is applied (the same
+    over-fetch-then-filter path ``memory search --min-coverage`` uses).
     """
+    validate_min_coverage(min_coverage)
     fixtures = (
         _load_fixture_file(fixtures_path)
         if fixtures_path
@@ -445,6 +453,7 @@ def run_eval(
     family_hits: dict[str, list[bool]] = {"semantic": [], "episodic": [], "procedural": []}
     precision_num = 0
     precision_den = 0
+    abstained: list[bool] = []
 
     try:
         for fixture in fixtures:
@@ -456,13 +465,27 @@ def run_eval(
             started = time.perf_counter()
             time.sleep(0.0)
             try:
+                fetch = limit if min_coverage is None else max(limit * 3, 30)
                 results = hybrid_search(
-                    query, active_stores, config=cfg, embedding_provider=provider, limit=limit
+                    query, active_stores, config=cfg, embedding_provider=provider, limit=fetch
                 )
+                results = apply_abstention(results, query, min_coverage)[:limit]
             finally:
                 latencies.append((time.perf_counter() - started) * 1000.0)
 
             top = results[:5]
+            if intent == "abstain":
+                abstained.append(not top)
+                per_turn.append(
+                    {
+                        "query": query,
+                        "intent": intent,
+                        "abstained": not top,
+                        "top_ids": [result.record.id for result in top],
+                        "latency_ms": latencies[-1],
+                    }
+                )
+                continue
             hit = bool(expected) and any(
                 _matches_any_expected(result.record, expected) for result in top
             )
@@ -515,6 +538,11 @@ def run_eval(
             "precision_at_5": round(precision_at_5, 4),
             "p95_latency_ms": round(p95_latency_ms, 2),
             "num_fixtures": len(fixtures),
+            "abstention_rate": (
+                round(sum(1.0 for a in abstained if a) / len(abstained), 4) if abstained else None
+            ),
+            "num_abstain": len(abstained),
+            "min_coverage": min_coverage,
             "turns": per_turn,
             "passed": passed,
         }
