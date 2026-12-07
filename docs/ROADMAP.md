@@ -340,7 +340,10 @@ benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
   Fixed-k sweep measured (`benchmarks/results/rrf-k-sweep.md`): lower k raises
   MRR@5 (0.90 -> 0.95 at k = 30) but costs Precision@5 (0.82 -> 0.76); the
   default stays 60. Query-length-adaptive k shows the same trade-off in every
-  bucket, so M4 (rerank to drop off-intent top-5 results) is next.
+  bucket, so it was not pursued. M4 shipped as opt-in
+  `retrieval.coverage_rerank_weight` (`benchmarks/results/coverage-rerank.md`):
+  at 0.5, pack MRR@5 rises from 0.84 to 0.97 and recall to 1.00, while
+  Precision@5 drops from 0.76 to 0.73, so the default stays off.
 - Grow the fixture corpus beyond 40 records/24 queries so deltas are
   statistically meaningful; track per-category metrics in the eval gate.
   Per-tag Recall@5 and MRR@5 are now reported by `benchmarks/run_benchmark.py`;

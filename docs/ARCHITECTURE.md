@@ -294,6 +294,7 @@ query → [1] sync check → [2] understand → [3] candidates → [4] RRF fusio
    - **Bounded memory-link hop** from at most five direct seeds per scope (three eligible neighbors each, fifteen unique candidates, no recursion). Historical reads omit this channel.
    - **Vector KNN** over summary/body content embeddings when a provider is available (fastembed `BAAI/bge-small-en-v1.5`; deterministic feature-hashing fallback, dim 384, fully offline). Documents and queries share one normalized redacted input, and only vectors from the same effective backend/model/dimension/algorithm/input space are compared. If a configured model provider falls back mid-write or mid-query, required vectors are regenerated under the actual effective (hash) space before scoring; unknown legacy and mixed-space rows are never compared.
 4. **RRF fusion.** Each channel contributes $\text{boost} / (k + \text{rank} + 1)$ with $k = 60$ (`retrieval.rrf_k`), summed per record:
+   Optional coverage rerank (`retrieval.coverage_rerank_weight`, default 0 = off): each final score is multiplied by `1 + w * coverage`, where coverage is the abstention query-coverage fraction (`abstention.query_coverage`). Measured in `benchmarks/results/coverage-rerank.md`.
 
    $$\text{rrf}(m) = \sum_{c \in \{\text{fts}, \text{entity}, \text{vector}\}} \sum_{r : m \text{ at rank } r \text{ in } c} \frac{\text{boost}}{k + r + 1} + \frac{\text{boost}}{k + 5 + r_{\text{link}} + 1}$$
 

@@ -512,3 +512,33 @@ def test_vector_search_inside_an_open_transaction_leaves_it_open(tmp_path: Path)
     finally:
         store.close()
     assert_all_invariants(store)
+
+
+def test_coverage_rerank_lifts_pack_mrr_and_is_off_by_default(tmp_path: Path):
+    """Roadmap M4: opt-in coverage rerank improves first-hit ranking on the pack."""
+    import dataclasses
+
+    from benchmarks.run_benchmark import _pack_stores
+
+    from agent_memory.config import RetrievalConfig
+    from agent_memory.eval_harness import run_eval
+
+    assert RetrievalConfig().coverage_rerank_weight == 0.0
+    base = run_eval(fixtures_path=PACK, stores=_pack_stores(PACK, tmp_path / "a"))
+    reranked = run_eval(
+        fixtures_path=PACK,
+        stores=_pack_stores(PACK, tmp_path / "b"),
+        config=dataclasses.replace(RetrievalConfig(), coverage_rerank_weight=0.5),
+    )
+    assert reranked["mrr_at_5"] > base["mrr_at_5"] + 0.05
+    for family in ("semantic", "episodic", "procedural"):
+        key = f"recall_at_5_{family}"
+        assert reranked[key] >= base[key]
+
+
+def test_scaffolded_project_config_does_not_override_global_rerank_weight(tmp_path: Path):
+    """A new project's generated config must not pin coverage_rerank_weight to 0."""
+    from agent_memory.config import ensure_scope_layout
+
+    ensure_scope_layout(tmp_path / "scope")
+    assert "coverage_rerank_weight" not in (tmp_path / "scope" / "config.yaml").read_text()
