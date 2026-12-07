@@ -7,6 +7,9 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- **Benchmark per-tag recall and MRR@5**: `run_eval` reports
+  `recall_at_5_by_tag` and `mrr_at_5`; the scorecard prints the pack's per-tag
+  table (reported, not gated).
 - **Abstention benchmark**: the eval pack gains 8 unanswerable `intent: abstain`
   turns; `run_eval(min_coverage=...)` reports `abstention_rate`, and the
   benchmark scorecard prints a `--min-coverage` sweep (reported, not gated).

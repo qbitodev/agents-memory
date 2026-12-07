@@ -339,6 +339,9 @@ benchmark gaps in `benchmarks/results/external_benchmarks.md`, and the
 - **M5 Adaptive RRF k** and **M4 rerank leg** as benchmark experiments.
 - Grow the fixture corpus beyond 40 records/24 queries so deltas are
   statistically meaningful; track per-category metrics in the eval gate.
+  Per-tag Recall@5 and MRR@5 are now reported by `benchmarks/run_benchmark.py`;
+  Recall@5 is saturated at 1.00, so MRR@5 (0.90 on the pack) is the signal to
+  compare retrieval experiments against.
 - Exit: any retrieval change must improve or hold per-category metrics and
   stay under the p95 latency target (75 ms).
 
