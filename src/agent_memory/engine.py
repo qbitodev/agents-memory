@@ -8,6 +8,7 @@ from dataclasses import replace as dataclass_replace
 from pathlib import Path
 from typing import Any, Literal
 
+from agent_memory.abstention import apply_abstention, validate_min_coverage
 from agent_memory.category_index import category_namespace
 from agent_memory.config import (
     MemoryConfig,
@@ -160,22 +161,25 @@ class MemoryEngine:
         include_archived: bool = False,
         filters: Any = None,
         category: str | None = None,
+        min_coverage: float | None = None,
     ) -> list[SearchResult]:
+        validate_min_coverage(min_coverage)
         with trace_context("engine.search", query_len=len(query), scope=scope or "all"):
             record_analytics_event("memory.search", {"scope": scope or "all", "type": type_filter})
             stores = self.active_stores(scope=scope)
-            return hybrid_search(
+            results = hybrid_search(
                 query=query,
                 stores=stores,
                 config=self.config.retrieval,
                 embedding_provider=self.embedding_provider,
                 type_filter=type_filter,
-                limit=limit,
+                limit=limit if min_coverage is None else max(limit * 3, 30),
                 as_of=as_of,
                 include_archived=include_archived,
                 filters=filters,
                 category=category,
             )
+            return apply_abstention(results, query, min_coverage)[: max(1, limit)]
 
     def search_formatted(
         self,
@@ -189,6 +193,7 @@ class MemoryEngine:
         tier: DisclosureTier | None = None,
         filters: Any = None,
         category: str | None = None,
+        min_coverage: float | None = None,
     ) -> str:
         results = self.search(
             query=query,
@@ -199,6 +204,7 @@ class MemoryEngine:
             include_archived=include_archived,
             filters=filters,
             category=category,
+            min_coverage=min_coverage,
         )
         budget = max_tokens or self.config.retrieval.auto_recall_budget_tokens
         return format_results_within_budget(
