@@ -294,9 +294,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
         if not target_id:
             print(json.dumps({"deleted": False, "error": "missing_id"}, indent=2))
             return 1
-        ok = eng.forget(target_id)
-        print(json.dumps({"id": target_id, "deleted": ok}, indent=2))
-        return 0 if ok else 1
+        erased = eng.erase(target_id, reason=args.reason, agent="cli")
+        print(json.dumps(erased, indent=2))
+        return 0 if erased["deleted"] else 1
 
     if args.command == "dispute":
         target_id = args.id or args.flag_id

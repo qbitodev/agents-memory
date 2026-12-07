@@ -249,6 +249,7 @@ forbidden_modules = [
     "agent_memory.category_index",
     "agent_memory.cli",
     "agent_memory.config",
+    "agent_memory.erasure",
     "agent_memory.consolidate",
     "agent_memory.core_ownership",
     "agent_memory.correction_surface",

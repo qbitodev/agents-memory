@@ -290,11 +290,10 @@ def memory_correct(
 
 
 @mcp.tool()
-def memory_forget(id: str) -> str:
-    """Delete a memory record by ID from both the markdown store and SQLite index."""
+def memory_forget(id: str, reason: str | None = None) -> str:
+    """Delete a memory record by ID from both the markdown store and SQLite index, appending a content-free erasure receipt to receipts/erasures.jsonl."""
     eng = _engine()
-    deleted = eng.forget(id)
-    return json.dumps({"id": id, "deleted": deleted})
+    return json.dumps(eng.erase(id, reason=reason, agent="mcp"))
 
 
 @mcp.tool()

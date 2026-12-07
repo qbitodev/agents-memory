@@ -37,6 +37,11 @@ from agent_memory.disclosure import (
     validate_memory_id,
 )
 from agent_memory.embeddings import get_embedding_provider
+from agent_memory.erasure import (
+    append_erasure_receipt,
+    build_erasure_receipt,
+    prepare_receipts_path,
+)
 from agent_memory.graph_surface import inspect_memory_graph
 from agent_memory.grep_surface import MAX_RESULTS, grep_memories
 from agent_memory.logging import record_analytics_event, trace_context
@@ -553,11 +558,38 @@ class MemoryEngine:
             trust=trust,
         )
 
-    def forget(self, memory_id: str) -> bool:
+    def forget(self, memory_id: str, *, reason: str | None = None, agent: str = "cli") -> bool:
+        return bool(self.erase(memory_id, reason=reason, agent=agent)["deleted"])
+
+    def erase(
+        self, memory_id: str, *, reason: str | None = None, agent: str = "cli"
+    ) -> dict[str, Any]:
+        """Delete ``memory_id`` and append a content-free erasure receipt to its scope."""
         for store in self.active_stores():
+            record = store.get_record(memory_id)
+            if record is None:
+                continue
+            receipt = build_erasure_receipt(record, reason=reason, agent=agent)
+            prepare_receipts_path(store.scope_dir)
+            rel_path = record.rel_path or store.target_rel_path(record)
+            markdown = store.scope_dir / rel_path
+            shared_file = (
+                store.conn.execute(
+                    "SELECT 1 FROM memories WHERE rel_path = ? AND id != ?", (rel_path, memory_id)
+                ).fetchone()
+                is not None
+            )
             if store.delete_record(memory_id):
-                return True
-        return False
+                if markdown.exists() and not shared_file:
+                    return {
+                        "id": memory_id,
+                        "deleted": False,
+                        "error": "markdown_not_removed",
+                        "path": str(markdown),
+                    }
+                append_erasure_receipt(store.scope_dir, receipt)
+                return {"id": memory_id, "deleted": True, "receipt": receipt}
+        return {"id": memory_id, "deleted": False}
 
     def promote(
         self,

@@ -26,6 +26,10 @@ All notable changes to this project are documented here. Format follows
   drop results covering less than fraction `X` (0-1) of the query's terms and
   entities (`abstention.py`), so an empty result is an explicit "nothing
   relevant" answer. Omitting it keeps ranking and output unchanged.
+- **Erasure receipts**: `memory forget` / `memory_forget` append a content-free
+  receipt (id, scope, type, level, status, timestamps, redacted `--reason`)
+  to `<scope>/receipts/erasures.jsonl` and return it. Receipts never hold the
+  summary, body, entities or a digest of the erased memory (`erasure.py`).
 
 ### Fixed
 - Structured transcript redaction no longer replaces ordinary sentences with
