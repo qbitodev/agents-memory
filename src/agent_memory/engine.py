@@ -29,6 +29,7 @@ from agent_memory.consolidate import (
     run_gc,
 )
 from agent_memory.correction_surface import correct_memory
+from agent_memory.dedupe import find_exact_duplicate, split_content
 from agent_memory.disclosure import (
     DisclosureError,
     DisclosureTier,
@@ -398,9 +399,7 @@ class MemoryEngine:
         ttl_policy = validate_ttl_policy(ttl_policy)
         expires_at = validate_expires_at(expires_at)
         store = self.target_store(scope)
-        lines = [ln for ln in content.strip().splitlines() if ln.strip()]
-        summary = lines[0].lstrip("#").strip() if lines else content.strip()
-        body = "\n".join(lines[1:]).strip() if len(lines) > 1 else ""
+        summary, body = split_content(content)
 
         auto_entities, _ = tokenize_entities_and_terms(content)
         merged_entities = list(dict.fromkeys([*(entities or []), *auto_entities]))
@@ -475,6 +474,25 @@ class MemoryEngine:
         record_analytics_event("memory.add", {"type": type, "scope": store.scope})
         saved = store.upsert_record(rec)
         return saved if isinstance(saved, MemoryRecord) else rec
+
+    def find_duplicate(
+        self,
+        content: str,
+        type: MemoryType = "semantic",
+        scope: MemoryScope = "project",
+        *,
+        expires_at: str | None = None,
+        ttl_policy: str | None = None,
+    ) -> MemoryRecord | None:
+        """Return an eligible exact duplicate of ``content`` in ``scope``.
+
+        Only permanent writes collapse onto permanent records; skills and
+        TTL-bound writes never match.
+        """
+        if type == "procedural" or expires_at or (ttl_policy or "permanent") != "permanent":
+            return None
+        summary, body = split_content(content)
+        return find_exact_duplicate(self.target_store(scope), type, summary, body)
 
     def correct(
         self,

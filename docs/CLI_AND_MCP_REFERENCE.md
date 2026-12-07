@@ -10,7 +10,7 @@ arguments are described in the subcommand help (`memory <command> --help`).
 | Subcommand | Description | Options |
 | --- | --- | --- |
 | `memory adapter-config` | Generate MCP and hook config for an agent | — |
-| `memory add` | Explicitly add a memory | `--type`, `--scope`, `--confidence`, `--trust`, `--entity`, `--category`, `--metadata`, `--expires-at`, `--ttl`, `--agent`, `--session-id` |
+| `memory add` | Explicitly add a memory | `--type`, `--scope`, `--confidence`, `--trust`, `--entity`, `--category`, `--metadata`, `--expires-at`, `--ttl`, `--agent`, `--session-id`, `--allow-duplicate` |
 | `memory categories` | List the derived category namespace, optionally scoped to a subtree | `--scope` |
 | `memory consolidate` | Run L1 extraction on a session transcript | `--session-id`, `--agent`, `--scope`, `--atoms-json`, `--telemetry-json`, `--open-loops-json`, `--open-loop`, `--schema-only` |
 | `memory correct` | Amend a memory in place or supersede it with a new ID | `--mode`, `--scope`, `--summary`, `--body`, `--entity`, `--category`, `--metadata`, `--reason`, `--actor`, `--agent`, `--session-id`, `--trust` |
@@ -51,7 +51,7 @@ start the same stdio server.
 
 | Tool Name | Summary | Parameters |
 | --- | --- | --- |
-| `memory_add` | Explicitly store a memory record (user-stated indexes as verified; agent-inferred indexes as provisional or stages skills). ``trust`` (user or verified_agent) is a provenance claim, not authentication, and never bypasses poisoning scanning: scanner-positive payloads are returned with status ``staged``. | `agent`, `categories`, `confidence`, `content`*, `entities`, `expires_at`, `metadata`, `scope`, `session_id`, `trust`, `ttl_policy`, `type` |
+| `memory_add` | Explicitly store a memory record. An active memory with identical content (whitespace/case-insensitive) in the same scope and type is reused and returned with ``duplicate: true`` unless ``allow_duplicate`` is set (user-stated indexes as verified; agent-inferred indexes as provisional or stages skills). ``trust`` (user or verified_agent) is a provenance claim, not authentication, and never bypasses poisoning scanning: scanner-positive payloads are returned with status ``staged``. | `agent`, `allow_duplicate`, `categories`, `confidence`, `content`*, `entities`, `expires_at`, `metadata`, `scope`, `session_id`, `trust`, `ttl_policy`, `type` |
 | `memory_consolidate` | Dual-mode L1 session consolidation. Call with no atoms to receive the extraction schema/prompt, or pass extracted atoms + telemetry to ingest them. | `agent`, `atoms`, `atoms_json`, `open_loops`, `scope`, `session_id`, `telemetry` |
 | `memory_correct` | Correct an existing memory by exact ID or uniquely resolving query. ``amend`` keeps the ID and appends canonical history; ``supersede`` creates a new ID and retires the predecessor only when the replacement is accepted. Ambiguous queries, cross-scope ID collisions and missing explicit project scopes fail without mutation. Verified/core/suspicious changes become pending proposals for ``memory_review``. ``trust`` never upgrades the target's provenance. | `actor`, `agent`, `body`, `categories`, `content`, `entities`, `metadata`, `mode`, `reason`, `scope`, `session_id`, `summary`, `target`*, `trust` |
 | `memory_dispute` | Challenge an inaccurate or harmful memory -> demotes it immediately to staging for human review. | `id`*, `reason`* |

@@ -288,6 +288,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 **Owned files:**
 - `src/agent_memory/engine.py` (High-level `MemoryEngine` unifying `project_store` + `global_store` + all MCP/CLI operations + `explain(memory_id)`)
 - `src/agent_memory/abstention.py` (Opt-in query-coverage abstention behind `memory search --min-coverage` / `memory_search(min_coverage=...)`)
+- `src/agent_memory/dedupe.py` (Exact-duplicate detection reused by `memory add` / `memory_add`)
 - `src/agent_memory/erasure.py` (Content-free erasure receipts appended by `MemoryEngine.erase` / `memory forget`)
 - `src/agent_memory/remote_sync.py` (Git-based multi-machine sync behind `MemoryEngine.remote_sync` / `memory remote-sync`)
 - `src/agent_memory/mcp_server.py` (MCP stdio server exposing `memory_search`, `memory_recall`, `memory_add`, `memory_correct`, `memory_forget`, `memory_dispute`, `memory_promote`, `memory_consolidate`, `memory_review`, `memory_edit`, `memory_search_replace`, `memory_grep`)

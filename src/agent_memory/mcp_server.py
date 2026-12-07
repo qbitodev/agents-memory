@@ -216,11 +216,19 @@ def memory_add(
     session_id: str = "mcp",
     agent: str = "mcp",
     trust: Literal["user", "verified_agent"] = "user",
+    allow_duplicate: bool = False,
 ) -> str:
-    """Explicitly store a memory record (user-stated indexes as verified; agent-inferred indexes as provisional or stages skills). ``trust`` (user or verified_agent) is a provenance claim, not authentication, and never bypasses poisoning scanning: scanner-positive payloads are returned with status ``staged``."""
+    """Explicitly store a memory record. An active memory with identical content (whitespace/case-insensitive) in the same scope and type is reused and returned with ``duplicate: true`` unless ``allow_duplicate`` is set (user-stated indexes as verified; agent-inferred indexes as provisional or stages skills). ``trust`` (user or verified_agent) is a provenance claim, not authentication, and never bypasses poisoning scanning: scanner-positive payloads are returned with status ``staged``."""
     eng = _engine()
+    duplicate = (
+        None
+        if allow_duplicate
+        else eng.find_duplicate(
+            content, type=type, scope=scope, expires_at=expires_at, ttl_policy=ttl_policy
+        )
+    )
     try:
-        rec = eng.add(
+        rec = duplicate or eng.add(
             content=content,
             type=type,
             scope=scope,
@@ -246,6 +254,7 @@ def memory_add(
             "trust": rec.source.trust,
             "quarantined": rec.is_quarantined,
             "security_findings": [dict(item) for item in (rec.security_findings or [])],
+            "duplicate": duplicate is not None,
         },
         indent=2,
     )
