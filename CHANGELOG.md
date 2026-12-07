@@ -7,6 +7,33 @@ All notable changes to this project are documented here. Format follows
 ## [Unreleased]
 
 ### Added
+- **Opt-in coverage rerank**: `retrieval.coverage_rerank_weight` (default 0)
+  multiplies fused scores by `1 + w * query_coverage`. At 0.5, pack MRR@5
+  rises from 0.84 to 0.97 (see `benchmarks/results/coverage-rerank.md`).
+- **Hard benchmark cases**: 12 `hard` pack turns (terse, typo, vocabulary
+  mismatch) over existing records; pack MRR@5 drops 0.90 -> 0.84 and
+  procedural Recall@5 to 0.94, so retrieval experiments have headroom.
+- **RRF k sweep**: `benchmarks/rrf_k_sweep.py` and
+  `benchmarks/results/rrf-k-sweep.md` measure the MRR@5 / Precision@5
+  trade-off of RRF `k` (default unchanged).
+- **Benchmark per-tag recall and MRR@5**: `run_eval` reports
+  `recall_at_5_by_tag` and `mrr_at_5`; the scorecard prints the pack's per-tag
+  table (reported, not gated).
+- **Abstention benchmark**: the eval pack gains 8 unanswerable `intent: abstain`
+  turns; `run_eval(min_coverage=...)` reports `abstention_rate`, and the
+  benchmark scorecard prints a `--min-coverage` sweep (reported, not gated).
+- **Search abstention**: `memory search --min-coverage X` and `memory_search(min_coverage=X)`
+  drop results covering less than fraction `X` (0-1) of the query's terms and
+  entities (`abstention.py`), so an empty result is an explicit "nothing
+  relevant" answer. Omitting it keeps ranking and output unchanged.
+- **Erasure receipts**: `memory forget` / `memory_forget` append a content-free
+  receipt (id, scope, type, level, status, timestamps, redacted `--reason`)
+  to `<scope>/receipts/erasures.jsonl` and return it. Receipts never hold the
+  summary, body, entities or a digest of the erased memory (`erasure.py`).
+- **`outline` disclosure tier**: `--tier outline` on `search`/`recall` (and the
+  MCP `tier` argument) returns the body's Markdown heading structure — level,
+  text and 1-based content line number for `memory_get` slicing — without any
+  body prose. Headings inside fenced code are ignored; at most 40 are listed.
 - **Stateful invariant machine**: a Hypothesis `RuleBasedStateMachine`
   (`tests/test_stateful_machine.py`) drives random add/correct/dispute/forget/
   hand-edit/delete/gc/export-import sequences and checks every invariant law
@@ -44,6 +71,9 @@ All notable changes to this project are documented here. Format follows
   `created_at` tie order.
 
 ### Changed
+- **Per-channel candidate floor 30 -> 60** in `hybrid_search`: pack
+  Precision@5 rises from 0.76 to 0.80 with MRR@5 and recall unchanged and
+  about 5 ms more p95 (`benchmarks/results/candidate-pool.md`).
 - `MemoryEngine.remote_sync` delegates to the new `remote_sync` module, bringing
   `engine.py` back under the 1200-line gate.
 - Test suite pruned from 776 to 379 cases, keeping per-test coverage-unique

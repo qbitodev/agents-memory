@@ -45,6 +45,7 @@ class RetrievalConfig:
     proactive_budget_tokens: int = 1500
     auto_recall_budget_tokens: int = 800
     rrf_k: int = 60
+    coverage_rerank_weight: float = 0.0
     l2_merge_cosine_threshold: float = 0.88
     l2_merge_jaccard_threshold: float = 0.75
     l3_promotion_recall_threshold: int = 3
@@ -280,6 +281,7 @@ def load_config(
             proactive_budget_tokens=int(ret_raw.get("proactive_budget_tokens", 1500)),
             auto_recall_budget_tokens=int(ret_raw.get("auto_recall_budget_tokens", 800)),
             rrf_k=int(ret_raw.get("rrf_k", 60)),
+            coverage_rerank_weight=max(0.0, float(ret_raw.get("coverage_rerank_weight", 0.0))),
             l2_merge_cosine_threshold=float(ret_raw.get("l2_merge_cosine_threshold", 0.88)),
             l2_merge_jaccard_threshold=float(ret_raw.get("l2_merge_jaccard_threshold", 0.75)),
             l3_promotion_recall_threshold=int(ret_raw.get("l3_promotion_recall_threshold", 3)),

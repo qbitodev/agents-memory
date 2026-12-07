@@ -254,7 +254,9 @@ def test_cli_workflow_end_to_end(wire: dict) -> None:
     synced = run_cli(wire, "sync")
     assert {"added", "updated", "removed"} <= set(synced["project"])
 
-    assert run_cli(wire, "forget", rec["id"]) == {"id": rec["id"], "deleted": True}
+    forgotten = run_cli(wire, "forget", rec["id"])
+    assert (forgotten["id"], forgotten["deleted"]) == (rec["id"], True)
+    assert forgotten["receipt"]["memory_id"] == rec["id"]
 
 
 def test_cli_and_mcp_add_validate_ttl_and_expiry(

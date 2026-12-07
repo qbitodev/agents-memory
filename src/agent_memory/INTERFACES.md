@@ -148,7 +148,7 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `src/agent_memory/history.py` selects the revision valid at an `as_of` instant using half-open intervals; historical search scans canonical records rather than current FTS/vector candidates and never exposes pending proposals.
 
 ### Contract for `src/agent_memory/disclosure.py`
-- `DisclosureTier = Literal["l0", "l1", "l2"]`; `parse_disclosure_tier(value) -> DisclosureTier | None` raises `DisclosureError("invalid_tier")` for anything else and returns `None` when omitted. Tiers are separate from the record's `level` (distillation `L0`-`L3`) and never change eligibility.
+- `DisclosureTier = Literal["l0", "outline", "l1", "l2"]` (`outline` = body heading structure with line numbers, no prose); `parse_disclosure_tier(value) -> DisclosureTier | None` raises `DisclosureError("invalid_tier")` for anything else and returns `None` when omitted. Tiers are separate from the record's `level` (distillation `L0`-`L3`) and never change eligibility.
 - `memory_content_lines(record) -> list[str]`: redacted canonical content (summary + body, no frontmatter), split into lines. `derive_line_count(record)` and `derive_abstract(record) -> (text, truncated)` are read-time derivations from that content/summary; they never rewrite the Markdown.
 - `project_record(record, tier) -> dict`: shared `l0`/`l1`/`l2` projection. `l0` has identity plus a bounded abstract and no body; `l1` adds a deterministic overview bounded to 12 lines / 600 characters, `truncated`, `total_lines`, entities (`ENTITY_LIMIT = 20`) and authored anchors (`ANCHOR_LIMIT = 20`, IDs/relations only); `l2` adds the full selected redacted `content`. The projection never includes `revisions`, `pending_amendment`, `links` or `evolution`.
 - `format_memory_record(record, tier, project_name=None) -> str` and `project_search_results(results, tier) -> list[dict]`: the text and JSON/MCP projections used across the CLI and MCP surfaces. `retrieval.format_results_within_budget(..., tier=None)` keeps its legacy output when the tier is omitted.
@@ -287,7 +287,9 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 ## Lead Agent (`lead`)
 **Owned files:**
 - `src/agent_memory/engine.py` (High-level `MemoryEngine` unifying `project_store` + `global_store` + all MCP/CLI operations + `explain(memory_id)`)
+- `src/agent_memory/abstention.py` (Opt-in query-coverage abstention behind `memory search --min-coverage` / `memory_search(min_coverage=...)`)
 - `src/agent_memory/dedupe.py` (Exact-duplicate detection reused by `memory add` / `memory_add`)
+- `src/agent_memory/erasure.py` (Content-free erasure receipts appended by `MemoryEngine.erase` / `memory forget`)
 - `src/agent_memory/portable.py` (Redacted JSONL export/import bundle format for `memory export` / `memory import`)
 - `src/agent_memory/stats.py` (Read-only vault statistics for `memory stats` / `memory_stats`)
 - `src/agent_memory/remote_sync.py` (Git-based multi-machine sync behind `MemoryEngine.remote_sync` / `memory remote-sync`)
