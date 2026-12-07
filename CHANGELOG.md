@@ -34,6 +34,13 @@ All notable changes to this project are documented here. Format follows
   MCP `tier` argument) returns the body's Markdown heading structure — level,
   text and 1-based content line number for `memory_get` slicing — without any
   body prose. Headings inside fenced code are ignored; at most 40 are listed.
+- **Export/import bundles**: `memory export [--scope] [--output]` /
+  `memory_export` write a redacted JSONL bundle (header + one eligible memory
+  per line); `memory import BUNDLE [--scope]` / `memory_import` re-add each
+  entry through the normal add path, so redaction, ingress scanning and
+  exact-duplicate collapse run again. Imported records carry `untrusted`
+  provenance, `verified` confidence is downgraded to `user-stated`, and
+  imported skills always arrive as staged proposals (`portable.py`).
 - **Duplicate collapse on add**: `memory add` and `memory_add` reuse an active
   memory of the same type and scope whose redacted summary and body match
   exactly (whitespace- and case-insensitive) and return it with

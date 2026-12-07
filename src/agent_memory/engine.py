@@ -59,6 +59,7 @@ from agent_memory.models import (
     TrustLevel,
     generate_memory_id,
 )
+from agent_memory.portable import export_lines, parse_bundle
 from agent_memory.remote_sync import remote_sync
 from agent_memory.retrieval import (
     build_session_start_bundle,
@@ -74,7 +75,7 @@ from agent_memory.security import (
 )
 from agent_memory.skills import auto_evolve_skills_from_turns, create_skill, evolve_skill
 from agent_memory.store import ScopeStore, tokenize_entities_and_terms
-from agent_memory.ttl import validate_expires_at, validate_ttl_policy
+from agent_memory.ttl import TTLValidationError, validate_expires_at, validate_ttl_policy
 
 
 class MemoryEngine:
@@ -493,6 +494,69 @@ class MemoryEngine:
             return None
         summary, body = split_content(content)
         return find_exact_duplicate(self.target_store(scope), type, summary, body)
+
+    def export_bundle(self, scope: MemoryScope | Literal["all"] = "all") -> str:
+        """Return a redacted JSONL bundle of the eligible records in ``scope``."""
+        if scope == "project" and self.project_store is None:
+            raise ValueError("project scope unavailable")
+        records: list[MemoryRecord] = []
+        for store in self.active_stores(scope):
+            try:
+                store.sync()
+            except (OSError, UnicodeDecodeError):
+                # One unreadable file must not block exporting the indexed rest.
+                pass
+            records.extend(store.list_records())
+        records.sort(key=lambda r: (r.created_at, r.id))
+        return "\n".join(export_lines(records)) + "\n"
+
+    def import_bundle(
+        self, text: str, *, scope: MemoryScope | None = None, agent: str = "import"
+    ) -> dict[str, Any]:
+        """Re-add every bundle entry through :meth:`add` (redacted, scanned, deduplicated).
+
+        Imported records carry ``untrusted`` provenance. ``scope`` overrides each
+        entry's own scope. Raises ``ValueError`` for an invalid bundle header.
+        """
+        if scope == "project" and self.project_store is None:
+            raise ValueError("project scope unavailable")
+        entries, rejected = parse_bundle(text)
+        imported: list[dict[str, Any]] = []
+        duplicates: list[str] = []
+        for entry in entries:
+            line = entry.pop("line")
+            target: MemoryScope = scope or entry.pop("scope")
+            entry.pop("scope", None)
+            existing = self.find_duplicate(
+                entry["content"],
+                type=entry["type"],
+                scope=target,
+                expires_at=entry["expires_at"],
+                ttl_policy=entry["ttl_policy"],
+            )
+            if existing is not None:
+                duplicates.append(existing.id)
+                continue
+            try:
+                rec = self.add(
+                    **entry, scope=target, agent=agent, session_id="import", trust="untrusted"
+                )
+            except TTLValidationError as exc:
+                rejected.append({"line": line, "error": f"{exc.field}: {exc.detail}"})
+                continue
+            imported.append(
+                {
+                    "id": rec.id,
+                    "scope": rec.scope,
+                    "status": rec.status,
+                    "quarantined": rec.is_quarantined,
+                }
+            )
+        return {
+            "imported": imported,
+            "duplicates": duplicates,
+            "rejected": sorted(rejected, key=lambda item: item["line"]),
+        }
 
     def correct(
         self,

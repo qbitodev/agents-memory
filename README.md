@@ -258,6 +258,8 @@ The CLI has exactly 30 subcommands:
 | 28 | `memory doctor [--fix]` | Read-only six-category diagnosis and conservative derived-only repair |
 | 29 | `memory categories [prefix]` | List the category tree with direct and subtree counts |
 | 30 | `memory grep <pattern>` | Literal or regex search over the canonical Markdown, no index |
+| 31 | `memory export [--scope] [--output]` | Write a redacted JSONL bundle of active memories |
+| 32 | `memory import <bundle> [--scope]` | Re-add a bundle through the add path (redacted, scanned, deduplicated) |
 
 ### `memory search <query>`
 
