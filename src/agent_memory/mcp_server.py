@@ -7,7 +7,7 @@ import contextlib
 import json
 import os
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Final, Literal
 
 from mcp.server.mcpserver import MCPServer as _MCPServerClass
 
@@ -470,6 +470,47 @@ def memory_grep(
         limit=limit,
         context=context,
     )
+    return json.dumps(result, indent=2, default=str)
+
+
+_QUARANTINE_WITHHELD: Final = ("summary", "transcript_turn", "drill_down")
+
+
+@mcp.tool()
+def memory_explain(id: str) -> str:
+    """Explain one memory: provenance, security findings, supersession chain, recall counts, heat, staleness and the source transcript turn. For a quarantined record the summary and transcript excerpts are withheld so a poisoned payload never reaches the agent context."""
+    info = _engine().explain(id)
+    if info is None:
+        return json.dumps({"id": id, "error": "not_found"})
+    if info.get("quarantined"):
+        info = {k: v for k, v in info.items() if k not in _QUARANTINE_WITHHELD}
+        info["withheld"] = list(_QUARANTINE_WITHHELD)
+    return json.dumps(info, indent=2, default=str)
+
+
+@mcp.tool()
+def memory_graph(
+    id: str | None = None,
+    scope: Literal["project", "global", "all"] = "all",
+    direction: Literal["in", "out", "both"] = "both",
+) -> str:
+    """Inspect derived memory-link edges (read-only): with ``id``, that record's scoped edges in ``direction`` plus automatic neighbors and dangling authored links; without it, a scope-wide summary."""
+    eng = _engine()
+    result = eng.graph(id, scope=scope, direction=direction)
+    for node in result.get("nodes", []):
+        # Staged nodes are unapproved; their text must not reach the agent context.
+        if node.get("status") == "staged":
+            node.pop("summary", None)
+            node["withheld"] = ["summary"]
+    return json.dumps(result, indent=2, default=str)
+
+
+@mcp.tool()
+def memory_categories(
+    prefix: str | None = None, scope: Literal["project", "global", "all"] = "all"
+) -> str:
+    """List the category tree (optionally the subtree under ``prefix``) with direct and subtree record counts. Read-only."""
+    result = _engine().categories(prefix, scope=scope)
     return json.dumps(result, indent=2, default=str)
 
 
