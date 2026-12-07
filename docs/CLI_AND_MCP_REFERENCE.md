@@ -20,7 +20,7 @@ arguments are described in the subcommand help (`memory <command> --help`).
 | `memory eval` | Run evaluation benchmark suite | `--fixtures` |
 | `memory evolve-skill` | Stage or apply a self-healing v+1 skill patch with pitfalls | `--pitfall`, `--steps`, `--auto-approve`, `--scope` |
 | `memory explain` | Show provenance and supersession chain for a memory | `--id` |
-| `memory forget` | Delete a memory by ID | `--id` |
+| `memory forget` | Delete a memory by ID | `--id`, `--reason` |
 | `memory gc` | Run decay archival and transcript rotation | `--days` |
 | `memory graph` | Inspect scoped memory-link edges, automatic neighbors and dangling links | `--id`, `--scope`, `--direction`, `--record-recommendations` |
 | `memory grep` | Search canonical memory Markdown for a literal or regex pattern | `--scope`, `--regex`, `--ignore-case`, `--context`, `--limit` |
@@ -32,7 +32,7 @@ arguments are described in the subcommand help (`memory <command> --help`).
 | `memory recall` | Recall all memories for an entity | `--limit`, `--tier` |
 | `memory remote-sync` | Git-based multi-machine sync for canonical Markdown memories + SQLite rebuild | `--scope`, `--remote`, `--branch`, `--remote-url`, `--init`, `-m/--message`, `--no-pull`, `--no-push` |
 | `memory review` | List, approve, or reject pending staging items | `--action`, `--id`, `--core/--promote-to-core`, `--scope` |
-| `memory search` | Hybrid retrieval across project and global memories | `--type`, `--scope`, `--limit`, `--as-of`, `--filter`, `--category`, `--include-archived`, `--tier` |
+| `memory search` | Hybrid retrieval across project and global memories | `--type`, `--scope`, `--limit`, `--as-of`, `--filter`, `--category`, `--min-coverage`, `--include-archived`, `--tier` |
 | `memory session-start` | Generate stratified session-start memory bundle | `--file`, `--task`, `--budget` |
 | `memory snapshot` | Create, list, diff and safely restore scoped canonical snapshots | — |
 | `memory snapshot create` | Publish an immutable canonical snapshot | `--scope`, `--reason` |
@@ -56,10 +56,10 @@ start the same stdio server.
 | `memory_correct` | Correct an existing memory by exact ID or uniquely resolving query. ``amend`` keeps the ID and appends canonical history; ``supersede`` creates a new ID and retires the predecessor only when the replacement is accepted. Ambiguous queries, cross-scope ID collisions and missing explicit project scopes fail without mutation. Verified/core/suspicious changes become pending proposals for ``memory_review``. ``trust`` never upgrades the target's provenance. | `actor`, `agent`, `body`, `categories`, `content`, `entities`, `metadata`, `mode`, `reason`, `scope`, `session_id`, `summary`, `target`*, `trust` |
 | `memory_dispute` | Challenge an inaccurate or harmful memory -> demotes it immediately to staging for human review. | `id`*, `reason`* |
 | `memory_edit` | Patch an existing memory record: summary, body, entities, categories and/or metadata. | `actor`, `agent`, `body`, `categories`, `entities`, `metadata`, `reason`, `scope`, `session_id`, `summary`, `target`*, `trust` |
-| `memory_forget` | Delete a memory record by ID from both the markdown store and SQLite index. | `id`* |
+| `memory_forget` | Delete a memory record by ID from both the markdown store and SQLite index, appending a content-free erasure receipt to receipts/erasures.jsonl. | `id`*, `reason` |
 | `memory_grep` | Search canonical memory Markdown for a literal (or regex) pattern. | `context`, `ignore_case`, `limit`, `pattern`*, `regex`, `scope` |
 | `memory_promote` | Move or copy a memory record between project and global scopes. | `copy`, `id`*, `to_scope` |
 | `memory_recall` | Retrieve active memories for an entity, or explicitly slice one memory's content, or drill into raw L0 transcript turns. | `context_turns`, `drill_down_id`, `end_line`, `entity`, `limit`, `memory_content`, `scope`, `start_line`, `tier` |
 | `memory_review` | List, approve, or reject pending candidate memories in staging/ or pending same-ID amendment proposals. | `action`, `id`, `promote_to_core`, `scope` |
-| `memory_search` | Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). ``category`` scopes the search to one category subtree (``auth`` covers ``auth/oauth``) and is resolved before ranking; an unknown path matches nothing. | `as_of`, `category`, `filters`, `include_archived`, `limit`, `query`*, `scope`, `tier`, `type` |
+| `memory_search` | Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). ``category`` scopes the search to one category subtree (``auth`` covers ``auth/oauth``) and is resolved before ranking; an unknown path matches nothing. ``min_coverage`` (0-1) abstains from results covering less than that fraction of the query's terms. | `as_of`, `category`, `filters`, `include_archived`, `limit`, `min_coverage`, `query`*, `scope`, `tier`, `type` |
 | `memory_search_replace` | Find and replace a literal pattern inside the body of one memory record. | `actor`, `agent`, `reason`, `replace_text`*, `scope`, `search_pattern`*, `session_id`, `target`*, `trust` |
