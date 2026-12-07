@@ -39,6 +39,7 @@ MCP_TOOLS = {
     "memory_dispute",
     "memory_export",
     "memory_import",
+    "memory_stats",
     "memory_promote",
     "memory_consolidate",
     "memory_edit",

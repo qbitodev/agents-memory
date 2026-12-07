@@ -197,6 +197,18 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
         help="Reason recorded (redacted) in the content-free erasure receipt",
     )
 
+    # stats
+    p_stats = sub.add_parser(
+        "stats", parents=[sub_common], help="Counts, lifecycle health and recall telemetry"
+    )
+    p_stats.add_argument("--scope", choices=["project", "global", "all"], default="all")
+    p_stats.add_argument(
+        "--stale-days",
+        type=int,
+        default=90,
+        help="Active records not recalled (or created) within N days count as stale",
+    )
+
     # export / import
     p_export = sub.add_parser(
         "export", parents=[sub_common], help="Write a redacted JSONL bundle of active memories"

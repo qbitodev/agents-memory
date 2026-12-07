@@ -41,6 +41,7 @@ arguments are described in the subcommand help (`memory <command> --help`).
 | `memory snapshot diff` | Compare a snapshot with current state or another snapshot (read-only) | `--against`, `--scope` |
 | `memory snapshot list` | List published snapshots (read-only) | `--scope` |
 | `memory snapshot restore` | Preview or apply a snapshot restore with a mandatory safety backup | `--scope`, `--preview/--dry-run`, `--reason` |
+| `memory stats` | Counts, lifecycle health and recall telemetry | `--scope`, `--stale-days` |
 | `memory sync` | Reconcile markdown files with SQLite index | `--rebuild` |
 | `memory telemetry` | Record recall outcome telemetry (used, ignored, harmful) | `--session-id`, `--scope`, `--used`, `--ignored`, `--harmful`, `--telemetry-json` |
 | `memory uninstall` | Remove Agent Memory MCP server and hooks from agent configs | `--agents`, `--no-hooks`, `--include-missing`, `--dry-run`, `--rules` |
@@ -67,3 +68,4 @@ start the same stdio server.
 | `memory_review` | List, approve, or reject pending candidate memories in staging/ or pending same-ID amendment proposals. | `action`, `id`, `promote_to_core`, `scope` |
 | `memory_search` | Hybrid search across project and global agent memories (FTS5 + local vectors + entity graph). ``category`` scopes the search to one category subtree (``auth`` covers ``auth/oauth``) and is resolved before ranking; an unknown path matches nothing. ``min_coverage`` (0-1) abstains from results covering less than that fraction of the query's terms. | `as_of`, `category`, `filters`, `include_archived`, `limit`, `min_coverage`, `query`*, `scope`, `tier`, `type` |
 | `memory_search_replace` | Find and replace a literal pattern inside the body of one memory record. | `actor`, `agent`, `reason`, `replace_text`*, `scope`, `search_pattern`*, `session_id`, `target`*, `trust` |
+| `memory_stats` | Read-only vault statistics per scope: counts by type/level/status/top-level category, expired/stale/staged health counts, and recall telemetry (used/ignored/harmful, used_rate). | `scope`, `stale_days` |

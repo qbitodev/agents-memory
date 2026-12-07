@@ -283,6 +283,7 @@ forbidden_modules = [
     "agent_memory.skill_sidecars",
     "agent_memory.skills",
     "agent_memory.snapshots",
+    "agent_memory.stats",
     "agent_memory.steering",
     "agent_memory.store",
     "agent_memory.ttl",
