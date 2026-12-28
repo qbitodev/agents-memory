@@ -1,0 +1,44 @@
+name: platforms
+
+# Cross-platform check for the public mirror: Windows and macOS runners are
+# GitHub-hosted, so this workflow runs on demand and once a week instead of on
+# every push.
+# The per-push self-hosted gate lives in the private repository.
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 5 * * 0"
+
+permissions:
+  contents: read
+
+jobs:
+  platform:
+    name: ${{ matrix.os }} (Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+        python: ["3.12"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+
+      - name: Install (project + dev extras)
+        run: uv sync --python ${{ matrix.python }} --extra dev
+
+      - name: Static checks
+        run: |
+          uv run --python ${{ matrix.python }} ruff check src tests benchmarks examples scripts conformance
+          uv run --python ${{ matrix.python }} ruff format --check src tests benchmarks examples scripts conformance
+          uv run --python ${{ matrix.python }} mypy --strict src/agent_memory
+
+      - name: pytest (coverage gate >= 65% + invariant oracle)
+        run: uv run --python ${{ matrix.python }} python -m pytest

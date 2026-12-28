@@ -21,7 +21,7 @@
 - `src/agent_memory/` — package source (Python 3.11+).
 - `tests/` — flat pytest functions + `invariants.py` oracle (7 laws).
 - `scripts/` — quality gate, docs gen, release, requirements sync, validation.
-- `docs/` — ARCHITECTURE.md, ROADMAP.md, ADAPTERS.md, CLI_AND_MCP_REFERENCE.md, RUNBOOKS.md, MEMORY_PROJECT_COMPARISON.md.
+- `docs/` — ARCHITECTURE.md, ROADMAP.md, ADAPTERS.md, CLI_AND_MCP_REFERENCE.md, RUNBOOKS.md, MEMORY_PROJECT_COMPARISON.md, PLATFORMS.md (OS matrix, per-platform code paths, known limits).
 - `examples/` — demo workflow + hook scripts.
 - `benchmarks/` — eval harness + fixtures + `results/` (measured comparison reports).
 - `conformance/` — development-only cross-project suite (behavioural contract, retrieval benchmark, peer adapters). Not shipped in the wheel; never changes engine behaviour.
@@ -65,6 +65,10 @@ security findings respectively.
 ## Code Conventions & Common Patterns
 
 - Python ≥3.11; `from __future__ import annotations` in every module.
+- Portability: every text write goes through `src/agent_memory/_fsio.py` (UTF-8, LF, atomic
+  replace with a Windows retry) — never bare `Path.write_text`, which writes `os.linesep` and
+  makes the canonical bytes differ per OS. Indexed paths stay POSIX-relative. New file names
+  must be legal on Windows (no reserved device names, no `<>:"|?*`).
 - `snake_case` functions/vars/modules; `PascalCase` classes/dataclasses; `UPPER_SNAKE_CASE` constants.
 - Dataclasses for models (`MemoryRecord`, `SearchResult`, `SessionWorkingState`) with `from_markdown`/`to_markdown` round-trips; Literal type aliases for enums.
 - Markdown is source of truth, SQLite is derived; atomic writes via `tempfile` + `os.replace`.

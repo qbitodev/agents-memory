@@ -69,7 +69,7 @@ pip install -e .              # provides `memory`, `agent-memory`, `agent-memory
 pip install -e ".[vectors]"   # optional: sqlite-vec + fastembed (BAAI/bge-small-en-v1.5, ~33 MB, downloaded once)
 ```
 
-> **Not on PyPI yet** — `pip install agent-memory` is not available; use the checkout above. On Windows the venv binaries are in `.venv\Scripts`, not `.venv/bin`.
+> **Not on PyPI yet** — `pip install agent-memory` is not available; use the checkout above.
 
 Wire your agents in (idempotent, backs up every file it touches):
 
@@ -80,6 +80,27 @@ memory install --check    # per-agent status: installed | partial | missing | br
 ```
 
 `memory install --agents claude-code,codex` limits it; `memory adapter-config <agent>` prints the raw snippet if you prefer to edit configs yourself.
+
+---
+
+## Platforms
+
+**Linux, macOS and Windows.** The store is the same on all three: UTF-8 Markdown
+with LF endings, POSIX-style relative paths in the index, atomic writes. The
+only platform-specific code is where the OS forces it — file locking, the
+detached consolidation worker, hook command quoting, and file names Windows
+refuses.
+
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| `memory` CLI, MCP server, hooks | yes | yes | yes |
+| Quality gate | `./scripts/check_all.sh` | `./scripts/check_all.sh` | `pwsh ./scripts/check_all.ps1` |
+| Verified | Ubuntu 26.04, Py 3.11/3.12/3.13 | macOS 27.2 arm64, Py 3.12 | Windows 11, Py 3.12 |
+
+Details, the per-platform code paths and the known limits (Windows `MAX_PATH`,
+case-insensitive filesystems, symlink tests): [docs/PLATFORMS.md](docs/PLATFORMS.md).
+On Windows the venv binaries live in `.venv\Scripts`, not `.venv/bin`, and the
+hook wrappers are `examples/hooks/*.cmd`.
 
 ---
 
@@ -234,7 +255,7 @@ Reproduce the self-adapter run: `.venv/bin/python -m conformance --adapter agent
 
 ## Honest status
 
-**Works and is tested:** storage, hybrid retrieval, corrections/review gating, quarantine, snapshots, doctor, install/uninstall across nine agents, remote sync, export/import, stats, grep, TTL/gc.
+**Works and is tested:** storage, hybrid retrieval, corrections/review gating, quarantine, snapshots, doctor, install/uninstall across nine agents, remote sync, export/import, stats, grep, TTL/gc. The full gate runs green on Linux, macOS and Windows ([docs/PLATFORMS.md](docs/PLATFORMS.md)).
 
 **Known gaps:**
 
