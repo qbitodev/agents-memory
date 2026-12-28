@@ -345,3 +345,17 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
 - `inspect_rules_text(text)` / `inspect_rules(path)`: classify `absent`, `present` (with the exact marker span), `conflict` (duplicate, unbalanced, reversed or inline markers) or `invalid` (broken symlink, non-file target, invalid UTF-8, unreadable). Inspection never writes.
 - `install_rules(path, *, dry_run=False)` / `uninstall_rules(path, *, dry_run=False)`: replace or remove only the owned span, preserving every outside byte (BOM, CRLF and later user text included). Install appends one block after a separator newline; uninstall removes the block plus its adjoining separator newline. Existing files are backed up to `<name>.agent-memory.bak` before a change; conflicts and invalid targets are refused with no write or backup. Filesystem faults return `invalid` rather than raising.
 - `rules_caveats(agent, path, *, environ=None) -> list[str]`: documentation-backed loader caveats plus filesystem evidence (Codex `AGENTS.override.md` shadowing, MiniMax 32 KiB limit, `AMP_IGNORE_GUIDANCE_FILES`) and the general statement that a written file does not verify loading and no model session is started. `install.py` resolves the nine native paths from its existing fake-home/effective adapter roots and exposes `rules_path`/`rules_status`/`rules_written`/`rules_backup`/`rules_caveats` in install reports and `--check --rules`.
+
+---
+
+## Portable text IO (`_fsio.py`)
+**Owned files:**
+- `src/agent_memory/_fsio.py`
+- `tests/test_portable_io.py`
+
+### Contract for `src/agent_memory/_fsio.py`
+- `TEXT_ENCODING = "utf-8"` and `LINE_ENDING = "\n"`: one canonical encoding and one line ending on every operating system. Python's text mode writes `os.linesep`, which made the same record CRLF on Windows and changed its `file_index.sha256`.
+- `write_text_lf(path, content)`: create the parent directory and write UTF-8 with `newline="\n"`. Used for scope layout files, tool configs, exports, queue payloads, logs and the remote-sync `.gitignore`.
+- `atomic_write_text(path, content, *, mode=None, fsync=False)`: temp file in the destination directory (prefix `.<name>.`, suffix `.tmp`), UTF-8/LF, optional `fsync`, optional POSIX mode, then `replace_atomic`. A failure unlinks the temp file and re-raises. This is the single implementation behind `store._atomic_write_text`, `skills._write_atomic` and `skill_sidecars._atomic_write`.
+- `replace_atomic(tmp_path, path)`: `os.replace` with up to `_REPLACE_ATTEMPTS` retries (linear backoff from `_REPLACE_DELAY_SECONDS`) when Windows raises `PermissionError` because another process holds the destination open; re-raises the last error when every attempt fails. POSIX renames never take the retry path.
+- Foundation layer: `_fsio` imports nothing from `agent_memory`, and `models` may not import it (import-linter contract).
