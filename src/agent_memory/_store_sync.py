@@ -308,10 +308,17 @@ def walk_markdown(self: ScopeStore) -> Iterator[tuple[Path, str]]:
     syncs first.
     """
     memories_root = self.scope_dir / "memories"
+    if memories_root.is_symlink() and not memories_root.resolve().is_relative_to(
+        self.scope_dir.resolve()
+    ):
+        return
     prefix_length = len(self.scope_dir.as_posix().rstrip("/")) + 1
     for sub in self.MEMORY_FOLDERS:
         folder = memories_root / sub
-        if not folder.is_dir():
+        # A canonical folder that is itself a symlink would be walked from its
+        # target: ``os.walk(followlinks=False)`` only refuses to descend into
+        # symlinked *sub*directories of the root it is given.
+        if folder.is_symlink() or not folder.is_dir():
             continue
         found: list[Path] = []
         for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
