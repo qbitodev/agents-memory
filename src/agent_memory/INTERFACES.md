@@ -209,9 +209,10 @@ Shared foundation (already implemented, DO NOT modify unless fixing a bug):
   - Malformed files are skipped with the canonical parser's reason code rather than parsed permissively. `limit` caps matches (and therefore files read); `context` is clamped to `MAX_CONTEXT_LINES = 5`. An empty pattern or an invalid regex raises `ValueError`.
 
 ### Contract for `src/agent_memory/eval_harness.py`
-- `run_eval(fixtures_path: Path | str | None = None) -> dict[str, Any]`:
+- `run_eval(fixtures_path: Path | str | None = None, ..., targets: EvalTargets = DEFAULT_TARGETS) -> dict[str, Any]`:
   - Runs retrieval benchmark over a built-in default fixture suite (at least 10 realistic coding-agent turns across semantic, episodic, and procedural queries) or a user-supplied JSON/YAML fixture file.
-  - Computes and returns `recall_at_5_semantic`, `recall_at_5_episodic`, `precision_at_5`, `p95_latency_ms`, and `passed: bool`.
+  - Computes and returns `recall_at_5_semantic`, `recall_at_5_episodic`, `precision_at_5`, `p95_latency_ms`, `targets_met` (per metric), `missed_targets`, and `passed: bool` (true only when `missed_targets` is empty).
+- `EvalTargets` / `DEFAULT_TARGETS`: the single definition of the scorecard thresholds (recall floors, precision floor, p95 ceiling). `benchmarks/run_benchmark.py`, `memory eval` and the test suite read this class instead of repeating the numbers; `targets.met(metrics)`, `targets.missed(metrics)` and `targets.describe(key)` implement the comparison so floor vs. ceiling can never be swapped.
 
 ---
 

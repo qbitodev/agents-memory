@@ -12,6 +12,8 @@ import json
 import shutil
 import tempfile
 import time
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,72 @@ from .embeddings import EmbeddingProvider, get_embedding_provider
 from .models import MemoryRecord, MemorySource
 from .retrieval import hybrid_search
 from .store import ScopeStore
+
+#: Metrics whose target is a floor (``value >= target``) rather than a ceiling.
+FLOOR_METRICS = (
+    "recall_at_5_semantic",
+    "recall_at_5_episodic",
+    "recall_at_5_procedural",
+    "precision_at_5",
+)
+
+
+@dataclass(frozen=True)
+class EvalTargets:
+    """The one definition of the retrieval scorecard targets.
+
+    The design plan states two sets of thresholds (Section 10 and Section 15);
+    the stricter of the two is kept, and it lives here alone so the benchmark
+    scorecard, ``memory eval`` and the test-suite assertions cannot drift apart.
+
+    The latency budget is a ceiling (``value < target``); the recall and
+    precision targets are floors. Latency is hardware-dependent, so a run's
+    ``p95_latency_ms`` is only comparable with another run on a similar machine
+    — the quality targets, in contrast, are deterministic.
+    """
+
+    recall_at_5_semantic: float = 0.85
+    recall_at_5_episodic: float = 0.75
+    recall_at_5_procedural: float = 0.80
+    precision_at_5: float = 0.70
+    p95_latency_ms: float = 75.0
+
+    def as_dict(self) -> dict[str, float]:
+        """Targets keyed by metric name, in scorecard order."""
+        return {
+            "recall_at_5_semantic": self.recall_at_5_semantic,
+            "recall_at_5_episodic": self.recall_at_5_episodic,
+            "recall_at_5_procedural": self.recall_at_5_procedural,
+            "precision_at_5": self.precision_at_5,
+            "p95_latency_ms": self.p95_latency_ms,
+        }
+
+    def met(self, metrics: Mapping[str, Any]) -> dict[str, bool]:
+        """Per-metric target check; a missing metric counts as not met."""
+        outcome: dict[str, bool] = {}
+        for key, target in self.as_dict().items():
+            value = metrics.get(key)
+            if value is None:
+                outcome[key] = False
+            elif key in FLOOR_METRICS:
+                outcome[key] = float(value) >= target
+            else:
+                outcome[key] = float(value) < target
+        return outcome
+
+    def missed(self, metrics: Mapping[str, Any]) -> list[str]:
+        """Metrics that did not meet their target, in scorecard order."""
+        return [key for key, ok in self.met(metrics).items() if not ok]
+
+    def describe(self, key: str) -> str:
+        """Human-readable target, e.g. ``>= 0.85`` or ``< 75``."""
+        target = self.as_dict()[key]
+        comparator = ">=" if key in FLOOR_METRICS else "<"
+        return f"{comparator} {target:g}"
+
+
+#: The targets every published scorecard is judged against.
+DEFAULT_TARGETS = EvalTargets()
 
 DEFAULT_FIXTURES: list[dict[str, Any]] = [
     # --- semantic ---
@@ -394,15 +462,17 @@ def run_eval(
     embedding_provider: EmbeddingProvider | None = None,
     tmp_root: Path | str | None = None,
     min_coverage: float | None = None,
+    targets: EvalTargets = DEFAULT_TARGETS,
 ) -> dict[str, Any]:
     """Run the retrieval benchmark and return quality and latency metrics.
 
     Seeds an isolated temporary store with the fixture corpus (unless
     ``stores`` is supplied), runs ``hybrid_search`` for every fixture turn,
     and reports ``recall_at_5_semantic``, ``recall_at_5_episodic``,
-    ``recall_at_5_procedural``, ``precision_at_5``, ``p95_latency_ms`` and
-    ``passed``. Stores created here are removed afterwards unless
-    ``tmp_root`` was supplied by the caller.
+    ``recall_at_5_procedural``, ``precision_at_5``, ``p95_latency_ms``,
+    ``targets_met`` (per metric), ``missed_targets`` and ``passed`` — which is
+    true only when every target in ``targets`` is met. Stores created here are
+    removed afterwards unless ``tmp_root`` was supplied by the caller.
 
     Turns with ``intent: abstain`` have no answer in the corpus. They are left
     out of recall and precision; ``abstention_rate`` is the share of them that
@@ -533,18 +603,8 @@ def run_eval(
         }
         precision_at_5 = (precision_num / precision_den) if precision_den else 0.0
         p95_latency_ms = _percentile(latencies, 95.0)
-        mean_recall = (recall["semantic"] + recall["episodic"] + recall["procedural"]) / 3.0
 
-        passed = bool(
-            mean_recall >= 0.7
-            and precision_at_5 >= 0.7
-            and p95_latency_ms < 1000.0
-            and recall["semantic"] >= 0.5
-            and recall["episodic"] >= 0.5
-            and recall["procedural"] >= 0.5
-        )
-
-        return {
+        result: dict[str, Any] = {
             "recall_at_5_semantic": round(recall["semantic"], 4),
             "recall_at_5_episodic": round(recall["episodic"], 4),
             "recall_at_5_procedural": round(recall["procedural"], 4),
@@ -566,8 +626,12 @@ def run_eval(
             "num_abstain": len(abstained),
             "min_coverage": min_coverage,
             "turns": per_turn,
-            "passed": passed,
         }
+        targets_met = targets.met(result)
+        result["targets_met"] = targets_met
+        result["missed_targets"] = [key for key, ok in targets_met.items() if not ok]
+        result["passed"] = not result["missed_targets"]
+        return result
     finally:
         if owns_stores and cleanup_root is not None and tmp_root is None:
             shutil.rmtree(cleanup_root, ignore_errors=True)

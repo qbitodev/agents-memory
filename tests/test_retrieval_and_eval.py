@@ -8,8 +8,9 @@ Covers the three load-bearing surfaces of worker 2:
   ``supersedes`` deduplication in ``hybrid_search`` and the session-start
   bundle.
 * Token-budget enforcement on search output and the session-start bundle.
-* End-to-end ``run_eval`` over the benchmark pack, asserting Recall@5 >= 0.75,
-  MRR >= 0.55, p95 <= 150 ms, and hybrid RRF beating single-channel baselines.
+* End-to-end ``run_eval`` over the benchmark pack, asserting the scorecard
+  Recall@5/precision targets, MRR >= 0.55, p95 <= 150 ms, and hybrid RRF
+  beating single-channel baselines.
 """
 
 from __future__ import annotations
@@ -197,16 +198,23 @@ def test_post_promotion_supersedes_dedup_in_search_and_bundle(tmp_path: Path):
 
 def test_eval_dataset_end_to_end_meets_quality_targets(tmp_path: Path):
     """End-to-end run over eval_dataset.json: Recall@5, MRR, p95, and the
-    hybrid-vs-single-channel RRF comparison."""
+    hybrid-vs-single-channel RRF comparison.
+
+    Quality targets come from ``agent_memory.eval_harness.DEFAULT_TARGETS`` —
+    the single definition the benchmark scorecard and ``memory eval`` use. The
+    latency assertion is deliberately looser than the published 75 ms budget:
+    this suite runs on shared, loaded machines where a per-host p95 is noisy,
+    and the budget is enforced by the benchmark scorecard instead.
+    """
     from benchmarks.run_benchmark import run_benchmark
 
+    from agent_memory.eval_harness import DEFAULT_TARGETS
+
     metrics = run_benchmark(fixtures_path=PACK, tmp_root=tmp_path / "bench")
-    recall = min(
-        metrics["recall_at_5_semantic"],
-        metrics["recall_at_5_episodic"],
-        metrics["recall_at_5_procedural"],
-    )
-    assert recall >= 0.75, metrics
+    assert metrics["recall_at_5_semantic"] >= DEFAULT_TARGETS.recall_at_5_semantic, metrics
+    assert metrics["recall_at_5_episodic"] >= DEFAULT_TARGETS.recall_at_5_episodic, metrics
+    assert metrics["recall_at_5_procedural"] >= DEFAULT_TARGETS.recall_at_5_procedural, metrics
+    assert metrics["precision_at_5"] >= DEFAULT_TARGETS.precision_at_5, metrics
     assert metrics["p95_latency_ms"] <= 150.0, metrics
 
     turns = metrics["pack_suite"]["turns"]

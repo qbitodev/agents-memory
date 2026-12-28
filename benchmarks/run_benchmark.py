@@ -3,7 +3,8 @@
 
 Runs ``agent_memory.eval_harness.run_eval`` against the built-in default
 fixtures and ``benchmarks/fixtures/coding_agent_eval.yaml``, prints a Markdown
-and JSON scorecard, and exits 0 when every Section 15 target passes.
+and JSON scorecard, and exits 0 when every scorecard target passes.
+The targets themselves live in ``agent_memory.eval_harness.DEFAULT_TARGETS``.
 
 Usage::
 
@@ -27,37 +28,18 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from agent_memory.eval_harness import run_eval  # noqa: E402
+from agent_memory.eval_harness import (  # noqa: E402
+    DEFAULT_TARGETS,
+    EvalTargets,
+    run_eval,
+)
 from agent_memory.models import MemoryRecord, MemorySource  # noqa: E402
 
 FIXTURES_PATH = Path(__file__).resolve().parent / "fixtures" / "coding_agent_eval.yaml"
 
-# plan.md Section 15 targets. The task's Section 10 thresholds are stricter for
-# episodic recall (0.75 vs 0.70) and latency (75ms vs 150ms); the stricter set wins.
-TARGETS: dict[str, float] = {
-    "recall_at_5_semantic": 0.85,
-    "recall_at_5_episodic": 0.75,
-    "recall_at_5_procedural": 0.80,
-    "precision_at_5": 0.70,
-    "p95_latency_ms": 75.0,
-}
-
-
-def _latency_check(value: float, target: float) -> bool:
-    return value < target
-
-
-def _quality_check(value: float, target: float) -> bool:
-    return value >= target
-
-
-CHECKS = {
-    "recall_at_5_semantic": _quality_check,
-    "recall_at_5_episodic": _quality_check,
-    "recall_at_5_procedural": _quality_check,
-    "precision_at_5": _quality_check,
-    "p95_latency_ms": _latency_check,
-}
+# The scorecard targets are defined once, in ``agent_memory.eval_harness``, so
+# this script, ``memory eval`` and the test suite cannot disagree about them.
+TARGETS: dict[str, float] = DEFAULT_TARGETS.as_dict()
 
 METRIC_LABELS = {
     "recall_at_5_semantic": "Recall@5 (semantic)",
@@ -187,7 +169,9 @@ def evaluate(
             "pack_suite": pack_eval,
         }
     )
-    metrics["passed"] = passes_targets(metrics)
+    metrics["targets"] = DEFAULT_TARGETS.as_dict()
+    metrics["missed_targets"] = DEFAULT_TARGETS.missed(metrics)
+    metrics["passed"] = not metrics["missed_targets"]
     metrics["abstention_sweep"] = abstention_sweep(path, tmp)
     return metrics
 
@@ -236,15 +220,9 @@ def _sweep_row(fixtures_path: Path, root: Path, threshold: float | None) -> dict
     }
 
 
-def passes_targets(metrics: dict[str, Any]) -> bool:
-    """True when every Section 15 target is met."""
-    for key, target in TARGETS.items():
-        value = metrics.get(key)
-        if value is None:
-            return False
-        if not CHECKS[key](float(value), target):
-            return False
-    return True
+def passes_targets(metrics: dict[str, Any], targets: EvalTargets = DEFAULT_TARGETS) -> bool:
+    """True when every scorecard target is met."""
+    return not targets.missed(metrics)
 
 
 def format_markdown(metrics: dict[str, Any]) -> str:
@@ -255,13 +233,12 @@ def format_markdown(metrics: dict[str, Any]) -> str:
         "| Metric | Target | Actual | Status |",
         "|---|---|---|---|",
     ]
-    for key, target in TARGETS.items():
+    met = DEFAULT_TARGETS.met(metrics)
+    for key in TARGETS:
         value = float(metrics[key])
-        ok = CHECKS[key](value, target)
-        comparator = "<" if key == "p95_latency_ms" else ">="
         lines.append(
-            f"| {METRIC_LABELS[key]} | {comparator} {target:g} | {value:.2f} | "
-            f"{'PASS' if ok else 'FAIL'} |"
+            f"| {METRIC_LABELS[key]} | {DEFAULT_TARGETS.describe(key)} | {value:.2f} | "
+            f"{'PASS' if met[key] else 'FAIL'} |"
         )
     lines.append("")
     lines.append(
