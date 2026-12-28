@@ -1,6 +1,6 @@
 """Reusable invariant oracle for the agent-memory store.
 
-One call, :func:`assert_memory_invariants`, checks the five core system laws
+One call, :func:`assert_memory_invariants`, checks the seven core system laws
 that the whole package depends on. It is deliberately *stateful-agnostic*: it
 inspects the live SQLite index, the Markdown files on disk, and the retrieval
 surface, and it works against an isolated temporary scope as well as the real

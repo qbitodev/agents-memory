@@ -14,10 +14,13 @@
 #   memory consolidate --session-id <sid> --agent <agent> --open-loop "<loop>" --atoms-json '<tier-1 payload>'
 #
 # The same capabilities are available over MCP: the `agent-memory` and
-# `agent-memory-mcp` entrypoints start one stdio server exposing
-# memory_search, memory_recall, memory_add, memory_forget, memory_dispute,
-# memory_consolidate and memory_review. memory_consolidate takes `agent` and
-# `atoms_json`; memory_add takes `agent` and `session_id`.
+# `agent-memory-mcp` entrypoints start one stdio server exposing 18 tools —
+# memory_search, memory_grep, memory_recall, memory_add, memory_correct,
+# memory_edit, memory_search_replace, memory_forget, memory_dispute,
+# memory_promote, memory_consolidate, memory_review, memory_explain,
+# memory_graph, memory_categories, memory_stats, memory_export, memory_import.
+# memory_consolidate takes `agent` and `atoms_json`; memory_add takes `agent`
+# and `session_id`; memory_forget takes an optional `reason` for its receipt.
 #
 # Set AGENT_MEMORY_CWD to the repository root if this script runs outside it;
 # it is the environment-variable equivalent of the CLI's --cwd flag.

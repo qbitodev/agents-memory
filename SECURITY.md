@@ -4,8 +4,8 @@
 
 | Version | Supported |
 |---|---|
-| 0.3.x   | ✅ current development line |
-| < 0.3   | ❌ no longer supported |
+| 0.4.x   | ✅ current development line |
+| < 0.4   | ❌ no longer supported |
 
 ## Reporting a Vulnerability
 

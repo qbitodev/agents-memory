@@ -967,9 +967,9 @@ are not the same thing — an unexercised feature is not necessarily absent.
 | Reviewed corrections | present | absent | absent | n/v | absent | absent | absent | absent | absent | absent | absent (applies immediately) | absent |
 | Trust / quarantine tiers | present | absent | absent | n/v | absent | n/v | absent | present | absent | present | absent | absent |
 | Secret redaction on write | present | n/v | n/v | n/v | n/v | n/v | n/v | n/v | n/v | n/v | partial (archives/traces, not `Store.write`) | n/v |
-| Progressive disclosure | present (l0/l1/l2) | absent | absent | n/v | absent | n/v | n/v | absent (AgentMemory) | absent | n/v | present (abstract/outline/full) | present (L1/L2/L3) |
+| Progressive disclosure | present (l0/outline/l1/l2) | absent | absent | n/v | absent | n/v | n/v | absent (AgentMemory) | absent | n/v | present (abstract/outline/full) | present (L1/L2/L3) |
 | Graph relations | present | present (Zep Cloud) | present | n/v | present (bi-temporal) | n/v | absent | present (causal) | n/v | present | present (links) | absent |
-| Erasure receipt / audit trail | **absent** | absent | present (provenance) | n/v | absent | present (provenance) | absent | present | present | present | present (access log) | n/v |
+| Erasure receipt / audit trail | present (`receipts/erasures.jsonl`, `memory forget --reason`) | absent | present (provenance) | n/v | absent | present (provenance) | absent | present | present | present | present (access log) | n/v |
 | Async / background consolidation | present | present | present | n/v | absent | present | present | n/v | present | present | present | absent |
 | MCP surface | present | absent | present | present | present | n/v | n/v | n/v | n/v | n/v | present | present (plugins) |
 | Durable out of the box | present | n/v | present | n/v | present | n/v | present (sqlite backend) | **absent** (explicit save/load) | present | present | present | present |
@@ -985,6 +985,15 @@ behaviour, the expected benefit, the dependency and safety trade-off, and the
 common scenario that would prove the improvement. **No engine change is
 implemented by this work** — the shortlist is the next decision, not this
 deliverable.
+
+> **Status update (2026-12-28).** Three shortlist items have shipped since this
+> review was written, so the "Ours today" cells below are historical:
+> **A1** erasure receipt (`src/agent_memory/erasure.py`, `memory forget --reason`),
+> **A2** the `outline` disclosure tier (`disclosure.py`, `memory search --tier outline`),
+> and **A5** the stateful Hypothesis machine (`tests/test_stateful_machine.py`).
+> Duplicate collapse on write (`dedupe.py`) and search abstention
+> (`--min-coverage`, `abstention.py`) also landed. The peer evidence and the
+> gap analysis are unchanged; only this repository's own column has moved.
 
 ### 9.1 Adopt
 
