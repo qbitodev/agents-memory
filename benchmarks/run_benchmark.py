@@ -20,6 +20,7 @@ import json
 import shutil
 import sys
 import tempfile
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -173,6 +174,8 @@ def evaluate(
             "pack_suite": pack_eval,
         }
     )
+    metrics["generated_at"] = datetime.now(UTC).replace(microsecond=0).isoformat()
+    metrics["provenance"] = _provenance()
     metrics["targets"] = DEFAULT_TARGETS.as_dict()
     metrics["missed_targets"] = DEFAULT_TARGETS.missed(metrics)
     metrics["passed"] = not metrics["missed_targets"]
@@ -224,6 +227,30 @@ def _sweep_row(fixtures_path: Path, root: Path, threshold: float | None) -> dict
     }
 
 
+def _provenance() -> dict[str, str]:
+    """Which checkout, interpreter and platform produced this scorecard."""
+    import platform
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        revision = out.stdout.strip() or "unknown"
+    except (OSError, subprocess.SubprocessError):  # pragma: no cover - no git on PATH
+        revision = "unknown"
+    return {
+        "git_revision": revision,
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+    }
+
+
 def passes_targets(metrics: dict[str, Any], targets: EvalTargets = DEFAULT_TARGETS) -> bool:
     """True when every scorecard target is met."""
     return not targets.missed(metrics)
@@ -245,6 +272,13 @@ def format_markdown(metrics: dict[str, Any]) -> str:
             f"{'PASS' if met[key] else 'FAIL'} |"
         )
     lines.append("")
+    provenance = metrics.get("provenance") or {}
+    if provenance:
+        lines.append(
+            f"- provenance: `{provenance.get('git_revision')}` on "
+            f"Python {provenance.get('python')} ({provenance.get('platform')}), "
+            f"{metrics.get('generated_at')}"
+        )
     lines.append(
         f"- fixtures evaluated: {metrics['num_fixtures']} "
         f"(default {metrics['default_suite']['num_fixtures']} + "

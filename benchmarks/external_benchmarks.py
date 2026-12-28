@@ -466,7 +466,7 @@ def _run_hybrid_comparison(root: Path, *, mode: str, provider: str) -> dict[str,
 
 def run_mode_and_scale_eval(
     tmp_root: Path | None = None,
-    scales: tuple[int, ...] = (50, 200),
+    scales: tuple[int, ...] = (50, 200, 1000),
 ) -> dict[str, Any]:
     """Compare lexical-only vs. hybrid-hash modes and measure scaling curves."""
     root, cleanup = _workdir(tmp_root, "mode-scale")
@@ -562,7 +562,7 @@ def _git_revision() -> str:
 
 def run_all_external_benchmarks(
     tmp_root: Path | None = None,
-    scales: tuple[int, ...] = (50, 200),
+    scales: tuple[int, ...] = (50, 200, 1000),
 ) -> dict[str, Any]:
     """Run all three local-fixture/mode/scale benchmark suites and return one payload."""
     return {
@@ -678,7 +678,7 @@ def main(argv: list[str] | None = None) -> int:
         "--report", type=str, default=None, help="Write JSON and companion .md report"
     )
     parser.add_argument(
-        "--scales", type=int, nargs="+", default=[50, 200], help="Scale corpus sizes"
+        "--scales", type=int, nargs="+", default=[50, 200, 1000], help="Scale corpus sizes"
     )
     args = parser.parse_args(argv)
 

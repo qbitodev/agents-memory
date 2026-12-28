@@ -18,7 +18,7 @@ uv pip install -e ".[vectors]"
 
 ## Quality gates
 
-All checks run locally — there is no CI, by design (no GitHub Actions minutes). One command runs the whole pipeline:
+One command runs the whole pipeline locally, and `.github/workflows/quality-gate.yml` runs the same command on push and pull request (the local gate stays the source of truth; every CI step is a step that already runs on a laptop):
 
 ```bash
 # POSIX (Linux / macOS / WSL)

@@ -25,7 +25,7 @@
 - `examples/` — demo workflow + hook scripts.
 - `benchmarks/` — eval harness + fixtures + `results/` (measured comparison reports).
 - `conformance/` — development-only cross-project suite (behavioural contract, retrieval benchmark, peer adapters). Not shipped in the wheel; never changes engine behaviour.
-- `.github/` — CODEOWNERS, PR/issue templates (no CI workflows; gate is local).
+- `.github/` — CODEOWNERS, PR/issue templates, and `workflows/quality-gate.yml` (CI mirrors the local gate; the local gate stays the source of truth).
 
 ## Development Commands
 

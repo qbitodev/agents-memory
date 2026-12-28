@@ -13,7 +13,7 @@ This document provides incident response playbooks, health-check procedures, and
   - `low_retrieval_recall`: Fires `warning` if `overall_recall_at_5` drops below `0.80`.
   - `excessive_staged_backlog`: Fires `warning` if unreviewed `staging/` records exceed `25`.
 - **Deployment & Release Impact Verification**:
-  - After every release or merge to `master`, run `.venv/bin/pre-commit run --all-files` and `.venv/bin/memory eval` locally to compare Recall@5 and p95 latency against baseline (no GitHub Actions minutes required).
+  - After every release or merge to `master`, run `.venv/bin/pre-commit run --all-files` and `.venv/bin/memory eval` locally to compare Recall@5 and p95 latency against baseline. The `quality gate` workflow runs the same gate on every push and pull request.
 
 ---
 
