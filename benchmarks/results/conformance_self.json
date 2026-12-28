@@ -1,0 +1,1420 @@
+{
+  "generated_at": "2026-12-28T19:24:15+00:00",
+  "invocation": [
+    "python",
+    "-m",
+    "conformance",
+    "--adapter",
+    "agent-memory",
+    "--suite",
+    "all",
+    "--report",
+    "benchmarks/results/conformance_self.md"
+  ],
+  "environment": {
+    "python": "3.12.16",
+    "python_executable": "<repo>\\.venv\\Scripts\\python.exe",
+    "implementation": "CPython",
+    "os": "Windows-11-10.0.26300-SP0",
+    "system": "Windows",
+    "release": "11",
+    "machine": "AMD64",
+    "processor": "Intel64 Family 6 Model 158 Stepping 13, GenuineIntel"
+  },
+  "fixture": {
+    "name": "memory-comparison",
+    "path": "<repo>\\benchmarks\\fixtures\\memory_comparison.json",
+    "sha256": "40e28c362b0f48099c869c9aab7109d65f10ee12310c08038a292c27a9f565b9",
+    "records": 40,
+    "queries": 24
+  },
+  "cases": [
+    "added_record_is_retrievable",
+    "search_is_case_insensitive",
+    "relevant_outranks_unrelated",
+    "limit_is_respected",
+    "repeated_read_preserves_record",
+    "deleted_record_is_not_returned",
+    "delete_unknown_id_is_harmless",
+    "updated_record_replaces_content",
+    "records_survive_restart",
+    "namespaces_are_isolated",
+    "metadata_filter_narrows_results",
+    "duplicate_content_is_collapsed",
+    "reviewed_update_requires_approval",
+    "secret_shaped_content_is_redacted",
+    "record_is_readable_as_markdown",
+    "compact_view_omits_full_body"
+  ],
+  "adapters": [
+    {
+      "adapter": "agent-memory",
+      "project": "agents-memory (this repository)",
+      "status": "passed",
+      "detail": "",
+      "capabilities": [
+        "add",
+        "dedupe",
+        "delete",
+        "filter",
+        "markdown_source",
+        "metadata",
+        "namespace",
+        "persist",
+        "progressive_disclosure",
+        "redaction",
+        "reviewed_update",
+        "search",
+        "update"
+      ],
+      "passed": 16,
+      "failed": 0,
+      "unsupported": 0,
+      "unavailable": 0,
+      "executed": 16,
+      "module_origin": "<repo>\\src\\agent_memory\\__init__.py",
+      "module_sha256": "def1ceabf115165157bbbbd295752e6b1982fcc321c429cae0d58854e3a2a0e7",
+      "engine_binary": "",
+      "engine_binary_sha256": "",
+      "distribution": "agent-memory 0.4.0",
+      "cases": [
+        {
+          "case": "added_record_is_retrievable",
+          "status": "passed",
+          "detail": "",
+          "duration_ms": 460.171
+        },
+        {
+          "case": "search_is_case_insensitive",
+          "status": "passed",
+          "detail": "",
+          "duration_ms": 515.286
+        },
+        {
+          "case": "relevant_outranks_unrelated",
+          "status": "passed",
+          "detail": "",
+          "duration_ms": 627.059
+        },
+        {
+          "case": "limit_is_respected",
+          "status": "passed",
+          "detail": "",
+          "duration_ms": 529.405
+        },
+        {
+          "case": "repeated_read_preserves_record",
+          "status": "passed",
+          "detail": "",
+          "duration_ms": 413.677
+        },
+        {
+          "case": "deleted_record_is_not_returned",
+          "status": "passed",
+          "detail": "",
+          "duration_ms": 388.797
+        },
+        {
+          "case": "delete_unknown_id_is_harmless",
+          "status": "passed",
+          "detail": "",
+          "duration_ms": 499.317
+        },
+        {
+          "case": "updated_record_replaces_content",
+          "status": "passed",
+          "detail": "",
+          "duration_ms": 509.996
+        },
+        {
+          "case": "records_survive_restart",
+          "status": "passed",
+          "detail": "seeded and recovered across two processes (recovered mem_01a2be1c29f6_5b0acaab)",
+          "duration_ms": 825.657
+        },
+        {
+          "case": "namespaces_are_isolated",
+          "status": "passed",
+          "detail": "",
+          "duration_ms": 420.018
+        },
+        {
+          "case": "metadata_filter_narrows_results",
+          "status": "passed",
+          "detail": "",
+          "duration_ms": 397.237
+        },
+        {
+          "case": "duplicate_content_is_collapsed",
+          "status": "passed",
+          "detail": "",
+          "duration_ms": 401.405
+        },
+        {
+          "case": "reviewed_update_requires_approval",
+          "status": "passed",
+          "detail": "",
+          "duration_ms": 440.641
+        },
+        {
+          "case": "secret_shaped_content_is_redacted",
+          "status": "passed",
+          "detail": "",
+          "duration_ms": 383.757
+        },
+        {
+          "case": "record_is_readable_as_markdown",
+          "status": "passed",
+          "detail": "",
+          "duration_ms": 357.359
+        },
+        {
+          "case": "compact_view_omits_full_body",
+          "status": "passed",
+          "detail": "",
+          "duration_ms": 364.494
+        }
+      ]
+    }
+  ],
+  "retrieval": [
+    {
+      "adapter": "agent-memory",
+      "project": "agents-memory (this repository)",
+      "mode": "native-no-vectors",
+      "fixture": {
+        "name": "memory-comparison",
+        "sha256": "40e28c362b0f48099c869c9aab7109d65f10ee12310c08038a292c27a9f565b9",
+        "records": 40
+      },
+      "top_k": 10,
+      "warm_passes": 5,
+      "insertion_seconds": 0.771364000000176,
+      "index_seconds": 0.009298599998146528,
+      "summary": {
+        "answerable_queries": 20,
+        "unanswerable_queries": 4,
+        "hit_at": {
+          "1": 0.95,
+          "5": 1.0,
+          "10": 1.0
+        },
+        "recall_at": {
+          "1": 0.825,
+          "5": 0.925,
+          "10": 0.975
+        },
+        "precision_at": {
+          "1": 0.95,
+          "5": 0.23000000000000004,
+          "10": 0.13
+        },
+        "mrr_at_10": 0.975,
+        "ndcg_at_10": 0.94642730791264,
+        "unanswerable": {
+          "empty_result_rate": 0.0,
+          "mean_returned_results": 10.0,
+          "max_returned_results": 10
+        }
+      },
+      "by_category": {
+        "lexical": {
+          "answerable_queries": 8,
+          "unanswerable_queries": 0,
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "unanswerable": {
+            "empty_result_rate": null,
+            "mean_returned_results": null,
+            "max_returned_results": null
+          }
+        },
+        "multi_evidence": {
+          "answerable_queries": 4,
+          "unanswerable_queries": 0,
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 0.375,
+            "5": 0.625,
+            "10": 0.875
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.35,
+            "10": 0.25
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 0.8244041011703357,
+          "unanswerable": {
+            "empty_result_rate": null,
+            "mean_returned_results": null,
+            "max_returned_results": null
+          }
+        },
+        "paraphrase": {
+          "answerable_queries": 8,
+          "unanswerable_queries": 0,
+          "hit_at": {
+            "1": 0.875,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 0.875,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 0.875,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 0.9375,
+          "ndcg_at_10": 0.9538662191964322,
+          "unanswerable": {
+            "empty_result_rate": null,
+            "mean_returned_results": null,
+            "max_returned_results": null
+          }
+        },
+        "unanswerable": {
+          "answerable_queries": 0,
+          "unanswerable_queries": 4,
+          "hit_at": {
+            "1": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "recall_at": {
+            "1": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "precision_at": {
+            "1": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "mrr_at_10": 0.0,
+          "ndcg_at_10": 0.0,
+          "unanswerable": {
+            "empty_result_rate": 0.0,
+            "mean_returned_results": 10.0,
+            "max_returned_results": 10
+          }
+        }
+      },
+      "latency": {
+        "cold": {
+          "count": 24,
+          "p50_ms": 8.65229999908479,
+          "p95_ms": 10.60230000075535,
+          "min_ms": 6.669099999271566,
+          "max_ms": 11.733299998013536,
+          "mean_ms": 8.792516666744632
+        },
+        "warm": {
+          "count": 120,
+          "p50_ms": 8.148100001562852,
+          "p95_ms": 10.786600003484637,
+          "min_ms": 5.3333999967435375,
+          "max_ms": 12.794599999324419,
+          "mean_ms": 8.103401666752083
+        },
+        "note": "Latency is measured inside the engine's own worker process; it excludes process startup and IPC. The Xerj numbers are loopback-client latency against an HTTP server, not in-process engine time."
+      },
+      "queries": [
+        {
+          "query_id": "q-lex-01",
+          "category": "lexical",
+          "query": "postgres logical replication",
+          "relevant_ids": [
+            "rec-01"
+          ],
+          "ranked_ids": [
+            "rec-01",
+            "rec-08",
+            "rec-28",
+            "rec-16",
+            "rec-02"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "answerable": true
+        },
+        {
+          "query_id": "q-lex-02",
+          "category": "lexical",
+          "query": "exponential backoff capped at 5 attempts",
+          "relevant_ids": [
+            "rec-05"
+          ],
+          "ranked_ids": [
+            "rec-05",
+            "rec-38",
+            "rec-33",
+            "rec-10",
+            "rec-21",
+            "rec-25",
+            "rec-40"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "answerable": true
+        },
+        {
+          "query_id": "q-lex-03",
+          "category": "lexical",
+          "query": "mkdocs docs folder",
+          "relevant_ids": [
+            "rec-14"
+          ],
+          "ranked_ids": [
+            "rec-14",
+            "rec-16"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "answerable": true
+        },
+        {
+          "query_id": "q-lex-04",
+          "category": "lexical",
+          "query": "pgbouncer transaction mode",
+          "relevant_ids": [
+            "rec-28"
+          ],
+          "ranked_ids": [
+            "rec-28"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "answerable": true
+        },
+        {
+          "query_id": "q-lex-05",
+          "category": "lexical",
+          "query": "pre-signed URL object storage",
+          "relevant_ids": [
+            "rec-26"
+          ],
+          "ranked_ids": [
+            "rec-26",
+            "rec-04"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "answerable": true
+        },
+        {
+          "query_id": "q-lex-06",
+          "category": "lexical",
+          "query": "X-Internal-Auth header",
+          "relevant_ids": [
+            "rec-06"
+          ],
+          "ranked_ids": [
+            "rec-06",
+            "rec-35",
+            "rec-01"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "answerable": true
+        },
+        {
+          "query_id": "q-lex-07",
+          "category": "lexical",
+          "query": "api/openapi.yaml",
+          "relevant_ids": [
+            "rec-25"
+          ],
+          "ranked_ids": [
+            "rec-25",
+            "rec-17",
+            "rec-18",
+            "rec-06",
+            "rec-26",
+            "rec-10",
+            "rec-16"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "answerable": true
+        },
+        {
+          "query_id": "q-lex-08",
+          "category": "lexical",
+          "query": "request id log lines",
+          "relevant_ids": [
+            "rec-34"
+          ],
+          "ranked_ids": [
+            "rec-34",
+            "rec-11",
+            "rec-10",
+            "rec-37",
+            "rec-06",
+            "rec-03",
+            "rec-31",
+            "rec-39",
+            "rec-01",
+            "rec-18"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "answerable": true
+        },
+        {
+          "query_id": "q-par-01",
+          "category": "paraphrase",
+          "query": "how do we keep the read replica in sync with the primary?",
+          "relevant_ids": [
+            "rec-01"
+          ],
+          "ranked_ids": [
+            "rec-08",
+            "rec-01",
+            "rec-36",
+            "rec-29",
+            "rec-20",
+            "rec-04",
+            "rec-27",
+            "rec-28",
+            "rec-32",
+            "rec-23"
+          ],
+          "hit_at": {
+            "1": 0.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 0.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 0.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 0.5,
+          "ndcg_at_10": 0.6309297535714575,
+          "answerable": true
+        },
+        {
+          "query_id": "q-par-02",
+          "category": "paraphrase",
+          "query": "how often is the search index refreshed?",
+          "relevant_ids": [
+            "rec-08"
+          ],
+          "ranked_ids": [
+            "rec-08",
+            "rec-27",
+            "rec-05",
+            "rec-39",
+            "rec-25",
+            "rec-18",
+            "rec-28",
+            "rec-29",
+            "rec-14",
+            "rec-20"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "answerable": true
+        },
+        {
+          "query_id": "q-par-03",
+          "category": "paraphrase",
+          "query": "why does my upload keep retrying?",
+          "relevant_ids": [
+            "rec-05"
+          ],
+          "ranked_ids": [
+            "rec-05",
+            "rec-31",
+            "rec-11",
+            "rec-29",
+            "rec-26"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "answerable": true
+        },
+        {
+          "query_id": "q-par-04",
+          "category": "paraphrase",
+          "query": "where is the public API reference documented?",
+          "relevant_ids": [
+            "rec-25"
+          ],
+          "ranked_ids": [
+            "rec-25",
+            "rec-14",
+            "rec-17",
+            "rec-18",
+            "rec-06",
+            "rec-26",
+            "rec-10",
+            "rec-16",
+            "rec-05",
+            "rec-08"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "answerable": true
+        },
+        {
+          "query_id": "q-par-05",
+          "category": "paraphrase",
+          "query": "who applies schema changes to the database?",
+          "relevant_ids": [
+            "rec-07"
+          ],
+          "ranked_ids": [
+            "rec-07",
+            "rec-17",
+            "rec-18",
+            "rec-38",
+            "rec-15",
+            "rec-32",
+            "rec-08",
+            "rec-28",
+            "rec-16",
+            "rec-39"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "answerable": true
+        },
+        {
+          "query_id": "q-par-06",
+          "category": "paraphrase",
+          "query": "what happens when the message queue backs up?",
+          "relevant_ids": [
+            "rec-13"
+          ],
+          "ranked_ids": [
+            "rec-13",
+            "rec-29",
+            "rec-32",
+            "rec-05",
+            "rec-22",
+            "rec-36",
+            "rec-16",
+            "rec-31",
+            "rec-04",
+            "rec-20"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "answerable": true
+        },
+        {
+          "query_id": "q-par-07",
+          "category": "paraphrase",
+          "query": "how long is a password reset link valid?",
+          "relevant_ids": [
+            "rec-24"
+          ],
+          "ranked_ids": [
+            "rec-24",
+            "rec-39",
+            "rec-19",
+            "rec-08",
+            "rec-36",
+            "rec-22",
+            "rec-01",
+            "rec-33",
+            "rec-32",
+            "rec-14"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "answerable": true
+        },
+        {
+          "query_id": "q-par-08",
+          "category": "paraphrase",
+          "query": "how large may the landing page JavaScript be?",
+          "relevant_ids": [
+            "rec-40"
+          ],
+          "ranked_ids": [
+            "rec-40",
+            "rec-34",
+            "rec-24",
+            "rec-04",
+            "rec-27",
+            "rec-20",
+            "rec-39",
+            "rec-23",
+            "rec-29",
+            "rec-02"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 1.0,
+          "answerable": true
+        },
+        {
+          "query_id": "q-multi-01",
+          "category": "multi_evidence",
+          "query": "What is the release path from signing the tag to promoting the build?",
+          "relevant_ids": [
+            "rec-04",
+            "rec-07",
+            "rec-30"
+          ],
+          "ranked_ids": [
+            "rec-04",
+            "rec-25",
+            "rec-01",
+            "rec-16",
+            "rec-14",
+            "rec-30",
+            "rec-26",
+            "rec-07",
+            "rec-32",
+            "rec-37"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 0.3333333333333333,
+            "5": 0.3333333333333333,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.3
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 0.7844801364718913,
+          "answerable": true
+        },
+        {
+          "query_id": "q-multi-02",
+          "category": "multi_evidence",
+          "query": "How do I debug a billing dispute from the webhook to the ledger?",
+          "relevant_ids": [
+            "rec-12",
+            "rec-35",
+            "rec-39"
+          ],
+          "ranked_ids": [
+            "rec-39",
+            "rec-12",
+            "rec-15",
+            "rec-35",
+            "rec-14",
+            "rec-08",
+            "rec-36",
+            "rec-17",
+            "rec-07",
+            "rec-33"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 0.3333333333333333,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.6,
+            "10": 0.3
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 0.9674679834891693,
+          "answerable": true
+        },
+        {
+          "query_id": "q-multi-03",
+          "category": "multi_evidence",
+          "query": "What has to hold before a change reaches production?",
+          "relevant_ids": [
+            "rec-03",
+            "rec-30",
+            "rec-33"
+          ],
+          "ranked_ids": [
+            "rec-30",
+            "rec-33",
+            "rec-19",
+            "rec-38",
+            "rec-40",
+            "rec-03",
+            "rec-39",
+            "rec-18",
+            "rec-06",
+            "rec-05"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 0.3333333333333333,
+            "5": 0.6666666666666666,
+            "10": 1.0
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.4,
+            "10": 0.3
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 0.9325210919548239,
+          "answerable": true
+        },
+        {
+          "query_id": "q-multi-04",
+          "category": "multi_evidence",
+          "query": "How are credentials kept safe and how are they rotated?",
+          "relevant_ids": [
+            "rec-10",
+            "rec-36"
+          ],
+          "ranked_ids": [
+            "rec-10",
+            "rec-21",
+            "rec-06",
+            "rec-28",
+            "rec-22",
+            "rec-09",
+            "rec-17",
+            "rec-07",
+            "rec-38",
+            "rec-15"
+          ],
+          "hit_at": {
+            "1": 1.0,
+            "5": 1.0,
+            "10": 1.0
+          },
+          "recall_at": {
+            "1": 0.5,
+            "5": 0.5,
+            "10": 0.5
+          },
+          "precision_at": {
+            "1": 1.0,
+            "5": 0.2,
+            "10": 0.1
+          },
+          "mrr_at_10": 1.0,
+          "ndcg_at_10": 0.6131471927654584,
+          "answerable": true
+        },
+        {
+          "query_id": "q-unans-01",
+          "category": "unanswerable",
+          "query": "What was the customer refund rate last quarter?",
+          "relevant_ids": [],
+          "ranked_ids": [
+            "rec-39",
+            "rec-18",
+            "rec-20",
+            "rec-02",
+            "rec-04",
+            "rec-23",
+            "rec-29",
+            "rec-06",
+            "rec-14",
+            "rec-05"
+          ],
+          "hit_at": {
+            "1": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "recall_at": {
+            "1": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "precision_at": {
+            "1": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "mrr_at_10": 0.0,
+          "ndcg_at_10": 0.0,
+          "answerable": false
+        },
+        {
+          "query_id": "q-unans-02",
+          "category": "unanswerable",
+          "query": "Which database product do we use for the analytics warehouse?",
+          "relevant_ids": [],
+          "ranked_ids": [
+            "rec-38",
+            "rec-07",
+            "rec-08",
+            "rec-30",
+            "rec-24",
+            "rec-33",
+            "rec-09",
+            "rec-23",
+            "rec-32",
+            "rec-12"
+          ],
+          "hit_at": {
+            "1": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "recall_at": {
+            "1": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "precision_at": {
+            "1": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "mrr_at_10": 0.0,
+          "ndcg_at_10": 0.0,
+          "answerable": false
+        },
+        {
+          "query_id": "q-unans-03",
+          "category": "unanswerable",
+          "query": "Who is on call in the Tokyo office right now?",
+          "relevant_ids": [],
+          "ranked_ids": [
+            "rec-21",
+            "rec-28",
+            "rec-31",
+            "rec-20",
+            "rec-29",
+            "rec-32",
+            "rec-04",
+            "rec-27",
+            "rec-03",
+            "rec-35"
+          ],
+          "hit_at": {
+            "1": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "recall_at": {
+            "1": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "precision_at": {
+            "1": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "mrr_at_10": 0.0,
+          "ndcg_at_10": 0.0,
+          "answerable": false
+        },
+        {
+          "query_id": "q-unans-04",
+          "category": "unanswerable",
+          "query": "Which Kubernetes ingress controller runs in production?",
+          "relevant_ids": [],
+          "ranked_ids": [
+            "rec-33",
+            "rec-30",
+            "rec-03",
+            "rec-10",
+            "rec-21",
+            "rec-27",
+            "rec-01",
+            "rec-19",
+            "rec-28",
+            "rec-29"
+          ],
+          "hit_at": {
+            "1": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "recall_at": {
+            "1": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "precision_at": {
+            "1": 0.0,
+            "5": 0.0,
+            "10": 0.0
+          },
+          "mrr_at_10": 0.0,
+          "ndcg_at_10": 0.0,
+          "answerable": false
+        }
+      ],
+      "status": "passed",
+      "detail": "",
+      "engine_binary": "",
+      "module_origin": "<repo>\\src\\agent_memory\\__init__.py",
+      "module_sha256": "def1ceabf115165157bbbbd295752e6b1982fcc321c429cae0d58854e3a2a0e7",
+      "distribution": "agent-memory"
+    }
+  ],
+  "catalog": [
+    {
+      "key": "agent-memory",
+      "project": "agents-memory (this repository)",
+      "repository": "https://github.com/qbitodev/agents-memory",
+      "recorded_revision": "d8f087e614a9cbc11bde98e60428bc5936236988",
+      "language": "Python",
+      "license": "MIT",
+      "tier": "executable",
+      "adapter": "agent-memory",
+      "reason": "",
+      "notes": "Markdown is canonical, SQLite (FTS5 + vector + entity graph) is a rebuildable index; hybrid retrieval fused with RRF; project/global scopes; trust and quarantine; reviewed corrections; TTL; progressive disclosure l0/l1/l2; temporal links; MCP server; snapshots.",
+      "clone_path": "",
+      "clone_present": true,
+      "revision": "89f18d159f1e342bb96d80803bc96889f2cbf994",
+      "source_hashes": {
+        "conformance/adapters/agent_memory.py": "6725314981936f59930834136e34c77bed95b9a9b2c16a2f9b464b1086199ba9"
+      }
+    },
+    {
+      "key": "tigerless-agent-memory",
+      "project": "agent-memory (Tigerless)",
+      "repository": "https://github.com/tigerless-labs/agent-memory",
+      "recorded_revision": "75531cddfd22e22fa74a426d1803b47c2ce789e2",
+      "language": "Python",
+      "license": "MIT",
+      "tier": "executable",
+      "adapter": "tigerless-agent-memory",
+      "reason": "",
+      "notes": "Zero-dependency Python core with a Markdown truth store, a SQLite search projection, BM25 lexical recall with optional dense fusion, validity intervals, abstract/outline/full disclosure levels and sleep-time consolidation. Its distribution also imports as `agent_memory`, so it must run in a separate interpreter. Its namespace isolation in this suite is *physical store isolation* (two separately initialised store roots), not a built-in tenancy feature.",
+      "clone_path": "",
+      "clone_present": false,
+      "revision": "75531cddfd22e22fa74a426d1803b47c2ce789e2",
+      "source_hashes": {
+        "conformance/adapters/tigerless.py": "57a8ff542f780fa3f3f39ad03149700e29c76e34ecf7ef4052efbedd836cde57"
+      }
+    },
+    {
+      "key": "semantica",
+      "project": "Semantica",
+      "repository": "https://github.com/semantica-agi/semantica",
+      "recorded_revision": "d2a27daa1c2e91366d648b5d8a820bdbd4e61816",
+      "language": "Python",
+      "license": "MIT",
+      "tier": "executable",
+      "adapter": "semantica",
+      "reason": "",
+      "notes": "Graph-native context infrastructure: causal/temporal graphs, provenance and trust tiers, erasure receipts. The benchmarked `AgentMemory` mode is the in-memory short-term store with a native keyword fallback; its vector and graph backends stay unconfigured on purpose.",
+      "clone_path": "",
+      "clone_present": false,
+      "revision": "d2a27daa1c2e91366d648b5d8a820bdbd4e61816",
+      "source_hashes": {
+        "conformance/adapters/semantica.py": "7d8b5cd746a4d433ba4facaa537046381517afe915e5b296eb3e7754890cae69"
+      }
+    },
+    {
+      "key": "xerj",
+      "project": "Xerj",
+      "repository": "https://github.com/xerj-org/xerj",
+      "recorded_revision": "b220fc3054556f9e014d5fabfd1c01525b2b7952",
+      "language": "Rust",
+      "license": "Apache-2.0",
+      "tier": "executable",
+      "adapter": "xerj",
+      "reason": "",
+      "notes": "Native Rust search engine with an Elasticsearch-compatible REST surface and an agent-memory API (`/_memory/{namespace}`) over BM25 recall, opt-in server-side semantic recall and opt-in RRF/linear hybrid fusion.",
+      "clone_path": "",
+      "clone_present": false,
+      "revision": "b220fc3054556f9e014d5fabfd1c01525b2b7952",
+      "source_hashes": {
+        "conformance/adapters/xerj.py": "de1fd63dec315bd86245a4de82b2c90a9477ece50b77fc7827ef051515f73229"
+      }
+    },
+    {
+      "key": "memsearch",
+      "project": "Memsearch",
+      "repository": "https://github.com/zilliztech/memsearch",
+      "recorded_revision": "65d8b220d4265f70441785aa22203f0e85ea3ec6",
+      "language": "Python",
+      "license": "MIT",
+      "tier": "not_benchmarked_in_this_tier",
+      "adapter": null,
+      "reason": "Retrieval quality depends on an embedding model and an optional cross-encoder reranker that must be downloaded; the local run would measure model availability rather than the engine.",
+      "notes": "",
+      "clone_path": "",
+      "clone_present": false,
+      "revision": "65d8b220d4265f70441785aa22203f0e85ea3ec6",
+      "source_hashes": {}
+    },
+    {
+      "key": "memu",
+      "project": "memU",
+      "repository": "https://github.com/NevaMind-AI/memU",
+      "recorded_revision": "29ff9d6c8cde85d5c5866b7a450a41824180eb87",
+      "language": "Python",
+      "license": "Apache-2.0",
+      "tier": "not_benchmarked_in_this_tier",
+      "adapter": null,
+      "reason": "The core is embedding-only: without a provider or a downloaded model there is no retrieval to compare, and the shipped fake-provider tests would measure the fixture rather than the engine.",
+      "notes": "",
+      "clone_path": "",
+      "clone_present": false,
+      "revision": "29ff9d6c8cde85d5c5866b7a450a41824180eb87",
+      "source_hashes": {}
+    },
+    {
+      "key": "cognee",
+      "project": "Cognee",
+      "repository": "https://github.com/topoteretes/cognee",
+      "recorded_revision": "525b1d1179c550cd5b5661bcbf8f00f57a676928",
+      "language": "Python",
+      "license": "Apache-2.0",
+      "tier": "not_benchmarked_in_this_tier",
+      "adapter": null,
+      "reason": "The cognify pipeline needs its graph/vector storage stack and, for the documented quality path, LLM extraction with provider credentials; neither is available in a credential-free local run.",
+      "notes": "",
+      "clone_path": "",
+      "clone_present": false,
+      "revision": "525b1d1179c550cd5b5661bcbf8f00f57a676928",
+      "source_hashes": {}
+    },
+    {
+      "key": "mirofish",
+      "project": "MiroFish",
+      "repository": "https://github.com/666ghj/MiroFish",
+      "recorded_revision": "7657031ac01184afe2cb220f5ee3545573b5e843",
+      "language": "Python",
+      "license": "AGPL-3.0",
+      "tier": "not_benchmarked_in_this_tier",
+      "adapter": null,
+      "reason": "It is a simulation application whose memory backend is Zep Cloud; without a Zep account there is no local memory engine to exercise.",
+      "notes": "",
+      "clone_path": "",
+      "clone_present": false,
+      "revision": "7657031ac01184afe2cb220f5ee3545573b5e843",
+      "source_hashes": {}
+    },
+    {
+      "key": "supermemory",
+      "project": "Supermemory",
+      "repository": "https://github.com/supermemoryai/supermemory",
+      "recorded_revision": "16ed414e0e0c61c946b7687ec813b2064fe75dd4",
+      "language": "TypeScript",
+      "license": "MIT",
+      "tier": "not_benchmarked_in_this_tier",
+      "adapter": null,
+      "reason": "This clone carries the middleware, MCP and SDK surfaces plus the memory graph/version schemas, but the memory engine itself lives in an external service that is not part of the clone.",
+      "notes": "",
+      "clone_path": "",
+      "clone_present": false,
+      "revision": "16ed414e0e0c61c946b7687ec813b2064fe75dd4",
+      "source_hashes": {}
+    },
+    {
+      "key": "everos",
+      "project": "EverOS",
+      "repository": "https://github.com/EverMind-AI/EverOS",
+      "recorded_revision": "962c63eeaae5093b495a4763c161f8b046d41bc2",
+      "language": "Python",
+      "license": "Apache-2.0",
+      "tier": "not_benchmarked_in_this_tier",
+      "adapter": null,
+      "reason": "Its evolution and extraction paths are driven by an LLM provider; the shipped fake-LLM tests would measure the fixture, not the engine.",
+      "notes": "",
+      "clone_path": "",
+      "clone_present": false,
+      "revision": "962c63eeaae5093b495a4763c161f8b046d41bc2",
+      "source_hashes": {}
+    },
+    {
+      "key": "honcho",
+      "project": "Honcho",
+      "repository": "https://github.com/plastic-labs/honcho",
+      "recorded_revision": "12fd092213b6e09ee1ce6013e9cefe611b27bb14",
+      "language": "Python",
+      "license": "AGPL-3.0",
+      "tier": "not_benchmarked_in_this_tier",
+      "adapter": null,
+      "reason": "The observer/observed model, derived representations and dialectic retrieval require the PostgreSQL + Redis stack and provider access; none of that is provisioned for a credential-free local run.",
+      "notes": "",
+      "clone_path": "",
+      "clone_present": false,
+      "revision": "12fd092213b6e09ee1ce6013e9cefe611b27bb14",
+      "source_hashes": {}
+    },
+    {
+      "key": "memori",
+      "project": "Memori",
+      "repository": "https://github.com/MemoriLabs/Memori",
+      "recorded_revision": "574b1ea3e876f100ef82c37817d603eb7e258e59",
+      "language": "Python + Rust",
+      "license": "Apache-2.0",
+      "tier": "not_benchmarked_in_this_tier",
+      "adapter": null,
+      "reason": "Its retrieval path needs the provider-interception stack and the embedding provider; the LoCoMo evaluation additionally needs model access and a dataset that is not present in the clone.",
+      "notes": "",
+      "clone_path": "",
+      "clone_present": false,
+      "revision": "574b1ea3e876f100ef82c37817d603eb7e258e59",
+      "source_hashes": {}
+    }
+  ]
+}

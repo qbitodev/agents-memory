@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-12-28T15:52:12+00:00",
+  "generated_at": "2026-12-28T19:21:53+00:00",
   "provenance": {
-    "git_revision": "e42c6fa",
+    "git_revision": "89f18d1",
     "python": "3.12.16",
     "platform": "Windows-11-10.0.26300-SP0"
   },
@@ -168,11 +168,11 @@
     },
     "latency": {
       "count": 10,
-      "p50_ms": 14.977900000303634,
-      "p95_ms": 30.496800000037183,
-      "min_ms": 11.89890000023297,
-      "max_ms": 30.496800000037183,
-      "mean_ms": 16.927640000176325
+      "p50_ms": 5.9225000004516914,
+      "p95_ms": 10.111499999766238,
+      "min_ms": 3.7937000015517697,
+      "max_ms": 10.111499999766238,
+      "mean_ms": 6.277329999647918
     },
     "queries": [
       {
@@ -180,10 +180,10 @@
         "category": "single_hop",
         "query": "Redis Sentinel failover quorum nodes",
         "relevant_ids": [
-          "mem_01a2bd5a3909_5b2d6301"
+          "mem_01a2be1a25ec_22e2ef9c"
         ],
         "ranked_ids": [
-          "mem_01a2bd5a3909_5b2d6301"
+          "mem_01a2be1a25ec_22e2ef9c"
         ],
         "hit_at": {
           "1": 1.0,
@@ -209,10 +209,10 @@
         "category": "single_hop",
         "query": "Carol replaced Celery queues Dramatiq",
         "relevant_ids": [
-          "mem_01a2bd5a3949_ed94cae9"
+          "mem_01a2be1a2622_cd929b90"
         ],
         "ranked_ids": [
-          "mem_01a2bd5a3949_ed94cae9"
+          "mem_01a2be1a2622_cd929b90"
         ],
         "hit_at": {
           "1": 1.0,
@@ -238,14 +238,14 @@
         "category": "multi_hop",
         "query": "billing worker region and certificate rotation remediation",
         "relevant_ids": [
-          "mem_01a2bd5a38f1_19b14724",
-          "mem_01a2bd5a391f_7e66f61d",
-          "mem_01a2bd5a395f_79e923e1"
+          "mem_01a2be1a25d9_2c37c7ad",
+          "mem_01a2be1a2601_c27e820c",
+          "mem_01a2be1a2632_14e72e06"
         ],
         "ranked_ids": [
-          "mem_01a2bd5a395f_79e923e1",
-          "mem_01a2bd5a391f_7e66f61d",
-          "mem_01a2bd5a38f1_19b14724"
+          "mem_01a2be1a2632_14e72e06",
+          "mem_01a2be1a2601_c27e820c",
+          "mem_01a2be1a25d9_2c37c7ad"
         ],
         "hit_at": {
           "1": 1.0,
@@ -271,14 +271,14 @@
         "category": "multi_hop",
         "query": "Alice billing worker outage cert-manager",
         "relevant_ids": [
-          "mem_01a2bd5a38f1_19b14724",
-          "mem_01a2bd5a391f_7e66f61d",
-          "mem_01a2bd5a395f_79e923e1"
+          "mem_01a2be1a25d9_2c37c7ad",
+          "mem_01a2be1a2601_c27e820c",
+          "mem_01a2be1a2632_14e72e06"
         ],
         "ranked_ids": [
-          "mem_01a2bd5a395f_79e923e1",
-          "mem_01a2bd5a391f_7e66f61d",
-          "mem_01a2bd5a38f1_19b14724"
+          "mem_01a2be1a2632_14e72e06",
+          "mem_01a2be1a2601_c27e820c",
+          "mem_01a2be1a25d9_2c37c7ad"
         ],
         "hit_at": {
           "1": 1.0,
@@ -304,13 +304,13 @@
         "category": "temporal",
         "query": "billing worker outage 2026-02-14 mTLS certificate",
         "relevant_ids": [
-          "mem_01a2bd5a391f_7e66f61d"
+          "mem_01a2be1a2601_c27e820c"
         ],
         "ranked_ids": [
-          "mem_01a2bd5a391f_7e66f61d",
-          "mem_01a2bd5a395f_79e923e1",
-          "mem_01a2bd5a38f1_19b14724",
-          "mem_01a2bd5a3949_ed94cae9"
+          "mem_01a2be1a2601_c27e820c",
+          "mem_01a2be1a2632_14e72e06",
+          "mem_01a2be1a25d9_2c37c7ad",
+          "mem_01a2be1a2622_cd929b90"
         ],
         "hit_at": {
           "1": 1.0,
@@ -336,12 +336,12 @@
         "category": "temporal",
         "query": "January 2026 billing worker eu-central-1 migration",
         "relevant_ids": [
-          "mem_01a2bd5a38f1_19b14724"
+          "mem_01a2be1a25d9_2c37c7ad"
         ],
         "ranked_ids": [
-          "mem_01a2bd5a38f1_19b14724",
-          "mem_01a2bd5a391f_7e66f61d",
-          "mem_01a2bd5a3949_ed94cae9"
+          "mem_01a2be1a25d9_2c37c7ad",
+          "mem_01a2be1a2601_c27e820c",
+          "mem_01a2be1a2622_cd929b90"
         ],
         "hit_at": {
           "1": 1.0,
@@ -367,10 +367,10 @@
         "category": "open_domain",
         "query": "Why choose PostgreSQL 16 logical replication over Debezium CDC?",
         "relevant_ids": [
-          "mem_01a2bd5a3931_e7492ffd"
+          "mem_01a2be1a260f_2ebd7ac6"
         ],
         "ranked_ids": [
-          "mem_01a2bd5a3931_e7492ffd"
+          "mem_01a2be1a260f_2ebd7ac6"
         ],
         "hit_at": {
           "1": 1.0,
@@ -396,14 +396,14 @@
         "category": "open_domain",
         "query": "How was the billing worker certificate rotation automated?",
         "relevant_ids": [
-          "mem_01a2bd5a395f_79e923e1"
+          "mem_01a2be1a2632_14e72e06"
         ],
         "ranked_ids": [
-          "mem_01a2bd5a395f_79e923e1",
-          "mem_01a2bd5a391f_7e66f61d",
-          "mem_01a2bd5a38f1_19b14724",
-          "mem_01a2bd5a3909_5b2d6301",
-          "mem_01a2bd5a3949_ed94cae9"
+          "mem_01a2be1a2632_14e72e06",
+          "mem_01a2be1a2601_c27e820c",
+          "mem_01a2be1a25d9_2c37c7ad",
+          "mem_01a2be1a25ec_22e2ef9c",
+          "mem_01a2be1a2622_cd929b90"
         ],
         "hit_at": {
           "1": 1.0,
@@ -430,8 +430,8 @@
         "query": "Quantum lithography fab schedule in Taipei",
         "relevant_ids": [],
         "ranked_ids": [
-          "mem_01a2bd5a3949_ed94cae9",
-          "mem_01a2bd5a38f1_19b14724"
+          "mem_01a2be1a2622_cd929b90",
+          "mem_01a2be1a25d9_2c37c7ad"
         ],
         "hit_at": {
           "1": 0.0,
@@ -641,11 +641,11 @@
     },
     "latency": {
       "count": 6,
-      "p50_ms": 12.957700000697514,
-      "p95_ms": 16.111799999634968,
-      "min_ms": 11.362500000359432,
-      "max_ms": 16.111799999634968,
-      "mean_ms": 13.576666666722303
+      "p50_ms": 4.735000002256129,
+      "p95_ms": 5.969999998342246,
+      "min_ms": 3.792399998928886,
+      "max_ms": 5.969999998342246,
+      "mean_ms": 4.86073333316502
     },
     "competency_checks": {
       "temporal_as_of_passed": true,
@@ -659,10 +659,10 @@
         "category": "information_extraction",
         "query": "API gateway rate limiter sliding window tenant key",
         "relevant_ids": [
-          "mem_01a2bd5a3a99_1b6351dc"
+          "mem_01a2be1a26d3_65d9f846"
         ],
         "ranked_ids": [
-          "mem_01a2bd5a3a99_1b6351dc"
+          "mem_01a2be1a26d3_65d9f846"
         ],
         "hit_at": {
           "1": 1.0,
@@ -688,12 +688,12 @@
         "category": "multi_session_reasoning",
         "query": "payments card tokenization vault-proxy timeout circuit break",
         "relevant_ids": [
-          "mem_01a2bd5a3aac_58272285",
-          "mem_01a2bd5a3ac1_d27ac739"
+          "mem_01a2be1a26e0_c3685689",
+          "mem_01a2be1a26ef_d628a47f"
         ],
         "ranked_ids": [
-          "mem_01a2bd5a3aac_58272285",
-          "mem_01a2bd5a3ac1_d27ac739"
+          "mem_01a2be1a26e0_c3685689",
+          "mem_01a2be1a26ef_d628a47f"
         ],
         "hit_at": {
           "1": 1.0,
@@ -719,10 +719,10 @@
         "category": "knowledge_updates",
         "query": "Staging database pool max_connections",
         "relevant_ids": [
-          "mem_01a2bd5a3b0e_f2b4f311"
+          "mem_01a2be1a271b_31c7ce1e"
         ],
         "ranked_ids": [
-          "mem_01a2bd5a3b0e_f2b4f311"
+          "mem_01a2be1a271b_31c7ce1e"
         ],
         "hit_at": {
           "1": 1.0,
@@ -748,10 +748,10 @@
         "category": "knowledge_updates",
         "query": "Search telemetry exporter",
         "relevant_ids": [
-          "mem_01a2bd5a3b66_0a18f482"
+          "mem_01a2be1a2751_928ab351"
         ],
         "ranked_ids": [
-          "mem_01a2bd5a3b66_0a18f482"
+          "mem_01a2be1a2751_928ab351"
         ],
         "hit_at": {
           "1": 1.0,
@@ -887,8 +887,8 @@
     "mode_comparison": [
       {
         "mode": "native-no-vectors",
-        "insertion_seconds": 0.7631,
-        "index_seconds": 0.0482,
+        "insertion_seconds": 0.8948,
+        "index_seconds": 0.0098,
         "summary": {
           "answerable_queries": 20,
           "unanswerable_queries": 4,
@@ -1024,27 +1024,27 @@
         "latency": {
           "cold": {
             "count": 24,
-            "p50_ms": 43.25360000075307,
-            "p95_ms": 57.44180000056076,
-            "min_ms": 32.83899999951245,
-            "max_ms": 57.79549999988376,
-            "mean_ms": 44.42382500011869
+            "p50_ms": 10.086299997055903,
+            "p95_ms": 12.390700001560617,
+            "min_ms": 7.025200000498444,
+            "max_ms": 13.083900001220172,
+            "mean_ms": 10.125412500201492
           },
           "warm": {
             "count": 72,
-            "p50_ms": 45.95710000012332,
-            "p95_ms": 65.37239999943267,
-            "min_ms": 26.039899999886984,
-            "max_ms": 86.07759999995324,
-            "mean_ms": 46.03028888893985
+            "p50_ms": 8.605099999840604,
+            "p95_ms": 10.297300003003329,
+            "min_ms": 5.6554000002506655,
+            "max_ms": 11.314499999571126,
+            "mean_ms": 8.413651388915847
           }
         }
       },
       {
         "mode": "native-hybrid-hash",
         "provider": "hash",
-        "insertion_seconds": 1.1279,
-        "index_seconds": 0.0878,
+        "insertion_seconds": 0.6567,
+        "index_seconds": 0.0173,
         "summary": {
           "answerable_queries": 20,
           "unanswerable_queries": 4,
@@ -1180,27 +1180,27 @@
         "latency": {
           "cold": {
             "count": 24,
-            "p50_ms": 51.346399999602,
-            "p95_ms": 71.05560000036348,
-            "min_ms": 34.077199999956065,
-            "max_ms": 74.7073000002274,
-            "mean_ms": 51.99452499997884
+            "p50_ms": 13.450399997964269,
+            "p95_ms": 16.192300001421245,
+            "min_ms": 10.693000000173924,
+            "max_ms": 16.74780000030296,
+            "mean_ms": 13.906908333410684
           },
           "warm": {
             "count": 72,
-            "p50_ms": 48.26670000056765,
-            "p95_ms": 60.27610000001005,
-            "min_ms": 30.999100000371982,
-            "max_ms": 62.60939999992843,
-            "mean_ms": 48.41761944449748
+            "p50_ms": 17.283000001043547,
+            "p95_ms": 24.212299998907838,
+            "min_ms": 11.722100000042701,
+            "max_ms": 26.042400000733323,
+            "mean_ms": 17.645600000024487
           }
         }
       },
       {
         "mode": "native-hybrid-fastembed",
         "provider": "fastembed",
-        "insertion_seconds": 14.6629,
-        "index_seconds": 0.0734,
+        "insertion_seconds": 2.9605,
+        "index_seconds": 0.0205,
         "summary": {
           "answerable_queries": 20,
           "unanswerable_queries": 4,
@@ -1336,19 +1336,19 @@
         "latency": {
           "cold": {
             "count": 24,
-            "p50_ms": 64.07350000063161,
-            "p95_ms": 102.51689999950031,
-            "min_ms": 49.92899999979272,
-            "max_ms": 111.49470000054862,
-            "mean_ms": 68.86457916668103
+            "p50_ms": 26.986100001522573,
+            "p95_ms": 31.704299999546492,
+            "min_ms": 22.995400002400856,
+            "max_ms": 33.12189999996917,
+            "mean_ms": 27.423641667155607
           },
           "warm": {
             "count": 72,
-            "p50_ms": 81.79160000054253,
-            "p95_ms": 121.67440000030183,
-            "min_ms": 57.87919999966107,
-            "max_ms": 137.28179999998247,
-            "mean_ms": 85.41887916673356
+            "p50_ms": 28.456799998821225,
+            "p95_ms": 51.304199998412514,
+            "min_ms": 22.084299998823553,
+            "max_ms": 79.54419999805395,
+            "mean_ms": 31.420302777809816
           }
         }
       }
@@ -1356,33 +1356,48 @@
     "scale_curve": [
       {
         "records": 50,
-        "add_seconds": 1.0333,
-        "records_per_sec": 48.39,
-        "rebuild_ms": 248.85,
+        "add_seconds": 1.022,
+        "records_per_sec": 48.92,
+        "rebuild_ms": 137.3,
         "search_latency": {
           "count": 10,
-          "p50_ms": 65.97130000045581,
-          "p95_ms": 86.55300000009447,
-          "min_ms": 52.58640000010928,
-          "max_ms": 86.55300000009447,
-          "mean_ms": 69.66734000006909
+          "p50_ms": 15.210599998681573,
+          "p95_ms": 17.033600001013838,
+          "min_ms": 12.495699997089105,
+          "max_ms": 17.033600001013838,
+          "mean_ms": 15.231449999919278
         },
         "db_bytes": 221184
       },
       {
         "records": 200,
-        "add_seconds": 4.4259,
-        "records_per_sec": 45.19,
-        "rebuild_ms": 741.9,
+        "add_seconds": 3.4969,
+        "records_per_sec": 57.19,
+        "rebuild_ms": 442.52,
         "search_latency": {
           "count": 10,
-          "p50_ms": 218.44059999966703,
-          "p95_ms": 253.47539999984292,
-          "min_ms": 178.91140000028827,
-          "max_ms": 253.47539999984292,
-          "mean_ms": 217.1341900000698
+          "p50_ms": 26.56409999690368,
+          "p95_ms": 33.9745999990555,
+          "min_ms": 25.48670000032871,
+          "max_ms": 33.9745999990555,
+          "mean_ms": 27.835669999331003
         },
         "db_bytes": 430080
+      },
+      {
+        "records": 1000,
+        "add_seconds": 24.496,
+        "records_per_sec": 40.82,
+        "rebuild_ms": 2626.83,
+        "search_latency": {
+          "count": 10,
+          "p50_ms": 95.99769999840646,
+          "p95_ms": 119.17569999786792,
+          "min_ms": 88.08999999746447,
+          "max_ms": 119.17569999786792,
+          "mean_ms": 97.22431999944092
+        },
+        "db_bytes": 1335296
       }
     ]
   }

@@ -1,0 +1,1255 @@
+{
+  "abstention_sweep": [
+    {
+      "abstention_rate": 0.0,
+      "min_coverage": null,
+      "num_abstain": 8,
+      "precision_at_5": 0.7731,
+      "recall_at_5_mean": 0.9804
+    },
+    {
+      "abstention_rate": 0.75,
+      "min_coverage": 0.4,
+      "num_abstain": 8,
+      "precision_at_5": 0.7746,
+      "recall_at_5_mean": 0.9423
+    },
+    {
+      "abstention_rate": 0.875,
+      "min_coverage": 0.5,
+      "num_abstain": 8,
+      "precision_at_5": 0.8689,
+      "recall_at_5_mean": 0.9423
+    },
+    {
+      "abstention_rate": 0.875,
+      "min_coverage": 0.6,
+      "num_abstain": 8,
+      "precision_at_5": 0.9184,
+      "recall_at_5_mean": 0.8475
+    },
+    {
+      "abstention_rate": 0.875,
+      "min_coverage": 0.7,
+      "num_abstain": 8,
+      "precision_at_5": 0.9714,
+      "recall_at_5_mean": 0.6569
+    }
+  ],
+  "default_suite": {
+    "abstention_rate": null,
+    "min_coverage": null,
+    "missed_targets": [],
+    "mrr_at_5": 1.0,
+    "num_abstain": 0,
+    "num_fixtures": 11,
+    "p95_latency_ms": 69.82,
+    "passed": true,
+    "precision_at_5": 0.8909,
+    "recall_at_5_by_tag": {},
+    "recall_at_5_episodic": 1.0,
+    "recall_at_5_procedural": 1.0,
+    "recall_at_5_semantic": 1.0,
+    "targets_met": {
+      "p95_latency_ms": true,
+      "precision_at_5": true,
+      "recall_at_5_episodic": true,
+      "recall_at_5_procedural": true,
+      "recall_at_5_semantic": true
+    },
+    "turns": [
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 67.56730000051903,
+        "query": "How does the agent-memory system persist memories durably?",
+        "top_ids": [
+          "fx_000",
+          "fx_004",
+          "fx_002",
+          "fx_005",
+          "fx_001"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 61.98760000188486,
+        "query": "What is the memory hierarchy L1 L2 L3?",
+        "top_ids": [
+          "fx_002",
+          "fx_000",
+          "fx_001",
+          "fx_003",
+          "fx_004"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 72.06790000054752,
+        "query": "Explain how scopes project and global are separated.",
+        "top_ids": [
+          "fx_004",
+          "fx_005",
+          "fx_001",
+          "fx_002",
+          "fx_003"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 63.226899997971486,
+        "query": "Yesterday I fixed a SQLite WAL deadlock, what did I conclude?",
+        "top_ids": [
+          "fx_006",
+          "fx_007",
+          "fx_013",
+          "fx_011",
+          "fx_000"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 52.18140000215499,
+        "query": "Last session the deploy failed on the migrations job, what happened?",
+        "top_ids": [
+          "fx_008",
+          "fx_009",
+          "fx_010",
+          "fx_011",
+          "fx_006"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 44.57560000082594,
+        "query": "When did I last review the authentication module?",
+        "top_ids": [
+          "fx_010",
+          "fx_011",
+          "fx_009",
+          "fx_012",
+          "fx_008"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 52.78370000087307,
+        "query": "Recall the profiling session where we found the N+1 query.",
+        "top_ids": [
+          "fx_012",
+          "fx_013",
+          "fx_005",
+          "fx_020",
+          "fx_014"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 48.930100001598476,
+        "query": "How do I run the test suite for the memory package?",
+        "top_ids": [
+          "fx_014",
+          "fx_020",
+          "fx_017",
+          "fx_015",
+          "fx_016"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 40.762399999948684,
+        "query": "How can I add a new memory record from the command line?",
+        "top_ids": [
+          "fx_017",
+          "fx_016",
+          "fx_020",
+          "fx_015",
+          "fx_014"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 39.80810000211932,
+        "query": "What's the procedure to redact secrets before storing a memory?",
+        "top_ids": [
+          "fx_018",
+          "fx_019",
+          "fx_017",
+          "fx_000",
+          "fx_005"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 48.14020000048913,
+        "query": "How do I consolidate the transcript into long-term memory?",
+        "top_ids": [
+          "fx_020",
+          "fx_017",
+          "fx_016",
+          "fx_014",
+          "fx_021"
+        ]
+      }
+    ]
+  },
+  "generated_at": "2026-12-28T19:21:16+00:00",
+  "missed_targets": [],
+  "num_fixtures": 71,
+  "p95_latency_ms": 69.82,
+  "pack_suite": {
+    "abstention_rate": 0.0,
+    "min_coverage": null,
+    "missed_targets": [],
+    "mrr_at_5": 0.766,
+    "num_abstain": 8,
+    "num_fixtures": 60,
+    "p95_latency_ms": 68.48,
+    "passed": true,
+    "precision_at_5": 0.7731,
+    "recall_at_5_by_tag": {
+      "api": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "architecture": {
+        "n": 7,
+        "recall": 1.0
+      },
+      "auth": {
+        "n": 2,
+        "recall": 1.0
+      },
+      "bug": {
+        "n": 3,
+        "recall": 1.0
+      },
+      "checkout": {
+        "n": 2,
+        "recall": 1.0
+      },
+      "convention": {
+        "n": 4,
+        "recall": 1.0
+      },
+      "data": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "database": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "decision": {
+        "n": 2,
+        "recall": 1.0
+      },
+      "dependencies": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "deploy": {
+        "n": 3,
+        "recall": 1.0
+      },
+      "durability": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "flags": {
+        "n": 2,
+        "recall": 1.0
+      },
+      "git": {
+        "n": 2,
+        "recall": 1.0
+      },
+      "hard": {
+        "n": 12,
+        "recall": 0.9167
+      },
+      "incident": {
+        "n": 2,
+        "recall": 1.0
+      },
+      "migration": {
+        "n": 4,
+        "recall": 1.0
+      },
+      "mobile": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "observability": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "open-loop": {
+        "n": 3,
+        "recall": 1.0
+      },
+      "orm": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "paraphrase": {
+        "n": 13,
+        "recall": 1.0
+      },
+      "payments": {
+        "n": 2,
+        "recall": 1.0
+      },
+      "playbook": {
+        "n": 6,
+        "recall": 1.0
+      },
+      "poetry": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "postgres": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "pr-decision": {
+        "n": 3,
+        "recall": 1.0
+      },
+      "preference": {
+        "n": 3,
+        "recall": 1.0
+      },
+      "pytest": {
+        "n": 2,
+        "recall": 1.0
+      },
+      "redis": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "secrets": {
+        "n": 2,
+        "recall": 1.0
+      },
+      "security": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "sessions": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "sqlite": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "terse": {
+        "n": 4,
+        "recall": 1.0
+      },
+      "testing": {
+        "n": 2,
+        "recall": 1.0
+      },
+      "typo": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "vocabulary": {
+        "n": 7,
+        "recall": 0.8571
+      },
+      "webhooks": {
+        "n": 1,
+        "recall": 1.0
+      },
+      "workflow": {
+        "n": 3,
+        "recall": 1.0
+      }
+    },
+    "recall_at_5_episodic": 1.0,
+    "recall_at_5_procedural": 1.0,
+    "recall_at_5_semantic": 0.9412,
+    "targets_met": {
+      "p95_latency_ms": true,
+      "precision_at_5": true,
+      "recall_at_5_episodic": true,
+      "recall_at_5_procedural": true,
+      "recall_at_5_semantic": true
+    },
+    "turns": [
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 439.3314000008104,
+        "query": "What is the team's indentation preference for python files?",
+        "top_ids": [
+          "bm_000",
+          "fx_001",
+          "bm_001",
+          "fx_000",
+          "fx_002"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 49.534900001162896,
+        "query": "What is the preferred framework for writing new tests?",
+        "top_ids": [
+          "fx_001",
+          "bm_001",
+          "fx_000",
+          "fx_014",
+          "fx_002"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 47.909200002322905,
+        "query": "What is the policy on pushing commits straight to main?",
+        "top_ids": [
+          "bm_023",
+          "bm_005",
+          "bm_002",
+          "fx_005",
+          "fx_002"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 47.86040000180947,
+        "query": "How does the team expect api endpoints to format json responses?",
+        "top_ids": [
+          "bm_003",
+          "fx_005",
+          "fx_001",
+          "fx_019",
+          "fx_018"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 46.965999998064945,
+        "query": "Why do database migrations need a second-engineer review?",
+        "top_ids": [
+          "bm_022",
+          "bm_004",
+          "fx_005",
+          "fx_000",
+          "bm_003"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 46.714100000826875,
+        "query": "What is the canonical commit message style for this repo?",
+        "top_ids": [
+          "fx_001",
+          "bm_005",
+          "bm_002",
+          "fx_015",
+          "bm_007"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 50.47539999941364,
+        "query": "Explain which service owns the ledger and whether it may call the billing ui.",
+        "top_ids": [
+          "bm_006",
+          "bm_009",
+          "bm_008",
+          "fx_001",
+          "bm_007"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 49.28010000003269,
+        "query": "What is the durability contract for redis versus postgres?",
+        "top_ids": [
+          "fx_000",
+          "bm_007",
+          "bm_018",
+          "bm_023",
+          "fx_001"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 43.54640000019572,
+        "query": "How does the auth gateway rotate refresh tokens?",
+        "top_ids": [
+          "bm_008",
+          "bm_011",
+          "fx_019",
+          "bm_006",
+          "fx_018"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 42.21580000012182,
+        "query": "Explain how feature flags are delivered to clients.",
+        "top_ids": [
+          "bm_009",
+          "fx_001",
+          "fx_005",
+          "bm_005",
+          "fx_002"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 49.22019999867189,
+        "query": "Last session we hit a checkout 500, what was the root cause?",
+        "top_ids": [
+          "bm_010",
+          "bm_011",
+          "bm_014",
+          "bm_016",
+          "fx_011"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 50.36430000109249,
+        "query": "Yesterday the stripe webhooks retried in a loop, what did we find?",
+        "top_ids": [
+          "bm_011",
+          "bm_014",
+          "bm_013",
+          "bm_015",
+          "bm_010"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 44.98809999859077,
+        "query": "When did the mobile app crash on launch and what fixed it?",
+        "top_ids": [
+          "bm_012",
+          "fx_006",
+          "bm_010",
+          "fx_007",
+          "fx_010"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 44.060000000172295,
+        "query": "Previously we left the s3 bucket policy migration open, where does it stand?",
+        "top_ids": [
+          "bm_013",
+          "bm_010",
+          "fx_009",
+          "fx_008",
+          "bm_022"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 45.70889999740757,
+        "query": "Last week I noted a follow up with the data team about the nightly export, what was it?",
+        "top_ids": [
+          "bm_014",
+          "fx_011",
+          "bm_015",
+          "bm_011",
+          "bm_012"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 43.57319999689935,
+        "query": "Why did we previously reject the custom orm in PR 412?",
+        "top_ids": [
+          "bm_015",
+          "bm_011",
+          "bm_010",
+          "bm_013",
+          "bm_014"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 47.345599999971455,
+        "query": "Last month we approved shipping the new checkout flow; what was the rollout plan?",
+        "top_ids": [
+          "bm_011",
+          "bm_010",
+          "bm_016",
+          "bm_013",
+          "bm_014"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 47.12029999791412,
+        "query": "When did we choose opentelemetry over prometheus for tracing?",
+        "top_ids": [
+          "bm_017",
+          "bm_012",
+          "fx_005",
+          "bm_001",
+          "bm_009"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 50.108799998270115,
+        "query": "How do I fix ECONNRESET errors coming from the redis pool?",
+        "top_ids": [
+          "bm_018",
+          "bm_023",
+          "bm_022",
+          "bm_020",
+          "bm_021"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 41.16579999754322,
+        "query": "How to resolve sqlite database is locked errors?",
+        "top_ids": [
+          "bm_019",
+          "bm_021",
+          "bm_020",
+          "bm_018",
+          "fx_015"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 40.44419999991078,
+        "query": "How do I fix pytest collection errors after switching branches?",
+        "top_ids": [
+          "bm_020",
+          "fx_015",
+          "fx_014",
+          "bm_021",
+          "bm_018"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 40.05880000113393,
+        "query": "How do I resolve poetry.lock merge conflicts?",
+        "top_ids": [
+          "bm_021",
+          "bm_019",
+          "fx_015",
+          "fx_021",
+          "fx_006"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 44.766600000002654,
+        "query": "What are the steps to upgrade postgres from 13 to 15?",
+        "top_ids": [
+          "bm_022",
+          "bm_023",
+          "fx_017",
+          "fx_020",
+          "bm_020"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 41.6774000004807,
+        "query": "How do I migrate sessions from redis to postgres?",
+        "top_ids": [
+          "bm_018",
+          "bm_023",
+          "bm_022",
+          "fx_015",
+          "fx_020"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 46.632099998532794,
+        "query": "How can I rotate the stripe webhook signing key without downtime?",
+        "top_ids": [
+          "fx_019",
+          "fx_018",
+          "bm_024",
+          "bm_018",
+          "bm_011"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 43.266199998470256,
+        "query": "How do I deploy the payments service safely?",
+        "top_ids": [
+          "bm_025",
+          "bm_018",
+          "bm_024",
+          "fx_015",
+          "fx_014"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 43.20240000015474,
+        "query": "What's the command to deploy the payments service?",
+        "top_ids": [
+          "bm_025",
+          "bm_023",
+          "fx_015",
+          "bm_024",
+          "fx_017"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 43.183900001167785,
+        "query": "Should new tests use pytest or unittest?",
+        "top_ids": [
+          "fx_014",
+          "bm_001",
+          "bm_020",
+          "fx_015",
+          "fx_017"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 42.42969999904744,
+        "query": "What are the payments service's architectural boundaries?",
+        "top_ids": [
+          "bm_006",
+          "bm_009",
+          "fx_001",
+          "fx_005",
+          "bm_005"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 39.99909999765805,
+        "query": "Where do feature flags come from at runtime?",
+        "top_ids": [
+          "bm_012",
+          "fx_010",
+          "bm_009",
+          "bm_013",
+          "fx_015"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 45.77459999927669,
+        "query": "How are jwt access tokens issued and rotated?",
+        "top_ids": [
+          "fx_010",
+          "fx_011",
+          "fx_019",
+          "bm_008",
+          "fx_018"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 42.317600000387756,
+        "query": "What caused the checkout 500 incident last session?",
+        "top_ids": [
+          "bm_010",
+          "bm_011",
+          "bm_014",
+          "bm_012",
+          "fx_010"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 46.13799999788171,
+        "query": "Why did the mobile app crash at launch previously?",
+        "top_ids": [
+          "bm_012",
+          "fx_006",
+          "bm_014",
+          "fx_010",
+          "fx_007"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 51.94370000026538,
+        "query": "What follow-up is outstanding with the data team?",
+        "top_ids": [
+          "bm_014",
+          "bm_015",
+          "fx_002",
+          "fx_011",
+          "bm_003"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 45.92000000047847,
+        "query": "What was approved in PR 588?",
+        "top_ids": [
+          "bm_016",
+          "bm_015",
+          "bm_010",
+          "fx_011",
+          "bm_013"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 53.00640000132262,
+        "query": "Which tracing stack did the design review pick?",
+        "top_ids": [
+          "fx_011",
+          "fx_010",
+          "bm_017",
+          "bm_004",
+          "bm_016"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 53.69040000005043,
+        "query": "Pytest collection errors after switching branches \u2014 how to resolve?",
+        "top_ids": [
+          "fx_015",
+          "bm_020",
+          "fx_014",
+          "bm_019",
+          "bm_018"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 44.69779999999446,
+        "query": "How should poetry.lock merge conflicts be resolved?",
+        "top_ids": [
+          "fx_006",
+          "bm_021",
+          "bm_019",
+          "fx_003",
+          "fx_002"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 50.59070000061183,
+        "query": "What are the steps for rotating the stripe webhook signing key?",
+        "top_ids": [
+          "fx_018",
+          "bm_024",
+          "fx_019",
+          "bm_025",
+          "bm_018"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 58.30520000017714,
+        "query": "What rollout strategy does the payments deploy use?",
+        "top_ids": [
+          "bm_025",
+          "bm_024",
+          "fx_017",
+          "bm_022",
+          "bm_010"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 42.92940000232193,
+        "query": "redis econnreset",
+        "top_ids": [
+          "bm_018",
+          "bm_023",
+          "bm_007",
+          "bm_022",
+          "fx_005"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 42.53989999779151,
+        "query": "sqlite db locked fix",
+        "top_ids": [
+          "fx_006",
+          "bm_019",
+          "fx_000",
+          "bm_012",
+          "bm_021"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 43.37050000322051,
+        "query": "jwt refresh rotation",
+        "top_ids": [
+          "fx_010",
+          "fx_011",
+          "bm_008",
+          "bm_011",
+          "bm_024"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 50.34539999905974,
+        "query": "Which incident was traced to a missing column on the orders table?",
+        "top_ids": [
+          "bm_010",
+          "bm_011",
+          "bm_024",
+          "fx_013",
+          "fx_011"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 47.11899999892921,
+        "query": "Which ORM did we standardize on?",
+        "top_ids": [
+          "bm_015",
+          "bm_017",
+          "bm_005",
+          "fx_011",
+          "fx_007"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 47.427800000150455,
+        "query": "tracing vendor decision",
+        "top_ids": [
+          "bm_017",
+          "bm_016",
+          "bm_015",
+          "bm_013",
+          "fx_012"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 66.62270000015269,
+        "query": "postgress upgrade steps from 13 to 15",
+        "top_ids": [
+          "bm_022",
+          "bm_023",
+          "fx_017",
+          "fx_020",
+          "fx_015"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "procedural",
+        "latency_ms": 61.13790000017616,
+        "query": "How do we move session state off the cache without downtime?",
+        "top_ids": [
+          "bm_022",
+          "fx_020",
+          "bm_023",
+          "bm_012",
+          "bm_014"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 44.22260000137612,
+        "query": "Root cause of duplicate webhook deliveries?",
+        "top_ids": [
+          "bm_011",
+          "bm_024",
+          "bm_025",
+          "bm_015",
+          "fx_008"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "semantic",
+        "latency_ms": 47.41130000184057,
+        "query": "Can I commit straight to main?",
+        "top_ids": [
+          "bm_022",
+          "bm_005",
+          "bm_021",
+          "bm_002",
+          "bm_023"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": false,
+        "intent": "semantic",
+        "latency_ms": 73.54929999928572,
+        "query": "Is redis the source of truth?",
+        "top_ids": [
+          "bm_022",
+          "bm_018",
+          "bm_015",
+          "fx_004",
+          "fx_019"
+        ]
+      },
+      {
+        "distractors_in_top": [],
+        "hit": true,
+        "intent": "episodic",
+        "latency_ms": 47.7017999983218,
+        "query": "Why did the mobile app crash at startup?",
+        "top_ids": [
+          "bm_012",
+          "fx_006",
+          "bm_014",
+          "fx_010",
+          "bm_018"
+        ]
+      },
+      {
+        "abstained": false,
+        "intent": "abstain",
+        "latency_ms": 50.59949999849778,
+        "query": "Which GraphQL client does the mobile app use?",
+        "top_ids": [
+          "fx_005",
+          "bm_006",
+          "bm_008",
+          "bm_009",
+          "bm_018"
+        ]
+      },
+      {
+        "abstained": false,
+        "intent": "abstain",
+        "latency_ms": 75.7913000015833,
+        "query": "What is the Kubernetes pod autoscaling policy for the payments service?",
+        "top_ids": [
+          "bm_006",
+          "bm_009",
+          "bm_002",
+          "bm_025",
+          "fx_001"
+        ]
+      },
+      {
+        "abstained": false,
+        "intent": "abstain",
+        "latency_ms": 66.95079999917652,
+        "query": "Who is the on-call owner for the iOS release train?",
+        "top_ids": [
+          "bm_012",
+          "bm_025",
+          "bm_006",
+          "bm_017",
+          "bm_014"
+        ]
+      },
+      {
+        "abstained": false,
+        "intent": "abstain",
+        "latency_ms": 60.9569999978703,
+        "query": "How do we rotate the Terraform state bucket encryption key?",
+        "top_ids": [
+          "bm_011",
+          "bm_013",
+          "fx_018",
+          "fx_019",
+          "bm_024"
+        ]
+      },
+      {
+        "abstained": false,
+        "intent": "abstain",
+        "latency_ms": 68.20920000245678,
+        "query": "Which font does the marketing website use for headings?",
+        "top_ids": [
+          "bm_000",
+          "bm_005",
+          "bm_003",
+          "fx_001",
+          "bm_006"
+        ]
+      },
+      {
+        "abstained": false,
+        "intent": "abstain",
+        "latency_ms": 67.4421000003349,
+        "query": "What did the design review decide about Rust for the CLI rewrite?",
+        "top_ids": [
+          "fx_010",
+          "fx_016",
+          "fx_011",
+          "bm_004",
+          "bm_017"
+        ]
+      },
+      {
+        "abstained": false,
+        "intent": "abstain",
+        "latency_ms": 68.16780000008293,
+        "query": "What is the SLA for the analytics data warehouse refresh?",
+        "top_ids": [
+          "fx_000",
+          "bm_003",
+          "bm_008",
+          "bm_007",
+          "fx_002"
+        ]
+      },
+      {
+        "abstained": false,
+        "intent": "abstain",
+        "latency_ms": 62.66220000179601,
+        "query": "Which Android minimum SDK version do we target?",
+        "top_ids": [
+          "bm_012",
+          "bm_021",
+          "fx_011",
+          "bm_009",
+          "fx_005"
+        ]
+      }
+    ]
+  },
+  "passed": true,
+  "precision_at_5": 0.7731,
+  "provenance": {
+    "git_revision": "89f18d1",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.16"
+  },
+  "recall_at_5_episodic": 1.0,
+  "recall_at_5_procedural": 1.0,
+  "recall_at_5_semantic": 0.9412,
+  "targets": {
+    "p95_latency_ms": 75.0,
+    "precision_at_5": 0.7,
+    "recall_at_5_episodic": 0.75,
+    "recall_at_5_procedural": 0.8,
+    "recall_at_5_semantic": 0.85
+  }
+}
