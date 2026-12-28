@@ -12,6 +12,12 @@ Two deliberate choices:
   ``enabled=False``), which is the deterministic no-download mode. Entity
   extraction, link expansion and RRF fusion stay exactly as they are, so the
   measured behaviour is ``native-no-vectors``, not "the native engine".
+
+``add`` mirrors the shipped ``memory add`` / ``memory_add`` path: an eligible
+exact duplicate in the same scope is reused instead of written twice
+(``MemoryEngine.find_duplicate``), which is what the ``dedupe`` capability
+advertises. ``allow_duplicate`` exists in the CLI but is never used here, so
+the suite sees the default user-visible behaviour.
 """
 
 from __future__ import annotations
@@ -69,6 +75,7 @@ class AgentMemoryAdapter:
                 "namespace",
                 "metadata",
                 "filter",
+                "dedupe",
                 "reviewed_update",
                 "redaction",
                 "markdown_source",
@@ -112,6 +119,9 @@ class AgentMemoryAdapter:
     ) -> str:
         engine = self._engine_or_raise()
         scope = self._scope_for(namespace)
+        duplicate = engine.find_duplicate(content, type="semantic", scope=scope)
+        if duplicate is not None:
+            return duplicate.id
         record = engine.add(content, scope=scope, metadata=dict(metadata or {}))
         return record.id
 
