@@ -200,6 +200,7 @@ layers = [
     "_consolidation_capture : _consolidation_extract : _consolidation_ingest : _consolidation_lifecycle : _snapshot_create : _snapshot_restore : _snapshot_state",
     "store : _store_queries : _store_query_budget : _store_schema : _store_sync",
     "models | config",
+    "_fsio",
 ]
 ignore_imports = [
     "agent_memory.store -> agent_memory.category_index",
@@ -231,6 +232,7 @@ name = "models is a leaf module"
 type = "forbidden"
 source_modules = ["agent_memory.models"]
 forbidden_modules = [
+    "agent_memory._fsio",
     "agent_memory._session_start",
     "agent_memory._cli_parser",
     "agent_memory._consolidation_capture",

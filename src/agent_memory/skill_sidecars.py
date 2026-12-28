@@ -22,15 +22,14 @@ not part of the reviewed bundle.
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import os
-import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from agent_memory._fsio import atomic_write_text
 from agent_memory.models import MemoryRecord
 from agent_memory.redaction import redact_secrets, redact_structure
 from agent_memory.security import (
@@ -117,17 +116,8 @@ def _lexically_within_scope(scope_dir: Path, path: Path) -> bool:
 
 
 def _atomic_write(path: Path, text: str, mode: int = 0o644) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(text)
-        os.chmod(tmp_name, mode)
-        os.replace(tmp_name, path)
-    except Exception:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp_name)
-        raise
+    """Write one sidecar file; LF-only bytes on every platform (see ``_fsio``)."""
+    atomic_write_text(path, text, mode=mode)
 
 
 def script_identity_for_rel(rel_path: str) -> str:

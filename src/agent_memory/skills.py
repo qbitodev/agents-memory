@@ -14,12 +14,12 @@ import fnmatch
 import os
 import re
 import sys
-import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import yaml
 
+from ._fsio import atomic_write_text
 from .eligibility import is_eligible
 from .models import (
     ConfidenceType,
@@ -122,10 +122,23 @@ _STOPWORDS = frozenset(
 _OS_ALIASES = {"macos": "darwin", "mac": "darwin", "win": "windows", "win32": "windows"}
 
 
+#: Device names Windows refuses as a file or directory name, whatever the
+#: extension. A skill called "CON" would otherwise be unwritable there.
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {"con", "prn", "aux", "nul"}
+    | {f"com{index}" for index in range(1, 10)}
+    | {f"lpt{index}" for index in range(1, 10)}
+)
+
+
 def _slugify(name: str) -> str:
     """Canonical skill slug: lowercase, non-alphanumeric runs collapsed to dashes."""
     slug = re.sub(r"[^a-z0-9]+", "-", str(name).strip().lower()).strip("-")
-    return slug or "skill"
+    if not slug:
+        return "skill"
+    if slug in _WINDOWS_RESERVED_NAMES:
+        return f"{slug}-skill"
+    return slug
 
 
 def _human_title(name: str, steps_markdown: str) -> str:
@@ -204,18 +217,8 @@ def _confidence_label(record: MemoryRecord) -> str:
 
 
 def _write_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    """Write one skill file; LF-only bytes on every platform (see ``_fsio``)."""
+    atomic_write_text(path, text)
 
 
 def _render_skill_md(record: MemoryRecord, display_name: str) -> str:

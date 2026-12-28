@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
+from agent_memory._fsio import write_text_lf
 from agent_memory.redaction import redact_secrets, redact_structure
 
 _TRACE_ID: ContextVar[str] = ContextVar("agent_memory_trace_id", default="")
@@ -124,7 +125,7 @@ def capture_exception(
             if log_path.exists() and (log_path.stat().st_size > 5 * 1024 * 1024):
                 try:
                     lines = log_path.read_text(encoding="utf-8").splitlines()
-                    log_path.write_text("\n".join(lines[-500:]) + "\n", encoding="utf-8")
+                    write_text_lf(log_path, "\n".join(lines[-500:]) + "\n")
                 except Exception:
                     pass
             redacted_report = redact_structure(dict(report))

@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from ._fsio import write_text_lf
 from .models import SessionWorkingState, generate_memory_id, utc_now_iso
 from .security import SecurityFinding, merge_findings, quarantine_texts, scan_texts
 from .skills import match_skills
@@ -429,7 +430,7 @@ class TranscriptWatcher:
     def _write_state(self) -> None:
         self.state_file.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.state_file.with_name(self.state_file.name + ".tmp")
-        tmp.write_text(json.dumps(self._state, indent=1), encoding="utf-8")
+        write_text_lf(tmp, json.dumps(self._state, indent=1))
         os.replace(tmp, self.state_file)
 
     def poll_once(self) -> dict[str, Any]:

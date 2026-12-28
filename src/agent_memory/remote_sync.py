@@ -9,6 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from agent_memory._fsio import write_text_lf
 from agent_memory.config import DEFAULT_GITIGNORE, ensure_scope_layout
 from agent_memory.store import ScopeStore
 
@@ -73,7 +74,7 @@ def remote_sync(
 
     gitignore = scope_dir / ".gitignore"
     if not gitignore.exists():
-        gitignore.write_text(DEFAULT_GITIGNORE, encoding="utf-8")
+        write_text_lf(gitignore, DEFAULT_GITIGNORE)
 
     if remote_url:
         has_rem = _git("remote", "get-url", "--", remote, cwd=repo_root).returncode == 0

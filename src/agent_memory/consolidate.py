@@ -46,6 +46,7 @@ from agent_memory._consolidation_ingest import (
     _stage_l3_candidate as _stage_l3_candidate,
 )
 from agent_memory._consolidation_lifecycle import dispute_memory, review_staging, run_gc
+from agent_memory._fsio import write_text_lf
 from agent_memory.config import load_config
 from agent_memory.models import (
     MemoryRecord,
@@ -363,7 +364,7 @@ def _job_path(scope_dir: Path | str, session_id: str) -> Path:
 def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
+    write_text_lf(tmp, json.dumps(payload, indent=2, default=str))
     os.replace(tmp, path)
 
 

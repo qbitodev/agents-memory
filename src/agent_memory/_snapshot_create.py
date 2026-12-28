@@ -10,6 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from agent_memory._fsio import write_text_lf
 from agent_memory._snapshot_state import (
     _KIND_RE,
     MANIFEST_VERSION,
@@ -116,7 +117,7 @@ def _ensure_snapshots_ignore(scope_dir: Path) -> str:
         gitignore.write_bytes(raw + suffix + _IGNORE_ENTRY.encode("utf-8") + b"\n")
         return "updated"
     if _scope_in_git_worktree(scope_dir):
-        gitignore.write_text(f"{DEFAULT_GITIGNORE}{_IGNORE_ENTRY}\n", encoding="utf-8")
+        write_text_lf(gitignore, f"{DEFAULT_GITIGNORE}{_IGNORE_ENTRY}\n")
         return "created"
     return "absent"
 

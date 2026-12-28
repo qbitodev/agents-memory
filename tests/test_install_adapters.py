@@ -19,9 +19,11 @@ import pytest
 from agent_memory.adapters import generate_agent_config
 from agent_memory.cli import MAX_HOOK_PAYLOAD_BYTES, _hook_payload
 from agent_memory.install import (
+    _INSTALLED_HOOK_COMMAND,
     MCP_SERVER_NAME,
     build_codex_toml_block,
     install_all,
+    quote_command,
     uninstall_all,
 )
 
@@ -220,3 +222,26 @@ def test_installed_stop_hooks_enable_async_consolidation(home: Path) -> None:
         else:
             stop_cmd = cfg["hooks"]["Stop"][0]["command"]
         assert "--async-consolidation" in stop_cmd
+
+
+# --------------------------------------------------------------------------- #
+# Hook command quoting (per-platform shell)
+# --------------------------------------------------------------------------- #
+
+
+def test_quote_command_posix_quotes_with_shlex() -> None:
+    quoted = quote_command("C:/Program Files/agent-memory/memory", windows=False)
+    assert quoted == "'C:/Program Files/agent-memory/memory'"
+
+
+def test_quote_command_windows_quotes_with_double_quotes() -> None:
+    """cmd.exe and PowerShell treat single quotes literally, so a path with a
+    space would not run at all."""
+    quoted = quote_command("C:/Program Files/agent-memory/memory.exe", windows=True)
+    assert quoted == '"C:/Program Files/agent-memory/memory.exe"'
+
+
+def test_quoted_hook_command_still_recognized_as_agent_memory() -> None:
+    for windows in (True, False):
+        command = f"{quote_command('C:/Program Files/am/memory.exe', windows=windows)} hook stop --async-consolidation"
+        assert _INSTALLED_HOOK_COMMAND.search(command), command

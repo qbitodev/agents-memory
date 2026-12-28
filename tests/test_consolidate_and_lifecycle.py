@@ -209,6 +209,19 @@ def test_create_skill_slug_dir_and_explicit_id(tmp_path: Path):
     assert outcome is not None and outcome.recall_count == 1
 
 
+def test_skill_slug_avoids_windows_device_names():
+    """Windows refuses CON, NUL, COM1 ... as a file or directory name."""
+    from agent_memory.skills import _slugify
+
+    assert _slugify("CON") == "con-skill"
+    assert _slugify("lpt1") == "lpt1-skill"
+    assert _slugify("nul") == "nul-skill"
+    # Ordinary names are untouched, and an empty name still falls back.
+    assert _slugify("Deploy Helper") == "deploy-helper"
+    assert _slugify("!!!") == "skill"
+    assert _slugify("console") == "console"
+
+
 # --- GC ---
 
 

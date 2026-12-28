@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from agent_memory._fsio import write_text_lf
 from agent_memory.steering import (
     RulesResult,
     inspect_rules,
@@ -270,8 +271,19 @@ def resolve_executable(stem: str, explicit: str | None = None) -> str:
     return _script_name(stem)
 
 
-def quote_command(command: str) -> str:
-    """Quote one executable path without invoking shell expansion."""
+def quote_command(command: str, *, windows: bool | None = None) -> str:
+    """Quote one executable path for the shell that will run it.
+
+    POSIX shells want ``shlex`` quoting; cmd.exe and PowerShell treat single
+    quotes as literal characters, so a path with a space
+    (``C:/Users/Ada Lovelace/.venv/Scripts/memory.exe``) would not run at all.
+    Windows gets double quotes, which cmd.exe, PowerShell and Git Bash all
+    accept.
+    """
+    if windows is None:
+        windows = os.name == "nt"
+    if windows:
+        return f'"{command}"'
     return shlex.quote(command)
 
 
@@ -305,7 +317,7 @@ def _write_json(path: Path, data: dict[str, Any], dry_run: bool) -> None:
     if dry_run:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    write_text_lf(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 def _read_text(path: Path) -> str:
@@ -503,7 +515,7 @@ def _write_hooks_toml(path: Path, commands: dict[str, str], dry_run: bool) -> bo
     _backup(path, dry_run)
     if not dry_run:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(updated, encoding="utf-8")
+        write_text_lf(path, updated)
     return True
 
 
@@ -557,7 +569,7 @@ def install_agent(
             _backup(spec.mcp_path, dry_run)
             if not dry_run:
                 spec.mcp_path.parent.mkdir(parents=True, exist_ok=True)
-                spec.mcp_path.write_text(updated, encoding="utf-8")
+                write_text_lf(spec.mcp_path, updated)
             report.mcp_written = True
             report.changes.append(f"mcp: {spec.mcp_path}")
     else:
@@ -772,7 +784,7 @@ def uninstall_agent(
         if updated != text:
             _backup(spec.mcp_path, dry_run)
             if not dry_run:
-                spec.mcp_path.write_text(updated, encoding="utf-8")
+                write_text_lf(spec.mcp_path, updated)
             report.mcp_written = True
             report.changes.append(f"mcp removed: {spec.mcp_path}")
     else:
@@ -794,7 +806,7 @@ def uninstall_agent(
             if updated != text:
                 _backup(spec.hooks_path, dry_run)
                 if not dry_run:
-                    spec.hooks_path.write_text(updated, encoding="utf-8")
+                    write_text_lf(spec.hooks_path, updated)
                 report.hooks_written = True
                 report.changes.append(f"hooks removed: {spec.hooks_path}")
         else:

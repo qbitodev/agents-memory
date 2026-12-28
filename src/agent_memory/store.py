@@ -16,10 +16,8 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import re
 import sqlite3
-import tempfile
 import time
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
@@ -35,6 +33,7 @@ from . import (
     embedding_index,
     memory_links,
 )
+from ._fsio import atomic_write_text
 from ._store_queries import (
     row_to_record,
 )
@@ -88,26 +87,9 @@ def _atomic_write_text(path: Path, content: str) -> None:
     is a single-filesystem operation (atomic on POSIX) and never leaves a
     half-written file visible. ``fsync`` is called before ``os.replace`` to
     limit the window in which a power-cut could leave an empty destination.
+    The bytes are UTF-8 with LF endings on every platform (see ``_fsio``).
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(prefix=".tmp_", dir=str(path.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(content)
-            f.flush()
-            try:
-                os.fsync(f.fileno())
-            except OSError:
-                # Some filesystems / environments don't support fsync; safe
-                # to skip rather than fail the entire write.
-                pass
-        os.replace(tmp_path, path)
-    except Exception:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
+    atomic_write_text(path, content, fsync=True)
 
 
 def _canonical_entity_pair(a: str, b: str) -> tuple[str, str]:

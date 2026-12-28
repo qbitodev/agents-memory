@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agent_memory._cli_parser import add_subcommands
+from agent_memory._fsio import write_text_lf
 from agent_memory.adapters import (
     TranscriptWatcher,
     generate_agent_config,
@@ -346,7 +347,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         if args.output == "-":
             sys.stdout.write(exported)
         else:
-            Path(args.output).write_text(exported, encoding="utf-8")
+            write_text_lf(Path(args.output), exported)
             print(json.dumps({"output": args.output, "records": exported.count("\n") - 1}))
         return 0
 
