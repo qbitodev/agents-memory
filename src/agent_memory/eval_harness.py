@@ -93,6 +93,13 @@ class EvalTargets:
 #: The targets every published scorecard is judged against.
 DEFAULT_TARGETS = EvalTargets()
 
+#: The instant the eval corpus is seeded against and ranked at. Seeding used
+#: ``datetime.now()`` and ranking used the wall clock, so every run measured a
+#: slightly different corpus age and the published scorecard was not
+#: bit-reproducible. Both now use this one instant, which keeps each fixture
+#: record exactly at its ``days_ago`` age on every run and every machine.
+EVAL_REFERENCE_NOW = datetime(2026, 1, 1, tzinfo=UTC)
+
 DEFAULT_FIXTURES: list[dict[str, Any]] = [
     # --- semantic ---
     {
@@ -332,10 +339,6 @@ FIXTURE_RECORDS: list[dict[str, Any]] = [
 ]
 
 
-def _utc_now() -> datetime:
-    return datetime.now(UTC)
-
-
 def _load_fixture_file(path: Path | str) -> list[dict[str, Any]]:
     """Load a user-supplied JSON or YAML fixture file into a turns list."""
     fixture_path = Path(path)
@@ -381,7 +384,7 @@ def _seed_store(
     extra_records: list[dict[str, Any]] | None = None,
 ) -> None:
     """Populate a fresh store with the fixture corpus (plus any pack records)."""
-    now = _utc_now()
+    now = EVAL_REFERENCE_NOW
     all_specs = list(FIXTURE_RECORDS) + list(extra_records or [])
     for index, spec in enumerate(all_specs):
         days_ago = int(spec.get("days_ago", index % 7))
@@ -539,7 +542,12 @@ def run_eval(
             try:
                 fetch = limit if min_coverage is None else max(limit * 3, 30)
                 results = hybrid_search(
-                    query, active_stores, config=cfg, embedding_provider=provider, limit=fetch
+                    query,
+                    active_stores,
+                    config=cfg,
+                    embedding_provider=provider,
+                    limit=fetch,
+                    now=EVAL_REFERENCE_NOW,
                 )
                 results = apply_abstention(results, query, min_coverage)[:limit]
             finally:

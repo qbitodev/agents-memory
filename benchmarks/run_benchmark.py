@@ -20,7 +20,6 @@ import json
 import shutil
 import sys
 import tempfile
-from datetime import UTC
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +29,7 @@ if str(REPO_ROOT / "src") not in sys.path:
 
 from agent_memory.eval_harness import (  # noqa: E402
     DEFAULT_TARGETS,
+    EVAL_REFERENCE_NOW,
     EvalTargets,
     run_eval,
 )
@@ -96,10 +96,14 @@ def _load_pack(fixtures_path: Path) -> Any:
 
 
 def _seed_pack_records(store: Any, records: list[dict[str, Any]], provider: Any) -> None:
-    """Seed a pack's own corpus into an eval store, mirroring the harness seeding."""
-    from datetime import datetime, timedelta
+    """Seed a pack's own corpus into an eval store, mirroring the harness seeding.
 
-    now = datetime.now(UTC)
+    The reference instant is the harness's fixed ``EVAL_REFERENCE_NOW`` so the
+    ages match the suite that will rank these records.
+    """
+    from datetime import timedelta
+
+    now = EVAL_REFERENCE_NOW
     for index, spec in enumerate(records):
         days_ago = int(spec.get("days_ago", index % 7))
         if spec.get("distractor"):

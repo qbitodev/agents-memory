@@ -613,6 +613,7 @@ def hybrid_search(
     include_archived: bool = False,
     filters: Any = None,
     category: str | None = None,
+    now: datetime | None = None,
 ) -> list[SearchResult]:
     """Run hybrid search across stores and return ranked ``SearchResult``s.
 
@@ -626,6 +627,10 @@ def hybrid_search(
     without re-scoring them. A current read also drops records an active
     successor invalidated; ``as_of`` and ``include_archived`` reads keep those
     retired records reachable.
+
+    ``now`` is the reference instant for the recency term of the reranker; it
+    defaults to the current UTC time and exists so a benchmark can rank against
+    a fixed clock and stay reproducible.
 
     ``category`` is a namespace *scope*, not a filter: it resolves the subtree
     from the derived ``memory_categories`` index and removes out-of-scope
@@ -647,7 +652,7 @@ def hybrid_search(
     intent = understood["intent"]
     limit = max(1, int(limit))
     candidate_limit = max(limit * 3, CANDIDATE_FLOOR)
-    now = _utc_now()
+    now = now or _utc_now()
     as_of_dt = _parse_as_of(as_of)
 
     query_vector = None
