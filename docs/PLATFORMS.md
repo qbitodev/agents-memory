@@ -21,13 +21,19 @@ quoting, file names).
 
 | Date | Host | OS | Python | Result |
 |---|---|---|---|---|
-| 2026-12-28 | rivendell | Ubuntu 26.04.1 LTS, Linux 7.0.0 x86_64 | 3.12.16 | CI, all three jobs green (gate + pytest 3.11 and 3.13) |
-| 2026-12-28 | mac mini | macOS 27.2, Darwin 27.2.0 arm64 | 3.12.16 | `pytest`: 452 passed, 0 skipped, 47 s |
-| 2026-12-28 | workstation | Windows 11 (10.0.26300) x86_64 | 3.12.16 | `scripts/check_all.ps1`: every step green |
+| 2026-12-28 | rivendell | Ubuntu 26.04.1 LTS, Linux 7.0.0 x86_64 | 3.11 / 3.12 / 3.13 | self-hosted CI: full gate + pytest on 3.11 and 3.13, all green |
+| 2026-12-28 | mac mini | macOS 27.2, Darwin 27.2.0 arm64 | 3.12.16 | `pytest`: 455 passed, 0 skipped, 47 s |
+| 2026-12-28 | workstation | Windows 11 (10.0.26300) x86_64 | 3.12.16 | `check_all.ps1` and `check_all.sh` (Git Bash): 443 passed, 9 skipped, 261 s |
+| 2026-12-28 | GitHub-hosted | `windows-latest`, `macos-latest` | 3.12 | `platforms.yml`: both jobs green |
 
-The CI jobs run on self-hosted runners (`.github/workflows/quality-gate.yml`);
-the cross-platform job set runs on GitHub-hosted `windows-latest` and
-`macos-latest` on demand and weekly (`.github/workflows/platforms.yml`).
+The nine Windows skips are the tests that need a symlink (Windows needs
+Developer Mode or an elevated account) plus the POSIX permission-bit check;
+they run on Linux and macOS.
+
+The per-push gate runs on self-hosted runners
+(`.github/workflows/quality-gate.yml`); the cross-platform job set runs on
+GitHub-hosted `windows-latest` and `macos-latest` on demand and weekly
+(`.github/workflows/platforms.yml`).
 
 ## What the package does per platform
 
@@ -38,6 +44,14 @@ the cross-platform job set runs on GitHub-hosted `windows-latest` and
 | Hook command quoting | `shlex.quote` | double quotes (cmd.exe and PowerShell treat `'` literally) |
 | Atomic replace | `os.replace` | `os.replace`, retried while another process holds the target open |
 | Agent config directory | `~/.config/<agent>` | `%APPDATA%\<agent>` where the agent says so (Devin) |
+
+## Machine prerequisites
+
+- **Python 3.11–3.13** (3.12 is what CI runs) and `pip` or `uv`. SQLite with
+  FTS5 ships with Python, so there is no daemon, container or compiler.
+- **`git` on `PATH`** only for `memory remote-sync`. A machine with no
+  `user.name`/`user.email` still syncs: the commit falls back to
+  `agent-memory <agent-memory@localhost>` instead of failing.
 
 ## Invariants that make one store portable
 
