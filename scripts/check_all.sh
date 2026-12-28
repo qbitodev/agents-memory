@@ -5,7 +5,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-BIN=.venv/bin
+# POSIX venvs put the interpreters in .venv/bin, Windows ones in .venv/Scripts;
+# accept either so the gate runs from Git Bash / WSL as well as Linux CI.
+if [ -x .venv/bin/python ]; then
+    BIN=.venv/bin
+elif [ -x .venv/Scripts/python.exe ]; then
+    BIN=.venv/Scripts
+else
+    echo "error: .venv not found. Run: uv pip install -e '.[dev]'" >&2
+    exit 1
+fi
 MAX_TOTAL_SECONDS=600
 # The eval step constructs a MemoryEngine; pin it to disposable scopes so the
 # gate never opens or creates the developer's live project/global memory.
