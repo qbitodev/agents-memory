@@ -25,7 +25,7 @@
 - `examples/` — demo workflow + hook scripts.
 - `benchmarks/` — eval harness + fixtures + `results/` (measured comparison reports).
 - `conformance/` — development-only cross-project suite (behavioural contract, retrieval benchmark, peer adapters). Not shipped in the wheel; never changes engine behaviour.
-- `.github/` — CODEOWNERS, PR/issue templates, and `workflows/quality-gate.yml` (CI mirrors the local gate; the local gate stays the source of truth).
+- `.github/` — CODEOWNERS, PR/issue templates, and `workflows/quality-gate.yml` (CI mirrors the local gate; the local gate stays the source of truth). CI runs on the self-hosted AgentSmith runner fleet on rivendell — use `runs-on: [self-hosted, Linux, X64, ci]`, never `ubuntu-latest`, and pin `uv sync --python 3.x` because the host's system interpreter is newer than the supported range.
 
 ## Development Commands
 
