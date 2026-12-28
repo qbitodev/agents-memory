@@ -59,6 +59,24 @@ agent-memory-mcp = "agent_memory.mcp_server:main"
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_memory"]
 
+[tool.hatch.build.targets.sdist]
+# Explicit whitelist: the default sdist would also ship the local `.agent-memory/`
+# scope, `plan.md` and tool caches. Only code, tests and docs go out.
+include = [
+  "/src",
+  "/tests",
+  "/benchmarks",
+  "/conformance",
+  "/scripts",
+  "/examples",
+  "/docs",
+  "/README.md",
+  "/CHANGELOG.md",
+  "/CONTRIBUTING.md",
+  "/SECURITY.md",
+  "/LICENSE",
+]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
