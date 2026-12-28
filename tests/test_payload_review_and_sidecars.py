@@ -503,7 +503,18 @@ def test_remote_pull_detects_sidecar_only_change(tmp_path: Path) -> None:
     script.write_text(f"#!/bin/sh\n{DESTRUCTIVE}\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(global_a), "add", "-A"], check=True)
     subprocess.run(
-        ["git", "-C", str(global_a), "commit", "-m", "chore: sidecar only"],
+        [
+            "git",
+            "-C",
+            str(global_a),
+            "-c",
+            "user.name=agent-memory",
+            "-c",
+            "user.email=agent-memory@localhost",
+            "commit",
+            "-m",
+            "chore: sidecar only",
+        ],
         check=True,
         capture_output=True,
         text=True,

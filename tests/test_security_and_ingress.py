@@ -897,7 +897,18 @@ def test_remote_sync_pull_quarantines_suspicious_markdown(tmp_path: Path) -> Non
     poison.write_text(f"# Pulled externally\n\n{INJECTION}\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(tmp_path / "global_a"), "add", "-A"], check=True)
     subprocess.run(
-        ["git", "-C", str(tmp_path / "global_a"), "commit", "-m", "chore: external markdown"],
+        [
+            "git",
+            "-C",
+            str(tmp_path / "global_a"),
+            "-c",
+            "user.name=agent-memory",
+            "-c",
+            "user.email=agent-memory@localhost",
+            "commit",
+            "-m",
+            "chore: external markdown",
+        ],
         check=True,
         capture_output=True,
         text=True,

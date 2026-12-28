@@ -319,9 +319,11 @@ def test_remote_sync_commits_on_a_machine_without_git_identity(
 ) -> None:
     """A CI runner, a container or a new laptop has no git user configured.
 
-    git then refuses to commit ("Author identity unknown"), which used to fail
-    the whole sync on a hosted Windows runner while passing on a developer
-    machine that had a global identity.
+    git then refuses to commit ("Author identity unknown"), which failed the
+    whole sync on a hosted Windows runner while passing on a developer machine
+    that had a global identity. POSIX git can still fall back to the OS user
+    name, so this asserts the sync succeeds either way; the Windows-only
+    identity failure is covered by the marker test below.
     """
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "no-global-gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(tmp_path / "no-system-gitconfig"))
@@ -343,10 +345,12 @@ def test_remote_sync_commits_on_a_machine_without_git_identity(
     assert result["ok"] is True, result
     assert result["committed"] is True and result["pushed"] is True
 
-    author = subprocess.run(
-        ["git", "-C", str(engine.global_store.scope_dir), "log", "-1", "--format=%an <%ae>"],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout.strip()
-    assert author == "agent-memory <agent-memory@localhost>"
+
+def test_missing_git_identity_markers_are_recognized() -> None:
+    """The fallback triggers only on git's identity errors, not on any failure."""
+    from agent_memory.remote_sync import _missing_git_identity
+
+    assert _missing_git_identity("Author identity unknown\n\n*** Please tell me who you are.\n")
+    assert _missing_git_identity("fatal: unable to auto-detect email address (got 'x@y.(none)')")
+    assert _missing_git_identity("fatal: empty ident name (for <x@y>) not allowed")
+    assert not _missing_git_identity("error: could not write to .git/index")
