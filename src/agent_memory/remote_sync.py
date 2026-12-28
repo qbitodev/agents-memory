@@ -13,6 +13,25 @@ from agent_memory._fsio import write_text_lf
 from agent_memory.config import DEFAULT_GITIGNORE, ensure_scope_layout
 from agent_memory.store import ScopeStore
 
+#: Identity used for sync commits when the machine has no git user configured.
+FALLBACK_GIT_NAME = "agent-memory"
+FALLBACK_GIT_EMAIL = "agent-memory@localhost"
+
+#: What git prints when it has no identity to sign a commit with, across
+#: versions and platforms.
+_GIT_IDENTITY_MARKERS = (
+    "author identity unknown",
+    "please tell me who you are",
+    "unable to auto-detect email address",
+    "empty ident name",
+)
+
+
+def _missing_git_identity(stderr: str) -> bool:
+    """True when a failed ``git commit`` failed only because of a missing identity."""
+    lowered = stderr.lower()
+    return any(marker in lowered for marker in _GIT_IDENTITY_MARKERS)
+
 
 def remote_sync(
     store: ScopeStore,
@@ -294,6 +313,23 @@ def remote_sync(
         if diff_proc.returncode == 1:
             commit_msg = message or f"chore(memory): sync {store.scope} memories"
             commit_proc = _git("commit", "-m", commit_msg, "--", *stage_paths, cwd=repo_root)
+            if commit_proc.returncode != 0 and _missing_git_identity(commit_proc.stderr):
+                # A fresh machine — a CI runner, a container, a new laptop —
+                # has no user.name/user.email, and git refuses to commit. The
+                # sync commit is machine-generated either way, so sign it as
+                # agent-memory rather than fail the whole sync.
+                commit_proc = _git(
+                    "-c",
+                    f"user.name={FALLBACK_GIT_NAME}",
+                    "-c",
+                    f"user.email={FALLBACK_GIT_EMAIL}",
+                    "commit",
+                    "-m",
+                    commit_msg,
+                    "--",
+                    *stage_paths,
+                    cwd=repo_root,
+                )
             if commit_proc.returncode != 0:
                 return {
                     "ok": False,

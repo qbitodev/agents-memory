@@ -312,3 +312,41 @@ def test_remote_sync_restores_local_files_after_initial_checkout_failure(
     assert local_memory.read_bytes() == local_contents
     assert local_config.read_text(encoding="utf-8") == "retrieval:\n  limit: 17\n"
     assert not (global_dir / "remote.md").exists()
+
+
+def test_remote_sync_commits_on_a_machine_without_git_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A CI runner, a container or a new laptop has no git user configured.
+
+    git then refuses to commit ("Author identity unknown"), which used to fail
+    the whole sync on a hosted Windows runner while passing on a developer
+    machine that had a global identity.
+    """
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "no-global-gitconfig"))
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(tmp_path / "no-system-gitconfig"))
+    for name in (
+        "GIT_AUTHOR_NAME",
+        "GIT_AUTHOR_EMAIL",
+        "GIT_COMMITTER_NAME",
+        "GIT_COMMITTER_EMAIL",
+        "EMAIL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    bare_remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", str(bare_remote)], check=True, capture_output=True)
+    engine = MemoryEngine(cwd=tmp_path, global_dir=tmp_path / "vault")
+    engine.add("Sync commits work without a configured git identity", scope="global")
+
+    result = engine.remote_sync(init=True, remote_url=str(bare_remote), branch="main")
+    assert result["ok"] is True, result
+    assert result["committed"] is True and result["pushed"] is True
+
+    author = subprocess.run(
+        ["git", "-C", str(engine.global_store.scope_dir), "log", "-1", "--format=%an <%ae>"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    assert author == "agent-memory <agent-memory@localhost>"

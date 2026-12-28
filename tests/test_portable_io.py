@@ -24,6 +24,7 @@ from agent_memory.models import (
 from agent_memory.skills import create_skill
 from agent_memory.store import ScopeStore
 
+CRLF = bytes([13, 10])
 MULTILINE = "first line\nsecond line\nthird line"
 
 
@@ -172,3 +173,24 @@ def test_replace_atomic_gives_up_after_the_last_attempt(
     monkeypatch.setattr(_fsio, "_REPLACE_DELAY_SECONDS", 0.0)
     with pytest.raises(PermissionError):
         replace_atomic(source, target)
+
+
+def test_hook_wrappers_exist_for_every_shell_and_event() -> None:
+    """Each hook event ships a POSIX and a Windows wrapper, and they call the CLI."""
+    hooks = Path(__file__).resolve().parents[1] / "examples" / "hooks"
+    events = {
+        "session_start": "session-start",
+        "pre_prompt": "pre-prompt",
+        "post_response": "post-response",
+        "stop": "stop",
+    }
+    for stem, cli_event in events.items():
+        posix = hooks / f"{stem}.sh"
+        windows = hooks / f"{stem}.cmd"
+        assert posix.is_file(), posix.name
+        assert windows.is_file(), windows.name
+        assert f"hook {cli_event}" in posix.read_text(encoding="utf-8")
+        assert f"hook {cli_event}" in windows.read_text(encoding="utf-8")
+        # The POSIX wrapper must not carry CRLF: a bash script with CRLF fails
+        # with "bad interpreter" on Linux and macOS.
+        assert posix.read_bytes().count(CRLF) == 0, posix.name
