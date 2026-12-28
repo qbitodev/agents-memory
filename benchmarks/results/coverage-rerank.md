@@ -1,5 +1,7 @@
 # Coverage rerank (roadmap M4)
 
+> Provenance: this run recorded no commit, host or invocation. The numbers describe the pack corpus as it was at the time; today the pack is 38 records / 60 turns (52 answerable, 8 abstention) in `benchmarks/fixtures/coding_agent_eval.yaml`, so re-running the command may not reproduce these exact values.
+
 `retrieval.coverage_rerank_weight = w` multiplies each fused score by
 `1 + w * coverage`, where coverage is the fraction of query terms found in
 the record (the same measure as `--min-coverage`). Off by default.

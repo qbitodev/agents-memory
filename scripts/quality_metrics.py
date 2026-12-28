@@ -19,6 +19,7 @@ import argparse
 import datetime
 import json
 import os
+import platform
 import subprocess
 import sys
 from pathlib import Path
@@ -223,9 +224,27 @@ def collect_size_profile() -> dict[str, object]:
     }
 
 
+def git_revision() -> str:
+    """Best-effort short commit of the checkout, so a report names its revision."""
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):  # pragma: no cover - no git on PATH
+        return "unknown"
+    return out.stdout.strip() or "unknown"
+
+
 def build_report() -> dict[str, object]:
     return {
         "timestamp": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
+        "git_revision": git_revision(),
+        "platform": platform.platform(),
         "pytest": collect_pytest(),
         "coverage": collect_coverage(),
         "lint": collect_lint(),
@@ -246,6 +265,8 @@ def render_markdown(report: dict[str, object]) -> str:
         "# Code Quality Metrics",
         "",
         f"Generated: {report['timestamp']}",
+        f"Revision: `{report.get('git_revision', 'unknown')}` on "
+        f"{report.get('platform', 'unknown')}",
         "",
         "## Tests",
         f"- passed: {pytest_d['passed']}, failed: {pytest_d['failed']}, "

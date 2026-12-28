@@ -1,5 +1,7 @@
 # Per-channel candidate pool
 
+> Provenance: this run recorded no commit, host or invocation. The numbers describe the pack corpus as it was at the time; today the pack is 38 records / 60 turns (52 answerable, 8 abstention) in `benchmarks/fixtures/coding_agent_eval.yaml`, so re-running the command may not reproduce these exact values.
+
 `hybrid_search` takes `max(3 * limit, CANDIDATE_FLOOR)` candidates from each
 channel before RRF fusion. At `limit = 5` the old floor of 30 truncated
 channels where a relevant record ranked between 31st and 60th, so it lost the
@@ -16,7 +18,7 @@ RRF contribution from those channels.
 
 A floor of 60 raises pack Precision@5 by 0.04, leaves MRR@5 and recall
 unchanged, and costs about 5 ms of p95 latency (the target is under 75 ms).
-Going above 60 adds nothing. Caveat: the pack corpus has about 70 records, so
+Going above 60 adds nothing. Caveat: the pack corpus had about 70 records at the time of this run, so
 a floor of 60 nearly covers it; real vaults are larger and the per-channel
 cost grows linearly with the floor.
 

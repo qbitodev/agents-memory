@@ -22,4 +22,10 @@ def test_external_benchmarks_cli_writes_json_and_markdown_reports(
     assert report_path.is_file()
     md_path = report_path.with_suffix(".md")
     assert md_path.is_file()
-    assert "# External & Mode/Scale Benchmark Report" in md_path.read_text(encoding="utf-8")
+    rendered = md_path.read_text(encoding="utf-8")
+    assert "# Local Fixture & Mode/Scale Benchmark Report" in rendered
+    # The fixtures are named after the published evaluations but must never
+    # present themselves as those datasets.
+    assert "not** those datasets" in rendered
+    assert "locomo-shaped-local-fixture" in payload["locomo"]["benchmark"]
+    assert "longmemeval-shaped-local-fixture" in payload["longmemeval"]["benchmark"]

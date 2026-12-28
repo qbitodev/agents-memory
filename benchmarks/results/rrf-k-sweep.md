@@ -1,5 +1,7 @@
 # RRF k sweep (roadmap M5)
 
+> Provenance: this run recorded no commit, host or invocation. The numbers describe the pack corpus as it was at the time; today the pack is 38 records / 60 turns (52 answerable, 8 abstention) in `benchmarks/fixtures/coding_agent_eval.yaml`, so re-running the command may not reproduce these exact values.
+
 Reproduce: `.venv/bin/python benchmarks/rrf_k_sweep.py`. Reported only; the
 shipped default stays `rrf_k = 60`.
 
@@ -17,7 +19,7 @@ A lower k puts the expected memory first more often (higher MRR@5) but lets
 more off-intent results into the top 5 (lower Precision@5). k = 10 breaks the
 0.70 Precision@5 target. k = 30 gains 0.05 MRR@5 for 0.06 Precision@5.
 
-Decision: keep k = 60. The pack has 40 records, which is too few to justify a
+Decision: keep k = 60. The pack had 40 records at the time of this run, which is too few to justify a
 default change that costs precision.
 
 ## Query-length adaptive k (checked, not pursued)

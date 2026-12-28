@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""External-protocol and mode/scale benchmarks for Agent Memory.
+"""Local-fixture and mode/scale benchmarks for Agent Memory.
 
-Exercises three deterministic, zero-network benchmark tracks modeled after
-peer memory evaluations:
+Exercises three deterministic, zero-network benchmark tracks. The first two are
+**local fixtures shaped like** two published memory evaluations; they are written
+inline in this file, they are not those datasets, and no number here is
+comparable to a published LoCoMo or LongMemEval result.
 
-1. ``locomo-protocol`` — 5-category multi-session conversational evaluation
-   (single_hop, multi_hop, temporal, open_domain, adversarial).
-2. ``longmemeval-protocol`` — 5-competency longitudinal evaluation
-   (information_extraction, multi_session_reasoning, temporal_reasoning,
-   knowledge_updates, abstention), exercising ``--as-of`` and ``correct``.
+1. ``locomo-shaped-local-fixture`` — 5 categories, 6 records, 10 queries
+   (2 per category), exercising multi-session recall.
+2. ``longmemeval-shaped-local-fixture`` — 5 competencies, 6 records, 8 queries
+   (2 per category, 1 for information_extraction), exercising ``--as-of`` and
+   ``correct``.
 3. ``mode-and-scale`` — head-to-head ``native-no-vectors`` vs.
    ``native-hybrid-hash`` on ``memory_comparison.json`` plus write/rebuild/query
    scaling curves.
@@ -18,7 +20,9 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import importlib.util
 import json
+import platform
 import shutil
 import sys
 import tempfile
@@ -44,6 +48,7 @@ from conformance.retrieval import load_fixture, run_retrieval  # noqa: E402
 
 from agent_memory.config import EmbeddingConfig, MemoryConfig  # noqa: E402
 from agent_memory.corrections import amend_record  # noqa: E402
+from agent_memory.embeddings import HashEmbeddingProvider  # noqa: E402
 from agent_memory.engine import MemoryEngine  # noqa: E402
 from agent_memory.models import MemoryRecord, MemorySource  # noqa: E402
 
@@ -96,7 +101,10 @@ def _run_queries(
 
 
 def run_locomo_eval(tmp_root: Path | None = None) -> dict[str, Any]:
-    """Run a 5-category LoCoMo-style multi-session conversational evaluation."""
+    """Run a 5-category LoCoMo-*shaped* local fixture (6 records, 2 queries per category).
+
+    This is not the LoCoMo dataset; the numbers are not comparable to it.
+    """
     root, cleanup = _workdir(tmp_root, "locomo")
     engine: MemoryEngine | None = None
     try:
@@ -187,7 +195,7 @@ def run_locomo_eval(tmp_root: Path | None = None) -> dict[str, Any]:
         ]
         outcomes, latencies = _run_queries(engine, specs)
         return {
-            "benchmark": "locomo-protocol",
+            "benchmark": "locomo-shaped-local-fixture",
             "records": 6,
             "summary": aggregate(outcomes),
             "by_category": aggregate_by_category(outcomes),
@@ -201,7 +209,10 @@ def run_locomo_eval(tmp_root: Path | None = None) -> dict[str, Any]:
 
 
 def run_longmemeval(tmp_root: Path | None = None) -> dict[str, Any]:
-    """Run a 5-competency LongMemEval-style longitudinal memory evaluation."""
+    """Run a 5-competency LongMemEval-*shaped* local fixture (6 records, 8 queries).
+
+    This is not the LongMemEval dataset; the numbers are not comparable to it.
+    """
     root, cleanup = _workdir(tmp_root, "longmemeval")
     engine: MemoryEngine | None = None
     try:
@@ -371,7 +382,7 @@ def run_longmemeval(tmp_root: Path | None = None) -> dict[str, Any]:
 
         summary = aggregate(outcomes)
         return {
-            "benchmark": "longmemeval-protocol",
+            "benchmark": "longmemeval-shaped-local-fixture",
             "summary": summary,
             "by_category": aggregate_by_category(outcomes),
             "latency": latency_summary(latencies),
@@ -389,12 +400,30 @@ def run_longmemeval(tmp_root: Path | None = None) -> dict[str, Any]:
             shutil.rmtree(root, ignore_errors=True)
 
 
-def _run_hybrid_hash_comparison(root: Path) -> dict[str, Any]:
-    """Run memory_comparison.json through MemoryEngine with HashEmbeddingProvider enabled."""
+def _force_provider(engine: MemoryEngine, provider: Any) -> None:
+    """Point the engine and every store at one explicit embedding provider.
+
+    The provider is otherwise chosen by environment (``fastembed`` when the
+    package is importable, the deterministic hash embedder when it is not), so a
+    mode label would silently mean different things on different machines.
+    """
+    engine.embedding_provider = provider
+    for store in engine.active_stores():
+        store.embedding_provider = provider
+
+
+def _run_hybrid_comparison(root: Path, *, mode: str, provider: str) -> dict[str, Any]:
+    """Run memory_comparison.json through MemoryEngine with one explicit provider.
+
+    ``provider`` is ``hash`` (deterministic offline embedder, dim 384) or
+    ``fastembed`` (the shipped dense backend, model downloaded on first use).
+    """
     fixture = load_fixture(COMPARISON_FIXTURE)
     engine: MemoryEngine | None = None
     try:
-        engine = _open_engine(root / "hybrid_hash", vectors_enabled=True)
+        engine = _open_engine(root / mode, vectors_enabled=True)
+        if provider == "hash":
+            _force_provider(engine, HashEmbeddingProvider())
         id_map: dict[str, str] = {}
         t_add0 = time.perf_counter()
         for rec in fixture.records:
@@ -423,7 +452,8 @@ def _run_hybrid_hash_comparison(root: Path) -> dict[str, Any]:
                 warm_ms.append((time.perf_counter() - t0) * 1000.0)
 
         return {
-            "mode": "native-hybrid-hash",
+            "mode": mode,
+            "provider": provider,
             "insertion_seconds": round(insertion_s, 4),
             "index_seconds": round(index_s, 4),
             "summary": aggregate(outcomes),
@@ -452,7 +482,15 @@ def run_mode_and_scale_eval(
             "by_category": lexical_res.by_category,
             "latency": {"cold": lexical_res.cold_latency, "warm": lexical_res.warm_latency},
         }
-        hybrid_dict = _run_hybrid_hash_comparison(root)
+        mode_rows = [
+            _run_hybrid_comparison(root, mode="native-hybrid-hash", provider="hash"),
+        ]
+        if importlib.util.find_spec("fastembed") is not None:
+            # The dense leg this project actually ships, measured on the same
+            # fixture. Skipped (and reported as skipped) without fastembed.
+            mode_rows.append(
+                _run_hybrid_comparison(root, mode="native-hybrid-fastembed", provider="fastembed")
+            )
 
         scale_rows: list[dict[str, Any]] = []
         for count in scales:
@@ -496,7 +534,7 @@ def run_mode_and_scale_eval(
 
         return {
             "benchmark": "mode-and-scale",
-            "mode_comparison": [lexical_dict, hybrid_dict],
+            "mode_comparison": [lexical_dict, *mode_rows],
             "scale_curve": scale_rows,
         }
     finally:
@@ -504,13 +542,36 @@ def run_mode_and_scale_eval(
             shutil.rmtree(root, ignore_errors=True)
 
 
+def _git_revision() -> str:
+    """Best-effort short commit of the checkout, or ``unknown``."""
+    import subprocess
+
+    try:
+        out = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):  # pragma: no cover - no git on PATH
+        return "unknown"
+    return out.stdout.strip() or "unknown"
+
+
 def run_all_external_benchmarks(
     tmp_root: Path | None = None,
     scales: tuple[int, ...] = (50, 200),
 ) -> dict[str, Any]:
-    """Run all three external/mode/scale benchmark suites and return one payload."""
+    """Run all three local-fixture/mode/scale benchmark suites and return one payload."""
     return {
         "generated_at": datetime.now(UTC).replace(microsecond=0).isoformat(),
+        "provenance": {
+            "git_revision": _git_revision(),
+            "python": platform.python_version(),
+            "platform": platform.platform(),
+        },
         "locomo": run_locomo_eval(tmp_root=tmp_root),
         "longmemeval": run_longmemeval(tmp_root=tmp_root),
         "mode_and_scale": run_mode_and_scale_eval(tmp_root=tmp_root, scales=scales),
@@ -519,15 +580,24 @@ def run_all_external_benchmarks(
 
 def render_markdown_report(report: dict[str, Any]) -> str:
     """Format the multi-suite benchmark output as a readable Markdown report."""
+    provenance = report.get("provenance", {})
     lines = [
-        "# External & Mode/Scale Benchmark Report",
+        "# Local Fixture & Mode/Scale Benchmark Report",
         "",
         f"- Generated: `{report['generated_at']}`",
+        f"- Revision: `{provenance.get('git_revision', 'unknown')}` on "
+        f"{provenance.get('platform', 'unknown')} (Python {provenance.get('python', 'unknown')})",
+        "- The first two suites are **local fixtures shaped like** the LoCoMo and LongMemEval "
+        "evaluations: 6 records each, 2 queries per category, written inline in "
+        "`benchmarks/external_benchmarks.py`. They are **not** those datasets and no number "
+        "here is comparable to a published LoCoMo or LongMemEval result.",
+        "- The scale curve is a single-machine curve over generated records; treat its upper "
+        "bound as the largest size actually measured.",
         "",
     ]
     for key, title in (
-        ("locomo", "LoCoMo-Protocol (5-Category Multi-Session)"),
-        ("longmemeval", "LongMemEval-Protocol (5-Competency Longitudinal)"),
+        ("locomo", "LoCoMo-shaped local fixture (5 categories, n = 2 per category)"),
+        ("longmemeval", "LongMemEval-shaped local fixture (5 competencies, n = 2 per category)"),
     ):
         suite = report[key]
         s = suite["summary"]
@@ -541,6 +611,11 @@ def render_markdown_report(report: dict[str, Any]) -> str:
         )
         for cat, m in suite["by_category"].items():
             q_cnt = m["answerable_queries"] or m["unanswerable_queries"]
+            if not m["answerable_queries"]:
+                # An abstention-only category has no answerable query: it is not a
+                # retrieval miss, so it is reported as not applicable rather than 0.000.
+                lines.append(f"| {cat} (unanswerable only) | {q_cnt} | — | — | — | — | — |")
+                continue
             lines.append(
                 f"| {cat} | {q_cnt} | {m['hit_at']['1']:.3f} | {m['hit_at']['5']:.3f} | "
                 f"{m['recall_at']['5']:.3f} | {m['mrr_at_10']:.3f} | {m['ndcg_at_10']:.3f} |"
@@ -595,7 +670,9 @@ def render_markdown_report(report: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run LoCoMo, LongMemEval, mode & scale benchmarks")
+    parser = argparse.ArgumentParser(
+        description="Run the LoCoMo/LongMemEval-shaped local fixtures plus the mode & scale benchmarks"
+    )
     parser.add_argument("--json", action="store_true", help="Print JSON output")
     parser.add_argument(
         "--report", type=str, default=None, help="Write JSON and companion .md report"
