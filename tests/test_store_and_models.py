@@ -71,6 +71,28 @@ def test_walk_markdown_symlinks(store: ScopeStore, tmp_path: Path) -> None:
     assert list(store._walk_markdown()) == []
 
 
+def test_walk_markdown_does_not_resolve_every_file(store: ScopeStore, monkeypatch) -> None:
+    """The containment check must not cost one ``Path.resolve`` per record.
+
+    ``hybrid_search`` syncs before every query, so a per-file resolve dominated
+    search latency at 1000 records (~0.9 s per query on Windows). The walk now
+    relies on ``os.walk(followlinks=False)`` plus ``is_symlink`` instead.
+    """
+    record = _make_record(rid="rec_walk", summary="walk guard")
+    _write_record_markdown(store.scope_dir, record)
+    calls: list[Path] = []
+    original = Path.resolve
+
+    def counted(self: Path, *args, **kwargs) -> Path:
+        calls.append(self)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", counted)
+    walked = list(store._walk_markdown())
+    assert [rel for _path, rel in walked] == [f"memories/semantic/{record.id}.md"]
+    assert calls == []
+
+
 def _make_record(
     *,
     rid: str | None = None,

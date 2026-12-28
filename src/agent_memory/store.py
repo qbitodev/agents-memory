@@ -986,21 +986,33 @@ class ScopeStore:
             self._adjust_entity_graph(record.entities, 1)
 
     def _walk_markdown(self) -> Iterator[tuple[Path, str]]:
+        """Yield ``(abs_path, rel_path)`` for every canonical Markdown file.
+
+        The walk never leaves the scope: ``os.walk(followlinks=False)`` does not
+        descend into a symlinked directory and symlinked files are skipped. That
+        containment guarantee used to cost one ``Path.resolve(strict=True)`` per
+        file, which dominated ``sync()`` on Windows — a 1000-record scope spent
+        ~0.9 s in the walk alone, paid on every search because ``hybrid_search``
+        syncs first.
+        """
         memories_root = self.scope_dir / "memories"
         prefix_length = len(self.scope_dir.as_posix().rstrip("/")) + 1
         for sub in self.MEMORY_FOLDERS:
             folder = memories_root / sub
             if not folder.is_dir():
                 continue
-            for path in sorted(folder.rglob("*.md")):
-                if path.name == "core.md" or path.is_symlink():
-                    continue
-                try:
-                    path.resolve(strict=True).relative_to(self.scope_dir.resolve())
-                except (OSError, ValueError):
-                    continue
-                rel = path.as_posix()[prefix_length:]
-                yield path, rel
+            found: list[Path] = []
+            for dirpath, dirnames, filenames in os.walk(folder, followlinks=False):
+                dirnames.sort()
+                for name in filenames:
+                    if not name.endswith(".md") or name == "core.md":
+                        continue
+                    path = Path(dirpath) / name
+                    if path.is_symlink():
+                        continue
+                    found.append(path)
+            for path in sorted(found):
+                yield path, path.as_posix()[prefix_length:]
 
     def _is_duplicate_of_indexed_record(self, record: MemoryRecord, rel: str) -> bool:
         """True when this file holds a record already indexed under another path.
