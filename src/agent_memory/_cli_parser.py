@@ -576,6 +576,14 @@ def add_subcommands(parser: argparse.ArgumentParser) -> None:
     # eval
     p_eval = sub.add_parser("eval", parents=[sub_common], help="Run evaluation benchmark suite")
     p_eval.add_argument("--fixtures", type=str, default=None)
+    p_eval.add_argument(
+        "--quality-only",
+        action="store_true",
+        help=(
+            "Assert the recall and precision targets only; the p95 latency budget "
+            "is hardware-dependent and is still measured and reported"
+        ),
+    )
 
     # adapter-config
     p_ada = sub.add_parser(

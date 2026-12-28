@@ -17,7 +17,7 @@ arguments are described in the subcommand help (`memory <command> --help`).
 | `memory dispute` | Challenge a memory and move it to staging | `--id`, `--reason` |
 | `memory doctor` | Diagnose canonical and derived vault health without synchronizing | `--scope`, `--fix` |
 | `memory drill-down` | Drill down from an L1/L2 memory into raw L0 transcript turns | `--id`, `--context-turns`, `--content`, `--start`, `--end`, `--scope` |
-| `memory eval` | Run evaluation benchmark suite | `--fixtures` |
+| `memory eval` | Run evaluation benchmark suite | `--fixtures`, `--quality-only` |
 | `memory evolve-skill` | Stage or apply a self-healing v+1 skill patch with pitfalls | `--pitfall`, `--steps`, `--auto-approve`, `--scope` |
 | `memory explain` | Show provenance and supersession chain for a memory | `--id` |
 | `memory export` | Write a redacted JSONL bundle of active memories | `--scope`, `--output` |

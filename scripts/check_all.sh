@@ -38,10 +38,12 @@ run_step "requirements.txt sync check" "$BIN/python" scripts/sync_requirements.p
 run_step "release notes & version parity check" "$BIN/python" scripts/release.py --check
 run_step "generated CLI & MCP docs are current" "$BIN/python" scripts/generate_docs.py --check
 run_step "pytest (coverage gate >=65% + invariant oracle)" "$BIN/python" -m pytest
+# --quality-only: the recall/precision targets are deterministic, the p95
+# latency budget is hardware-dependent and is still measured and reported.
 run_step "memory eval regression gate" env \
     AGENT_MEMORY_PROJECT_DIR="$EVAL_ROOT/project/.agent-memory" \
     AGENT_MEMORY_GLOBAL_DIR="$EVAL_ROOT/global" \
-    bash -c '"$0" eval --json >/dev/null' "$BIN/memory"
+    bash -c '"$0" eval --quality-only --json >/dev/null' "$BIN/memory"
 
 PIPELINE_END_MS=$("$BIN/python" -c 'import time; print(int(time.time() * 1000))')
 TOTAL_MS=$((PIPELINE_END_MS - PIPELINE_START_MS))

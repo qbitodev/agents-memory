@@ -9,11 +9,12 @@ p95 latency, and a pass verdict.
 from __future__ import annotations
 
 import json
+import math
 import shutil
 import tempfile
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -92,6 +93,17 @@ class EvalTargets:
 
 #: The targets every published scorecard is judged against.
 DEFAULT_TARGETS = EvalTargets()
+
+
+def quality_only(targets: EvalTargets = DEFAULT_TARGETS) -> EvalTargets:
+    """Return ``targets`` with the latency budget removed.
+
+    The recall and precision floors are deterministic; the p95 budget is not,
+    so a gate that has to pass on any machine (CI, a laptop) asserts the
+    quality targets and still reports the measured latency.
+    """
+    return replace(targets, p95_latency_ms=math.inf)
+
 
 #: The instant the eval corpus is seeded against and ranked at. Seeding used
 #: ``datetime.now()`` and ranking used the wall clock, so every run measured a

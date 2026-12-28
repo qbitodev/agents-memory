@@ -22,7 +22,7 @@ from agent_memory.disclosure import (
 )
 from agent_memory.doctor import DoctorError, run_doctor
 from agent_memory.engine import MemoryEngine
-from agent_memory.eval_harness import run_eval
+from agent_memory.eval_harness import DEFAULT_TARGETS, quality_only, run_eval
 from agent_memory.install import check_all, install_all, uninstall_all
 from agent_memory.retrieval import format_results_within_budget
 from agent_memory.snapshots import (
@@ -628,7 +628,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "eval":
-        res = run_eval(fixtures_path=args.fixtures)
+        targets = quality_only() if args.quality_only else DEFAULT_TARGETS
+        res = run_eval(fixtures_path=args.fixtures, targets=targets)
         print(json.dumps(res, indent=2, default=str))
         if res.get("missed_targets"):
             print(
