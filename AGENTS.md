@@ -55,18 +55,7 @@ uv pip install -e ".[dev]"
 # Docs/regenerate
 .venv/bin/python scripts/generate_docs.py
 .venv/bin/python scripts/sync_requirements.py
-
-# Publish the public release mirror (dry run unless --push is given)
-scripts/publish_public.sh            # clone, rewrite, scan, doc checks; nothing pushed
-scripts/publish_public.sh --push     # same, then force-push master and tags to PUBLIC_REMOTE
 ```
-
-`scripts/publish_public.sh` is the only place that knows how the private
-checkout differs from the public mirror: it rewrites author identities and
-personal paths, drops `.agent-memory/`, `plan.md`, itself and the self-hosted
-`quality-gate.yml`, scans the result for the removed identifiers, and refuses
-to run on a dirty checkout. The public copy's CI is GitHub-hosted only
-(`platforms.yml`); the self-hosted gate stays on the private repo.
 
 The import-linter contracts, feature-flag census and security review run in both
 quality-gate scripts and on every commit via pre-commit, even without matching
