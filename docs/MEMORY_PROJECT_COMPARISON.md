@@ -59,25 +59,26 @@ does not mean "is trustworthy"; "offline" does not mean "no provider needed";
 
 ## 2. The eleven projects at a glance
 
-Revisions are the clone heads of the latest measured run (2026-11-19). The
-per-project source reviews in Section 4 cite the revision they were written
-against; the re-run re-checked the deltas that change a matrix cell (the
-Tigerless redaction scope in Section 7.2).
+Peer revisions are the pins recorded in
+[`conformance/catalog.py`](../conformance/catalog.py), re-cloned for this run on
+2026-12-29. This repository's row is the commit the run actually measured; the
+catalog carries its own pin for catalog rows. The per-project source reviews in
+Section 4 cite the same peer revisions; Section 7 reports what was executed.
 
 | Project | Repository | Revision | Runtime | License | Executed here |
 |---|---|---|---|---|---|
 | MiroFish | [666ghj/MiroFish](https://github.com/666ghj/MiroFish) | `7657031` | Python ≥3.11 + Node ≥18 | AGPL-3.0 | no — Zep Cloud backend |
-| cognee | [topoteretes/cognee](https://github.com/topoteretes/cognee) | `c8a0943` | Python ≥3.10 | Apache-2.0 | no — LLM extraction path |
-| supermemory | [supermemoryai/supermemory](https://github.com/supermemoryai/supermemory) | `b694e03` | Node ≥20 / Bun, Python ≥3.10 SDKs | MIT | no — external core |
-| xerj | [xerj-org/xerj](https://github.com/xerj-org/xerj) | `cc6aee8` | Rust 2021 | Apache-2.0 | **yes** |
+| cognee | [topoteretes/cognee](https://github.com/topoteretes/cognee) | `525b1d1` | Python ≥3.10,<3.15 | Apache-2.0 | no — LLM extraction path |
+| supermemory | [supermemoryai/supermemory](https://github.com/supermemoryai/supermemory) | `16ed414` | Node ≥20, Bun 1.3.6; Python ≥3.10 SDKs | MIT | no — external core |
+| xerj | [xerj-org/xerj](https://github.com/xerj-org/xerj) | `b220fc3` | Rust 2021, 18 crates | Apache-2.0 | **yes** |
 | Memori | [MemoriLabs/Memori](https://github.com/MemoriLabs/Memori) | `574b1ea` | Python ≥3.10 + Rust 2024 | Apache-2.0 | no — provider/embedding stack |
-| memU | [NevaMind-AI/memU](https://github.com/NevaMind-AI/memU) | `12d144c` | Python ≥3.11 | Apache-2.0 | no — embedding-only core |
-| semantica | [semantica-agi/semantica](https://github.com/semantica-agi/semantica) | `4d83266` | Python 3.11–3.13 | MIT | **yes** |
-| EverOS | [EverMind-AI/EverOS](https://github.com/EverMind-AI/EverOS) | `c2c8d6f` | Python ≥3.12 | Apache-2.0 | no — LLM-driven evolution |
-| honcho | [plastic-labs/honcho](https://github.com/plastic-labs/honcho) | `1581b95` | Python ≥3.13 | AGPL-3.0 | no — PostgreSQL + Redis + providers |
-| agent-memory (Tigerless) | [tigerless-labs/agent-memory](https://github.com/tigerless-labs/agent-memory) | `2648ba0` | Python ≥3.12 | MIT | **yes** |
-| memsearch | [zilliztech/memsearch](https://github.com/zilliztech/memsearch) | `ff6bdc3` | Python ≥3.10, Node ≥22 plugins | MIT | no — embedding model required |
-| **agents-memory (this repo)** | [qbitodev/agents-memory](https://github.com/qbitodev/agents-memory) | `fd64c23` | Python ≥3.11 | MIT | **yes** |
+| memU | [NevaMind-AI/memU](https://github.com/NevaMind-AI/memU) | `29ff9d6` | Python ≥3.11 | Apache-2.0 | no — embedding-only core |
+| semantica | [semantica-agi/semantica](https://github.com/semantica-agi/semantica) | `d2a27da` | Python 3.11–3.13 | MIT | **yes** |
+| EverOS | [EverMind-AI/EverOS](https://github.com/EverMind-AI/EverOS) | `962c63e` | Python ≥3.12 | Apache-2.0 | no — LLM-driven evolution |
+| honcho | [plastic-labs/honcho](https://github.com/plastic-labs/honcho) | `12fd092` | Python ≥3.13 | AGPL-3.0 | no — PostgreSQL + Redis + providers |
+| agent-memory (Tigerless) | [tigerless-labs/agent-memory](https://github.com/tigerless-labs/agent-memory) | `75531cd` | Python ≥3.12, `packages/core` has no runtime dependencies | MIT | **yes** |
+| memsearch | [zilliztech/memsearch](https://github.com/zilliztech/memsearch) | `65d8b22` | Python ≥3.10, Node ≥22 plugins | MIT | no — embedding model required |
+| **agents-memory (this repo)** | [qbitodev/agents-memory](https://github.com/qbitodev/agents-memory) | `dbbb6b5` | Python ≥3.11 | MIT | **yes** |
 
 > The Tigerless project is called `agent-memory` and installs as
 > `agent-memory-core`; its Python package is also called `agent_memory`, the
@@ -745,22 +746,22 @@ server and are not comparable with in-process Python timings.
 
 ## 7. Measured results
 
-See [`benchmarks/results/memory_comparison.md`](../benchmarks/results/memory_comparison.md)
-and [`memory_comparison.json`](../benchmarks/results/memory_comparison.json)
+See [`benchmarks/results/conformance_self.md`](../benchmarks/results/conformance_self.md)
+and [`conformance_self.json`](../benchmarks/results/conformance_self.json)
 for the full report, including per-query ranked ids, module origins,
 distribution identities, fixture hash and the exact invocation.
 
-Latest run: 2026-11-19, this repository at `fd64c23`, every peer at the
-revision listed in Section 2.
+Latest run: 2026-12-29, this repository at `dbbb6b5`, every peer at the
+revision listed in Section 2, on Windows 11 with Python 3.12.16.
 
 ### 7.1 What ran
 
 | Engine | Adapter | Mode | Interpreter / binary | Result |
 |---|---|---|---|---|
-| agents-memory (this repository) | `agent-memory` | `native-no-vectors` | this repository's `.venv` @ `fd64c23` | 15 passed, 0 failed, 1 unsupported |
-| agent-memory (Tigerless) | `tigerless-agent-memory` | `tigerless-lexical-no-vectors` | separate venv, `agent-memory-core` 0.1.0 from `agent-memory/packages/core` @ `2648ba0` | 12 passed, 0 failed, 4 unsupported |
-| Semantica | `semantica` | `semantica-in-memory-keyword` | separate venv, `semantica` 0.8.0 from `semantica/` @ `4d83266` | 8 passed, 0 failed, 8 unsupported |
-| Xerj | `xerj` | `xerj-lexical-bm25` | `xerj` v1.0.0-rc.104 built from `xerj/engine` @ `cc6aee8` | 9 passed, 0 failed, 7 unsupported |
+| agents-memory (this repository) | `agent-memory` | `native-no-vectors` | this repository's `.venv` @ `dbbb6b5` | 16 passed, 0 failed, 0 unsupported |
+| agent-memory (Tigerless) | `tigerless-agent-memory` | `tigerless-lexical-no-vectors` | separate venv, `agent-memory-core` 0.1.0 from `agent-memory/packages/core` @ `75531cd` | 12 passed, 0 failed, 4 unsupported |
+| Semantica | `semantica` | `semantica-in-memory-keyword` | separate venv, `semantica` 0.8.0 from `semantica/` @ `d2a27da` | 8 passed, 0 failed, 8 unsupported |
+| Xerj | `xerj` | `xerj-lexical-bm25` | `xerj` v1.0.0-rc.100 built from `xerj/engine` @ `b220fc3` | 9 passed, 0 failed, 7 unsupported |
 
 **No engine failed a case.** Every difference below is a *capability*
 difference or a *retrieval-behaviour* difference, and both are stated as
@@ -790,8 +791,8 @@ endpoint.
 | `updated_record_replaces_content` | pass | pass | pass | n/a (no update route) |
 | `records_survive_restart` | pass | pass | n/a (not durable) | pass (server restarted) |
 | `namespaces_are_isolated` | pass | pass (physical store isolation) | n/a | pass (native namespaces) |
-| `metadata_filter_narrows_results` | pass | n/a | n/a (only `type`/date filters) | n/a (not in this run) |
-| `duplicate_content_is_collapsed` | n/a | n/a | n/a | n/a |
+| `metadata_filter_narrows_results` | pass | n/a | n/a (only `type`/date filters) | n/a |
+| `duplicate_content_is_collapsed` | **pass** | n/a | n/a | n/a |
 | `reviewed_update_requires_approval` | pass | n/a (corrections apply immediately) | n/a | n/a |
 | `secret_shaped_content_is_redacted` | pass | n/a | n/a | n/a |
 | `record_is_readable_as_markdown` | pass | pass | n/a | n/a |
@@ -799,22 +800,21 @@ endpoint.
 
 Reading the table:
 
-* **`duplicate_content_is_collapsed` is `n/a` for every engine.** None of the
-  four collapses identical content on write; this repository stores two
-  records for two identical adds. That is a deliberate open question, not a
-  measured failure — see M1 in Section 9.
+* **`duplicate_content_is_collapsed` now passes for this repository.** The
+  exact-duplicate collapse on add (`find_duplicate`) landed after the previous
+  run, so this repository is the only one of the four that collapses an
+  identical add. Tigerless, Semantica and Xerj still store both records. The
+  *semantic* near-duplicate question is separate and remains open — see M1 in
+  Section 9.
 * **The reviewed-update ladder is unique to this repository** among the four:
   an amendment to a verified record stays invisible until it is approved.
   Tigerless corrects in place (`store.correct` assigns both fields
   immediately), Semantica has no review gate, and Xerj has no update route at
   all.
 * **Redaction on the write path is unique to this repository** among the
-  four. The Tigerless core has a `redaction` module, and since the previous
-  run it also covers session archives, executor error messages and write
-  traces (`observation.py`, `write_jobs.py`, `write_trace.py` are its
-  callers). It is still not applied by `Store.write`, so a secret-shaped value
-  passed to the public store API survives a store-and-search round trip
-  there.
+  four. At the pinned revision the Tigerless core has an access log and an
+  injection guard but no redaction module, so a secret-shaped value passed to
+  its public store API survives a store-and-search round trip there.
 * **`record_is_readable_as_markdown`** passes for this repository and for
   Tigerless because both keep Markdown as the canonical record. Semantica's
   in-memory mode has no canonical file, and Xerj stores documents in a search
@@ -843,13 +843,13 @@ Per category:
 
 What the numbers say — and what they do not:
 
-1. **This repository now leads the lexical-mode engines on ranking.** At
-   `fd64c23` it reaches Hit@1 0.950, MRR@10 0.975 and nDCG@10 0.946, against
-   0.800 / 0.863 / 0.883 for Xerj and 0.750 / 0.839 / 0.870 for Tigerless
-   (the previous run at `d8f087e` measured 0.800 / 0.868 / 0.893 for this
-   repository; the peers' numbers are unchanged across their new revisions).
-   Recall@5 is a tie within 0.017, so the gain is in *ordering* — the first
-   relevant record moves to rank 1 — not in what is found.
+1. **This repository leads the lexical-mode engines on ranking.** At
+   `dbbb6b5` it reaches Hit@1 0.950, MRR@10 0.975 and nDCG@10 0.946, against
+   0.800 / 0.863 / 0.883 for Xerj and 0.750 / 0.839 / 0.870 for Tigerless.
+   Those three figures are identical to the previous run at `d8f087e`, so the
+   ranking is stable across the revisions in Section 2 rather than an artefact
+   of one commit. Recall@5 is a tie within 0.017, so the gain is in *ordering*
+   — the first relevant record moves to rank 1 — not in what is found.
    With no dense leg enabled in any of them (the native run is
    `native-no-vectors`, Tigerless runs `vector_enabled=False`, Xerj's main
    run is `semantic:false, hybrid:false`), this measures **lexical retrieval
@@ -894,13 +894,14 @@ for every engine.
 
 | Engine | insertion (s) | index (s) | cold p50 (ms) | cold p95 (ms) | warm p50 (ms) | warm p95 (ms) |
 |---|---|---|---|---|---|---|
-| agents-memory (this repository) | 0.126 | 0.003 | 3.316 | 3.831 | 2.955 | 3.243 |
-| agent-memory (Tigerless) | 0.777 | 0.017 | 21.413 | 39.272 | 20.279 | 43.853 |
-| Xerj | 0.047 | 0.000 | 1.411 | 2.650 | 0.748 | 1.095 |
-| Semantica | 0.004 | 0.000 | 0.093 | 0.173 | 0.086 | 0.175 |
+| agents-memory (this repository) | 0.576 | 0.006 | 5.358 | 6.193 | 5.387 | 6.071 |
+| agent-memory (Tigerless) | 1.568 | 0.041 | 39.536 | 42.114 | 40.388 | 45.751 |
+| Xerj | 0.615 | 0.000 | 15.260 | 28.255 | 15.478 | 16.377 |
+| Semantica | 0.004 | 0.000 | 0.076 | 0.170 | 0.070 | 0.152 |
 
-Measured on Python 3.12.16, Linux x86_64 (the previous run used Python 3.13
-on macOS arm64, so absolute timings are not comparable across runs).
+Measured on Python 3.12.16, Windows 11 x86_64. The previous run used Python
+3.13 on macOS arm64 and an earlier one on Linux, so absolute timings are not
+comparable across runs — only the shape of each engine's cost is.
 
 These numbers are **not** a performance ranking. Xerj's figures are
 loopback-client latency against an HTTP server; Semantica's are a linear scan
@@ -911,16 +912,15 @@ expansion and RRF fusion that a lexical-only engine does not.
 ### 7.5 Reproduction
 
 ```bash
-# 0. Clone the peers listed in Section 2 under one directory
-REPOS=$HOME/memory-projects
-# 1. Peer interpreters (outside the clones and outside this repo's scopes)
+# 0. Clone the peers listed in Section 2 at the catalog pins
+REPOS=$HOME/memory-projects          # or <peers-root>
+# 1. Peer interpreters, outside the clones and outside this repo's scopes
 ROOT=$HOME/.local/share/agent-memory-comparison
 uv venv --python "$PWD/.venv/bin/python" "$ROOT/tigerless"
-uv pip install --python "$ROOT/tigerless/bin/python" --no-deps \
+uv pip install --python "$ROOT/tigerless/bin/python" \
   $REPOS/agent-memory/packages/core
 uv venv --python "$PWD/.venv/bin/python" "$ROOT/semantica"
-uv pip install --python "$ROOT/semantica/bin/python" \
-  $REPOS/semantica
+uv pip install --python "$ROOT/semantica/bin/python" $REPOS/semantica
 
 # 2. The Xerj binary, built from the clone with its locked dependency set
 CARGO_TARGET_DIR="$ROOT/build/xerj-target" \
@@ -934,8 +934,21 @@ CARGO_TARGET_DIR="$ROOT/build/xerj-target" \
   --xerj-binary "$ROOT/build/xerj-target/release/xerj" \
   --repos-root $REPOS \
   --suite all --json \
-  --report benchmarks/results/memory_comparison.json
+  --report benchmarks/results/conformance_self.json
 ```
+
+Two platform notes from the 2026-12-29 Windows run:
+
+* **xerj needs a native Windows Perl.** Its server binary pulls in a WebAuthn
+  stack whose `openssl-sys` builds OpenSSL from source when no system
+  OpenSSL is present, and OpenSSL's `Configure` refuses a Cygwin/MSYS Perl
+  (`x86_64-cygwin-thread-multi`) because it cannot produce Windows paths. The
+  run above used a portable Strawberry Perl (`MSWin32-x64`) first on `PATH`.
+  Building the same binary on macOS or Linux needs no such step.
+* **The harness writes its own `xerj.toml`.** `conformance/subprocess_runner.py`
+  doubles backslashes in `data_dir` so a drive-letter path survives a TOML
+  parse; `tests/test_conformance.py::test_xerj_config_survives_a_windows_path`
+  pins that behaviour.
 
 The measured fixture SHA-256 is
 `40e28c362b0f48099c869c9aab7109d65f10ee12310c08038a292c27a9f565b9`; the
@@ -966,7 +979,7 @@ are not the same thing — an unexercised feature is not necessarily absent.
 | Namespaces / isolation | present | absent | present (app/project) | n/v | present (native) | n/v | present (backend) | n/v | present (physical) | present (workspace) | partial | present (collection) |
 | Reviewed corrections | present | absent | absent | n/v | absent | absent | absent | absent | absent | absent | absent (applies immediately) | absent |
 | Trust / quarantine tiers | present | absent | absent | n/v | absent | n/v | absent | present | absent | present | absent | absent |
-| Secret redaction on write | present | n/v | n/v | n/v | n/v | n/v | n/v | n/v | n/v | n/v | partial (archives/traces, not `Store.write`) | n/v |
+| Secret redaction on write | present | n/v | n/v | n/v | n/v | n/v | n/v | n/v | n/v | n/v | absent | n/v |
 | Progressive disclosure | present (l0/outline/l1/l2) | absent | absent | n/v | absent | n/v | n/v | absent (AgentMemory) | absent | n/v | present (abstract/outline/full) | present (L1/L2/L3) |
 | Graph relations | present | present (Zep Cloud) | present | n/v | present (bi-temporal) | n/v | absent | present (causal) | n/v | present | present (links) | absent |
 | Erasure receipt / audit trail | present (`receipts/erasures.jsonl`, `memory forget --reason`) | absent | present (provenance) | n/v | absent | present (provenance) | absent | present | present | present | present (access log) | n/v |
