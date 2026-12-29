@@ -199,6 +199,24 @@ class XerjServer:
     def base_url(self) -> str:
         return f"http://127.0.0.1:{self.es_compat_port}"
 
+    def _write_config(self) -> None:
+        """Write the server config the harness owns.
+
+        TOML basic strings process backslash escapes, so a drive-letter path
+        must have its backslashes doubled: otherwise the parser reads the
+        drive separator as a unicode escape and rejects the file. POSIX paths
+        are unaffected.
+        """
+        data_dir = str(self.data_dir).replace("\\", "\\\\")
+        self.config_path.write_text(
+            "[server]\n"
+            f'data_dir = "{data_dir}"\n'
+            f"rest_port = {self.rest_port}\n"
+            f"grpc_port = {self.grpc_port}\n"
+            f"es_compat_port = {self.es_compat_port}\n",
+            encoding="utf-8",
+        )
+
     def start(self) -> str:
         """Start the server and wait until it answers; return its base URL."""
         if not self.binary.is_file():
@@ -207,14 +225,7 @@ class XerjServer:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         if not self.rest_port:
             self._allocate_ports()
-        self.config_path.write_text(
-            "[server]\n"
-            f'data_dir = "{self.data_dir}"\n'
-            f"rest_port = {self.rest_port}\n"
-            f"grpc_port = {self.grpc_port}\n"
-            f"es_compat_port = {self.es_compat_port}\n",
-            encoding="utf-8",
-        )
+        self._write_config()
         command = [
             str(self.binary),
             "--insecure",

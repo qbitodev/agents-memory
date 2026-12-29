@@ -184,3 +184,30 @@ def test_exit_code_counts_both_suites() -> None:
     assert exit_code_for([], [{"status": "unavailable"}]) == EXIT_USAGE
     assert exit_code_for([unavailable_case], [{"status": "unavailable"}]) == EXIT_USAGE
     assert exit_code_for([passed_case], [{"status": "unavailable"}]) == EXIT_OK
+
+
+# ---------------------------------------------------------------------------
+# Harness-owned server configuration
+# ---------------------------------------------------------------------------
+def test_xerj_config_survives_a_windows_path(tmp_path: Path) -> None:
+    """The harness-written TOML must round-trip a Windows data_dir.
+
+    Regression: the config was written with the path unescaped inside a TOML
+    basic string, so a drive-letter path was read as a unicode escape and the
+    xerj server refused to start on Windows. POSIX paths never showed it.
+    """
+    import tomllib
+
+    from conformance.subprocess_runner import XerjServer
+
+    root = tmp_path / "conformance-xerj-test"
+    root.mkdir(parents=True)
+    server = XerjServer(Path("xerj.exe"), root)
+    server.rest_port = 1
+    server.grpc_port = 2
+    server.es_compat_port = 3
+    server._write_config()
+
+    payload = tomllib.loads(server.config_path.read_text(encoding="utf-8"))
+    assert payload["server"]["data_dir"] == str(server.data_dir)
+    assert payload["server"]["rest_port"] == 1
