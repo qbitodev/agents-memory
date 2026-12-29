@@ -21,7 +21,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # Pin the macOS image: `macos-latest` has had no assignable runner for
+        # this account (jobs sat queued for 15 minutes and were cancelled
+        # without ever starting), while a dated image schedules normally.
+        os: [windows-latest, macos-13]
         python: ["3.12"]
     steps:
       - uses: actions/checkout@v4
